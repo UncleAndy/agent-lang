@@ -9,23 +9,40 @@ fn fixture() -> tempfile::TempDir {
 }
 
 fn write_manifest(dir: &Path, sources: &str, entry: Option<&str>) {
-    let entry = entry.map(|e| format!("\nentry = \"{e}\"")).unwrap_or_default();
-    fs::write(dir.join("AgentLang.toml"), format!("[project]\nlanguage = \"0.1\"\nsources = [{sources}]{entry}\n")).unwrap();
+    let entry = entry
+        .map(|e| format!("\nentry = \"{e}\""))
+        .unwrap_or_default();
+    fs::write(
+        dir.join("AgentLang.toml"),
+        format!("[project]\nlanguage = \"0.1\"\nsources = [{sources}]{entry}\n"),
+    )
+    .unwrap();
 }
 
 fn source(dir: &Path, file: &str, name: &str) {
-    fs::write(dir.join(file), format!("agentlang 0.1;\nmodule {name};\n\nfn f() -> Unit !pure {{\n    return unit;\n}}\n")).unwrap();
+    fs::write(
+        dir.join(file),
+        format!(
+            "agentlang 0.1;\nmodule {name};\n\nfn f() -> Unit !pure {{\n    return unit;\n}}\n"
+        ),
+    )
+    .unwrap();
 }
 
 #[test]
 fn loads_multiple_modules() {
     let dir = fixture();
     write_manifest(dir.path(), "\"src\"", None);
-    source(dir.path(), "src/a.al", "lib::a"); source(dir.path(), "src/b.al", "b");
+    source(dir.path(), "src/a.al", "lib::a");
+    source(dir.path(), "src/b.al", "b");
     let project = load_project(dir.path()).unwrap();
     assert_eq!(project.modules.len(), 2);
     assert_eq!(project.entry, None);
-    assert!(project.modules["lib::a"].path.ends_with(Path::new("src/a.al")));
+    assert!(
+        project.modules["lib::a"]
+            .path
+            .ends_with(Path::new("src/a.al"))
+    );
 }
 
 #[test]
@@ -33,19 +50,33 @@ fn manifest_resolution_and_entry_are_checked() {
     let dir = fixture();
     write_manifest(dir.path(), "\"src\"", Some("a::f"));
     source(dir.path(), "src/a.al", "a");
-    assert_eq!(load_project(dir.path()).unwrap().entry, Some("a::f".to_owned()));
+    assert_eq!(
+        load_project(dir.path()).unwrap().entry,
+        Some("a::f".to_owned())
+    );
     let missing = fixture();
     write_manifest(missing.path(), "\"src\"", Some("a::missing"));
     source(missing.path(), "src/a.al", "a");
-    assert!(load_project(missing.path()).unwrap_err().to_string().contains("entry function"));
+    assert!(
+        load_project(missing.path())
+            .unwrap_err()
+            .to_string()
+            .contains("entry function")
+    );
 }
 
 #[test]
 fn duplicate_and_unsafe_source_are_rejected() {
     let dir = fixture();
     write_manifest(dir.path(), "\"src\"", None);
-    source(dir.path(), "src/a.al", "a"); source(dir.path(), "src/b.al", "a");
-    assert!(load_project(dir.path()).unwrap_err().to_string().contains("duplicate module"));
+    source(dir.path(), "src/a.al", "a");
+    source(dir.path(), "src/b.al", "a");
+    assert!(
+        load_project(dir.path())
+            .unwrap_err()
+            .to_string()
+            .contains("duplicate module")
+    );
     for bad in ["\"../src\"", "\"missing\"", "\"/\""] {
         let dir = fixture();
         write_manifest(dir.path(), bad, None);
@@ -59,20 +90,48 @@ fn symlink_source_is_rejected() {
     let dir = fixture();
     write_manifest(dir.path(), "\"src\"", None);
     let outside = tempfile::tempdir().unwrap();
-    fs::write(outside.path().join("out.al"), "agentlang 0.1;\nmodule outside;\n").unwrap();
-    std::os::unix::fs::symlink(outside.path().join("out.al"), dir.path().join("src/out.al")).unwrap();
-    assert!(load_project(dir.path()).unwrap_err().to_string().contains("symlink"));
+    fs::write(
+        outside.path().join("out.al"),
+        "agentlang 0.1;\nmodule outside;\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(outside.path().join("out.al"), dir.path().join("src/out.al"))
+        .unwrap();
+    assert!(
+        load_project(dir.path())
+            .unwrap_err()
+            .to_string()
+            .contains("symlink")
+    );
 }
 
 #[test]
 fn rejects_unsupported_language_and_bad_sources() {
     let dir = fixture();
-    fs::write(dir.path().join("AgentLang.toml"), "[project]\nlanguage = \"0.2\"\nsources = [\"src\"]\n").unwrap();
-    assert!(load_project(dir.path()).unwrap_err().to_string().contains("unsupported"));
+    fs::write(
+        dir.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.2\"\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    assert!(
+        load_project(dir.path())
+            .unwrap_err()
+            .to_string()
+            .contains("unsupported")
+    );
     let dir = fixture();
     write_manifest(dir.path(), "\"src\"", None);
-    fs::write(dir.path().join("src/bad.al"), "agentlang 0.1;\nmodule bad;\nfn unfinished() -> Unit !pure {\n").unwrap();
-    assert!(load_project(dir.path()).unwrap_err().to_string().contains("syntax"));
+    fs::write(
+        dir.path().join("src/bad.al"),
+        "agentlang 0.1;\nmodule bad;\nfn unfinished() -> Unit !pure {\n",
+    )
+    .unwrap();
+    assert!(
+        load_project(dir.path())
+            .unwrap_err()
+            .to_string()
+            .contains("syntax")
+    );
 }
 
 #[test]
@@ -81,9 +140,102 @@ fn loads_published_examples_structurally() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1/examples");
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join("src")).unwrap();
-        fs::copy(root.join(format!("{file}.al")), dir.path().join("src/example.al")).unwrap();
+        fs::copy(
+            root.join(format!("{file}.al")),
+            dir.path().join("src/example.al"),
+        )
+        .unwrap();
         write_manifest(dir.path(), "\"src\"", None);
         let project = load_project(dir.path()).unwrap();
         assert_eq!(project.modules.len(), 1);
     }
+}
+
+#[test]
+fn single_file_mode_loads_one_module() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1/examples/order.al");
+    let project = load_project(&path).unwrap();
+    assert_eq!(project.modules.len(), 1);
+    assert!(project.modules.contains_key("order"));
+    assert_eq!(project.entry, None);
+}
+
+#[test]
+fn duplicate_source_roots_are_rejected() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\", \"src\"", None);
+    source(dir.path(), "src/a.al", "a");
+    assert!(
+        load_project(dir.path())
+            .unwrap_err()
+            .to_string()
+            .contains("duplicate source")
+    );
+}
+
+#[test]
+fn overlapping_source_roots_are_rejected() {
+    let dir = fixture();
+    fs::create_dir(dir.path().join("src/nested")).unwrap();
+    write_manifest(dir.path(), "\"src\", \"src/nested\"", None);
+    source(dir.path(), "src/nested/a.al", "a");
+    assert!(
+        load_project(dir.path())
+            .unwrap_err()
+            .to_string()
+            .contains("duplicate source file")
+    );
+}
+
+#[test]
+fn signatures_keep_parameters_return_type_and_effects() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn f(x: U64, ys: List<U64>) -> Nat !pure { return x; }\n",
+    )
+    .unwrap();
+    let project = load_project(dir.path()).unwrap();
+    let signature = &project.modules["a"].functions[0];
+    assert_eq!(signature.args, ["x", "ys"]);
+    assert_eq!(signature.returns, "Nat");
+    assert!(signature.pure);
+}
+
+#[test]
+fn qualified_references_and_same_named_functions_parse_across_modules() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/filters.al"),
+        "agentlang 0.1;\nmodule filters;\nfn high(x: U64) -> Bool !pure { return true; }\n",
+    )
+    .unwrap();
+    fs::write(dir.path().join("src/alerts.al"), "agentlang 0.1;\nmodule alerts;\nrecord Row { value: U64 }\nfn high(x: U64) -> Bool !pure { return false; }\nfn select(xs: List<U64>) -> List<U64> !pure { @kept: List<U64> = core::filter(xs, &filters::high); return @kept; }\nfn read_row(row: filters::Row) -> U64 !pure { return row.value; }\n").unwrap();
+    let project = load_project(dir.path()).unwrap();
+    assert_eq!(
+        project.modules["filters"]
+            .functions
+            .iter()
+            .filter(|f| f.name == "high")
+            .count(),
+        1
+    );
+    assert_eq!(
+        project.modules["alerts"]
+            .functions
+            .iter()
+            .filter(|f| f.name == "high")
+            .count(),
+        1
+    );
+    assert_eq!(
+        project.modules["alerts"]
+            .functions
+            .iter()
+            .filter(|f| f.name == "select")
+            .count(),
+        1
+    );
 }

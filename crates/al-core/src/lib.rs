@@ -12,16 +12,35 @@ const _GRAMMAR: &str = include_str!("text.pest");
 struct Grammar;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Signature { pub name: String, pub args: Vec<String>, pub returns: String, pub pure: bool }
+pub struct Signature {
+    pub name: String,
+    pub args: Vec<String>,
+    pub returns: String,
+    pub pure: bool,
+}
 
 #[derive(Debug, Clone)]
-pub struct Module { pub name: String, pub path: PathBuf, pub functions: Vec<Signature>, pub external: Vec<Signature> }
+pub struct Module {
+    pub name: String,
+    pub path: PathBuf,
+    pub functions: Vec<Signature>,
+    pub external: Vec<Signature>,
+}
 
 #[derive(Debug)]
-pub struct Project { pub language: String, pub modules: BTreeMap<String, Module>, pub entry: Option<String> }
+pub struct Project {
+    pub language: String,
+    pub modules: BTreeMap<String, Module>,
+    pub entry: Option<String>,
+}
 
 #[derive(Debug)]
-pub enum Error { Io(std::io::Error), Manifest(String), Syntax(PathBuf, String), Semantic(String) }
+pub enum Error {
+    Io(std::io::Error),
+    Manifest(String),
+    Syntax(PathBuf, String),
+    Semantic(String),
+}
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -34,55 +53,152 @@ impl std::fmt::Display for Error {
     }
 }
 impl std::error::Error for Error {}
-impl From<std::io::Error> for Error { fn from(e: std::io::Error) -> Self { Error::Io(e) } }
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        Error::Io(e)
+    }
+}
 
 pub fn load_project(path: &Path) -> Result<Project, Error> {
-    let manifest_path = if path.is_dir() { path.join("AgentLang.toml") } else { path.to_path_buf() };
+    if path.is_file() && path.extension().is_some_and(|extension| extension == "al") {
+        let canonical = path.canonicalize()?;
+        let text = fs::read_to_string(&canonical)?;
+        let module =
+            parse_module(&canonical, &text).map_err(|e| Error::Syntax(canonical.clone(), e))?;
+        let mut modules = BTreeMap::new();
+        modules.insert(module.name.clone(), module);
+        validate_semantics(&modules)?;
+        return Ok(Project {
+            language: "0.1".into(),
+            modules,
+            entry: None,
+        });
+    }
+    let manifest_path = if path.is_dir() {
+        path.join("AgentLang.toml")
+    } else {
+        path.to_path_buf()
+    };
     let manifest = fs::read_to_string(&manifest_path).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => Error::Manifest("missing AgentLang.toml".into()),
         _ => Error::Io(e),
     })?;
-    let table: toml::Value = toml::from_str(&manifest).map_err(|e| Error::Manifest(e.to_string()))?;
-    let project = table.get("project").ok_or_else(|| Error::Manifest("missing [project]".into()))?;
-    let language = project.get("language").and_then(|v| v.as_str()).ok_or_else(|| Error::Manifest("language is required".into()))?;
-    if language != "0.1" { return Err(Error::Manifest(format!("unsupported language {language:?}; expected 0.1"))); }
-    let root = manifest_path.parent().ok_or_else(|| Error::Manifest("manifest has no parent".into()))?.canonicalize()?;
-    let sources = project.get("sources").and_then(|v| v.as_array()).ok_or_else(|| Error::Manifest("sources is required".into()))?;
+    let table: toml::Value =
+        toml::from_str(&manifest).map_err(|e| Error::Manifest(e.to_string()))?;
+    let project = table
+        .get("project")
+        .ok_or_else(|| Error::Manifest("missing [project]".into()))?;
+    let language = project
+        .get("language")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| Error::Manifest("language is required".into()))?;
+    if language != "0.1" {
+        return Err(Error::Manifest(format!(
+            "unsupported language {language:?}; expected 0.1"
+        )));
+    }
+    let root = manifest_path
+        .parent()
+        .ok_or_else(|| Error::Manifest("manifest has no parent".into()))?
+        .canonicalize()?;
+    let sources = project
+        .get("sources")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| Error::Manifest("sources is required".into()))?;
     let mut roots = Vec::new();
     for source in sources {
-        let source = source.as_str().ok_or_else(|| Error::Manifest("source must be a string".into()))?;
+        let source = source
+            .as_str()
+            .ok_or_else(|| Error::Manifest("source must be a string".into()))?;
         let path = Path::new(source);
-        if path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir | Component::RootDir)) {
-            return Err(Error::Manifest(format!("source {source:?} must be a relative path below the manifest")));
+        if path.is_absolute()
+            || path
+                .components()
+                .any(|c| matches!(c, Component::ParentDir | Component::RootDir))
+        {
+            return Err(Error::Manifest(format!(
+                "source {source:?} must be a relative path below the manifest"
+            )));
         }
-        let root_source = root.join(path).canonicalize().map_err(|_| Error::Manifest(format!("source {source:?} is missing")))?;
-        if !root_source.starts_with(&root) { return Err(Error::Manifest(format!("source {source:?} escapes the project"))); }
-        if !root_source.is_dir() { return Err(Error::Manifest(format!("source {source:?} is not a directory"))); }
-        if !roots.contains(&root_source) { roots.push(root_source); }
+        let root_source = root
+            .join(path)
+            .canonicalize()
+            .map_err(|_| Error::Manifest(format!("source {source:?} is missing")))?;
+        if !root_source.starts_with(&root) {
+            return Err(Error::Manifest(format!(
+                "source {source:?} escapes the project"
+            )));
+        }
+        if !root_source.is_dir() {
+            return Err(Error::Manifest(format!(
+                "source {source:?} is not a directory"
+            )));
+        }
+        if roots.contains(&root_source) {
+            return Err(Error::Manifest(format!("duplicate source {:?}", source)));
+        }
+        roots.push(root_source);
     }
-    if roots.is_empty() { return Err(Error::Manifest("at least one source is required".into())); }
+    if roots.is_empty() {
+        return Err(Error::Manifest("at least one source is required".into()));
+    }
     let mut files = Vec::new();
-    for source in &roots { files.append(&mut collect_sources(source, &root)?); }
+    for source in &roots {
+        for file in collect_sources(source, &root)? {
+            if files.contains(&file) {
+                return Err(Error::Manifest(format!(
+                    "duplicate source file {}",
+                    file.display()
+                )));
+            }
+            files.push(file);
+        }
+    }
     files.sort();
-    files.dedup();
     let mut modules = BTreeMap::new();
     for file in &files {
         let text = fs::read_to_string(file)?;
         let module = parse_module(file, &text).map_err(|e| Error::Syntax(file.clone(), e))?;
         if modules.insert(module.name.clone(), module).is_some() {
-            return Err(Error::Semantic(format!("duplicate module declared for {:?}", file)));
+            return Err(Error::Semantic(format!(
+                "duplicate module declared for {:?}",
+                file
+            )));
         }
     }
-    let entry = project.get("entry").map(|v| v.as_str().ok_or_else(|| Error::Manifest("entry must be a string".into())).map(str::to_owned)).transpose()?;
+    let entry = project
+        .get("entry")
+        .map(|v| {
+            v.as_str()
+                .ok_or_else(|| Error::Manifest("entry must be a string".into()))
+                .map(str::to_owned)
+        })
+        .transpose()?;
     if let Some(entry) = &entry {
-        let Some((module, function)) = entry.split_once("::") else { return Err(Error::Manifest("entry must use a qualified path such as module::function".into())); };
-        if !modules.contains_key(module) { return Err(Error::Semantic(format!("entry module {module:?} does not exist"))); }
-        if !modules[module].functions.iter().any(|f| f.name == function) && !modules[module].external.iter().any(|f| f.name == function) {
-            return Err(Error::Semantic(format!("entry function {entry:?} does not exist")));
+        let Some((module, function)) = entry.split_once("::") else {
+            return Err(Error::Manifest(
+                "entry must use a qualified path such as module::function".into(),
+            ));
+        };
+        if !modules.contains_key(module) {
+            return Err(Error::Semantic(format!(
+                "entry module {module:?} does not exist"
+            )));
+        }
+        if !modules[module].functions.iter().any(|f| f.name == function)
+            && !modules[module].external.iter().any(|f| f.name == function)
+        {
+            return Err(Error::Semantic(format!(
+                "entry function {entry:?} does not exist"
+            )));
         }
     }
     validate_semantics(&modules)?;
-    Ok(Project { language: language.to_owned(), modules, entry })
+    Ok(Project {
+        language: language.to_owned(),
+        modules,
+        entry,
+    })
 }
 
 fn collect_sources(root: &Path, manifest_root: &Path) -> Result<Vec<PathBuf>, Error> {
@@ -90,10 +206,20 @@ fn collect_sources(root: &Path, manifest_root: &Path) -> Result<Vec<PathBuf>, Er
     for entry in fs::read_dir(root)? {
         let path = entry?.path();
         if path.is_symlink() {
-            return Err(Error::Manifest(format!("source entry {} is a symlink", path.display())));
+            return Err(Error::Manifest(format!(
+                "source entry {} is a symlink",
+                path.display()
+            )));
         }
-        let canonical = path.canonicalize().map_err(|_| Error::Manifest(format!("source entry {} is unreadable", path.display())))?;
-        if !canonical.starts_with(manifest_root) { return Err(Error::Manifest(format!("source entry {} escapes the project", path.display()))); }
+        let canonical = path.canonicalize().map_err(|_| {
+            Error::Manifest(format!("source entry {} is unreadable", path.display()))
+        })?;
+        if !canonical.starts_with(manifest_root) {
+            return Err(Error::Manifest(format!(
+                "source entry {} escapes the project",
+                path.display()
+            )));
+        }
         if canonical.is_dir() {
             files.append(&mut collect_sources(&canonical, manifest_root)?);
         } else if path.extension().is_some_and(|s| s == "al") {
@@ -113,7 +239,9 @@ fn parse_module(path: &Path, text: &str) -> Result<Module, String> {
         match pair.as_rule() {
             Rule::header => {
                 for child in pair.into_inner() {
-                    if child.as_rule() == Rule::path { name = Some(child.as_str().to_string()); }
+                    if child.as_rule() == Rule::path {
+                        name = Some(child.as_str().to_string());
+                    }
                 }
             }
             Rule::function => functions.push(parse_signature(pair)?),
@@ -122,23 +250,47 @@ fn parse_module(path: &Path, text: &str) -> Result<Module, String> {
         }
     }
     let name = name.ok_or_else(|| "missing module declaration".to_string())?;
-    Ok(Module { name, path: path.to_path_buf(), functions, external })
+    Ok(Module {
+        name,
+        path: path.to_path_buf(),
+        functions,
+        external,
+    })
 }
 
 fn parse_signature(pair: pest::iterators::Pair<Rule>) -> Result<Signature, String> {
-    let signature = pair.into_inner().find(|p| p.as_rule() == Rule::signature).ok_or_else(|| "missing signature".to_string())?;
-    let mut signature_parts = signature.into_inner();
-    let name = signature_parts.next().map(|p| p.as_str().to_string()).ok_or_else(|| "missing function name".to_string())?;
-    let params = signature_parts.next().map(|p| p.into_inner().collect::<Vec<_>>()).unwrap_or_default();
+    let signature = pair
+        .into_inner()
+        .find(|p| p.as_rule() == Rule::signature)
+        .ok_or_else(|| "missing signature".to_string())?;
+    let mut name = None;
     let mut args = Vec::new();
-    for param in params {
-        if param.as_rule() == Rule::param {
-            if let Some(id) = param.into_inner().find(|inner| inner.as_rule() == Rule::id).map(|id| id.as_str().to_string()) { args.push(id); }
+    let mut returns = None;
+    let mut pure = false;
+    for part in signature.into_inner() {
+        match part.as_rule() {
+            Rule::id => name = Some(part.as_str().to_owned()),
+            Rule::params => {
+                for param in part
+                    .into_inner()
+                    .filter(|param| param.as_rule() == Rule::param)
+                {
+                    if let Some(id) = param.into_inner().find(|child| child.as_rule() == Rule::id) {
+                        args.push(id.as_str().to_owned());
+                    }
+                }
+            }
+            Rule::ty => returns = Some(part.as_str().trim().to_owned()),
+            Rule::effects => pure = part.as_str().trim() == "!pure",
+            _ => {}
         }
     }
-    let returns = signature_parts.next().map(|p| p.as_str().to_string()).unwrap_or_default();
-    let effects = signature_parts.next().map(|p| p.as_str().to_string()).unwrap_or_default();
-    Ok(Signature { name, args, returns, pure: effects.trim() == "!pure" })
+    Ok(Signature {
+        name: name.ok_or_else(|| "missing function name".to_string())?,
+        args,
+        returns: returns.ok_or_else(|| "missing return type".to_string())?,
+        pure,
+    })
 }
 
 fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
@@ -146,10 +298,16 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
         let mut names = HashSet::new();
         for signature in module.functions.iter().chain(&module.external) {
             if !names.insert(signature.name.clone()) {
-                return Err(Error::Semantic(format!("duplicate declaration {:?} in module {:?}", signature.name, module.name)));
+                return Err(Error::Semantic(format!(
+                    "duplicate declaration {:?} in module {:?}",
+                    signature.name, module.name
+                )));
             }
             if signature.args.iter().collect::<HashSet<_>>().len() != signature.args.len() {
-                return Err(Error::Semantic(format!("duplicate parameter in {:?}", signature.name)));
+                return Err(Error::Semantic(format!(
+                    "duplicate parameter in {:?}",
+                    signature.name
+                )));
             }
         }
     }

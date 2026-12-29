@@ -1,6 +1,6 @@
 # AgentLang Implementation Plan
 
-**Status:** Proposed first implementation, not started. Baseline: `AgentLang` at `3ee55eca4bcd374d5b481ab1cf30ff3aac7e2364`. Paths below are relative to the repository root. Commands and new paths are proposed acceptance targets, not claims about tools that exist today.
+**Status:** Implementation in progress. Task 1 has a working structural project loader and CLI in commit `db45310`; this follow-up adds single-file loading, duplicate-source rejection and signature regression coverage. Task 1 is not complete: the application-boundary policy and semantic cross-module resolution remain unimplemented. Baseline: `AgentLang` at `3ee55eca4bcd374d5b481ab1cf30ff3aac7e2364`. Paths below are relative to the repository root. Commands and new paths are acceptance targets, not claims about tools that exist today.
 
 **Goal:** Make a multi-module program easy for an agent to change and for a person to inspect. Compile one checked graph through multiple backends. Evaluate these claims with independent proof-of-concept exercises, including an example implementation of an HTTP server with a guestbook.
 
