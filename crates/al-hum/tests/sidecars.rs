@@ -67,11 +67,8 @@ fn split_alerts_explanations_follow_the_moved_function() {
             .iter()
             .any(|note| note.module == "alerts" && note.target == "count_high")
     );
-    assert!(
-        validate_notes(&project, &notes)
-            .iter()
-            .all(|warning| warning.contains("unverified"))
-    );
+    let warnings = validate_notes(&project, &notes);
+    assert!(warnings.is_empty(), "{warnings:?}");
 }
 
 #[test]
