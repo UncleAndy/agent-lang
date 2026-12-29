@@ -1196,3 +1196,11 @@ fn binary_numeric_rejects_callback() {
         "{error}"
     );
 }
+
+#[test]
+fn checked_arithmetic_accepts_projected_u64_field() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nrecord Amount { value: U64 }\nfn checked(amount: Amount) -> Result<U64, Unit> !pure { @v: Result<U64, Unit> = core::checked_add(amount.value, amount.value); return @v; }\n").unwrap();
+    load_project(dir.path()).unwrap();
+}
