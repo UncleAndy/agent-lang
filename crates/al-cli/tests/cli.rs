@@ -39,6 +39,7 @@ fn check_reports_a_project() {
     assert_eq!(json["schema"], 1);
     assert_eq!(json["level"], "partial-semantic");
     assert_eq!(json["modules"], 1);
+    assert_eq!(json["valid"], true);
 }
 #[test]
 fn missing_manifest_is_an_error() {
@@ -214,4 +215,23 @@ fn project_graph_includes_external_interfaces() {
             |item| item["target"] == "alerts::save" && item["returns"] == "Result<Unit, Fault>"
         )
     );
+}
+
+#[test]
+fn check_failure_is_nonzero_and_reports_path_and_line() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(temp.path().join("src")).unwrap();
+    std::fs::write(
+        temp.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.1\"\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    std::fs::write(temp.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn run() -> Bool !pure { @ok: Bool = core::not(1u64); return @ok; }\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_al"))
+        .args(["check", temp.path().to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("src/a.al:"), "{stderr}");
 }

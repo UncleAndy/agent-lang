@@ -46,12 +46,13 @@ fn run(command: String, args: Vec<String>) -> ExitCode {
             return ExitCode::from(2);
         }
     }
-    match al_core::load_project(Path::new(&path)) {
+    let result = al_core::load_project(Path::new(&path));
+    match result {
         Ok(project) => {
             if command == "check" {
                 // Static checks cover only part of the 0.1 semantics; do not imply a complete type checker.
                 if json {
-                    println!("{}", serde_json::to_string_pretty(&serde_json::json!({"schema":1,"level":"partial-semantic","language":project.language,"modules":project.modules.len(),"entry":project.entry})).unwrap());
+                    println!("{}", serde_json::to_string_pretty(&serde_json::json!({"schema":1,"level":"partial-semantic","valid":true,"language":project.language,"modules":project.modules.len(),"entry":project.entry})).unwrap());
                 } else {
                     println!(
                         "ok: partial semantic checks only; full validation is not implemented ({} module(s))",
@@ -90,6 +91,13 @@ fn run(command: String, args: Vec<String>) -> ExitCode {
         }
         Err(error) => {
             eprintln!("{error}");
+            if command == "check" {
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&serde_json::json!({"schema":1,"level":"partial-semantic","valid":false,"error":error.to_string()})).unwrap());
+                } else {
+                    eprintln!("partial-semantic check failed; not complete validation");
+                }
+            }
             ExitCode::FAILURE
         }
     }
