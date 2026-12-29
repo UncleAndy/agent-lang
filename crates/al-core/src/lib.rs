@@ -848,6 +848,47 @@ fn simple_value_type(body: &FunctionBody, value: &str) -> Option<String> {
     }
 }
 
+fn node_argument_types(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    body: &FunctionBody,
+    node: &GraphNode,
+) -> Result<Vec<Option<String>>, Error> {
+    node.argument_values
+        .iter()
+        .map(|argument| {
+            if node.arguments.iter().any(|reference| reference == argument) {
+                projected_value_type(modules, module, body, argument)
+            } else {
+                Ok(simple_value_type(body, argument))
+            }
+        })
+        .collect()
+}
+
+fn validate_numeric_comparison(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    body: &FunctionBody,
+    node: &GraphNode,
+) -> Result<(), Error> {
+    let actual = node_argument_types(modules, module, body, node)?;
+    let valid = actual.as_slice() == [Some("U64".to_owned()), Some("U64".to_owned())]
+        || actual.as_slice() == [Some("Nat".to_owned()), Some("Nat".to_owned())];
+    if !valid || !node.callbacks.is_empty() || node.result_type != "Bool" {
+        return Err(Error::Semantic(format!(
+            "{}:{}: type mismatch for {} in {}: expected two uniform U64 or Nat operands and Bool result, found {:?} -> {}",
+            module.path.display(),
+            node.line,
+            node.callee,
+            body.function,
+            actual,
+            node.result_type
+        )));
+    }
+    Ok(())
+}
+
 fn validate_direct_call(
     modules: &BTreeMap<String, Module>,
     module: &Module,
@@ -857,17 +898,7 @@ fn validate_direct_call(
     let Some(signature) = find_callback(modules, module, &node.callee) else {
         return Ok(());
     };
-    let actual = node
-        .argument_values
-        .iter()
-        .map(|argument| {
-            if node.arguments.iter().any(|reference| reference == argument) {
-                projected_value_type(modules, module, body, argument)
-            } else {
-                Ok(simple_value_type(body, argument))
-            }
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let actual = node_argument_types(modules, module, body, node)?;
     let matching_inputs = actual.len() == signature.arg_types.len()
         && actual
             .iter()
@@ -1188,6 +1219,12 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
                 }
                 if matches!(node.callee.as_str(), "core::filter" | "core::map") {
                     validate_list_callback_node(modules, module, body, node)?;
+                }
+                if matches!(
+                    node.callee.as_str(),
+                    "core::lt" | "core::le" | "core::gt" | "core::ge"
+                ) {
+                    validate_numeric_comparison(modules, module, body, node)?;
                 }
                 if node.callee == "core::len" {
                     validate_len_node(module, body, node)?;

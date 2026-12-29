@@ -750,3 +750,29 @@ fn dotted_text_literal_return_is_not_a_projection() {
     .unwrap();
     load_project(dir.path()).unwrap();
 }
+
+#[test]
+fn numeric_comparison_rejects_mixed_operand_types() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn compare(a: U64, b: Nat) -> Bool !pure { @v: Bool = core::lt(a, b); return @v; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("type mismatch for core::lt"), "{error}");
+}
+
+#[test]
+fn numeric_comparison_rejects_non_boolean_result() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn compare(a: U64, b: U64) -> U64 !pure { @v: U64 = core::ge(a, b); return @v; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("type mismatch for core::ge"), "{error}");
+}
+
+#[test]
+fn numeric_comparison_accepts_record_field_and_literal() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nrecord State { count: U64 }\nfn compare(s: State) -> Bool !pure { @v: Bool = core::gt(s.count, 0u64); return @v; }\n").unwrap();
+    load_project(dir.path()).unwrap();
+}
