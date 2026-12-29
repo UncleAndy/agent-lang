@@ -30,6 +30,7 @@ pub struct Module {
     pub declared_types: Vec<String>,
     pub records: BTreeMap<String, Vec<(String, String)>>,
     pub enums: BTreeMap<String, BTreeSet<String>>,
+    pub opaque_types: BTreeSet<String>,
     pub references: Vec<SymbolReference>,
     pub bodies: Vec<FunctionBody>,
 }
@@ -453,6 +454,7 @@ fn parse_module(path: &Path, text: &str) -> Result<Module, String> {
     let mut declared_types = Vec::new();
     let mut records = BTreeMap::new();
     let mut enums = BTreeMap::new();
+    let mut opaque_types = BTreeSet::new();
     let mut references = Vec::new();
     let mut bodies = Vec::new();
     for pair in source.into_inner() {
@@ -510,6 +512,7 @@ fn parse_module(path: &Path, text: &str) -> Result<Module, String> {
                     .find(|child| child.as_rule() == Rule::id)
                 {
                     declared_types.push(type_name.as_str().to_owned());
+                    opaque_types.insert(type_name.as_str().to_owned());
                 }
                 collect_references(pair, &mut references);
             }
@@ -525,6 +528,7 @@ fn parse_module(path: &Path, text: &str) -> Result<Module, String> {
         declared_types,
         records,
         enums,
+        opaque_types,
         references,
         bodies,
     })
@@ -1183,6 +1187,71 @@ fn node_argument_types(
         .collect()
 }
 
+fn contains_opaque_type(
+    modules: &BTreeMap<String, Module>,
+    origin: &str,
+    ty: &str,
+    seen: &mut HashSet<String>,
+) -> bool {
+    for constructor in ["List", "Result"] {
+        if let Some(parts) = generic_type_arguments(ty, constructor) {
+            return parts
+                .iter()
+                .any(|part| contains_opaque_type(modules, origin, part, seen));
+        }
+    }
+    let canonical = canonical_type(modules, origin, ty);
+    let Some((path, name)) = canonical.rsplit_once("::") else {
+        return false;
+    };
+    let Some(target) = modules.get(path) else {
+        return false;
+    };
+    if target.opaque_types.contains(name) {
+        return true;
+    }
+    seen.insert(canonical.clone())
+        && target.records.get(name).is_some_and(|fields| {
+            fields
+                .iter()
+                .any(|(_, field_type)| contains_opaque_type(modules, path, field_type, seen))
+        })
+}
+
+fn validate_equality_node(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    body: &FunctionBody,
+    node: &GraphNode,
+) -> Result<(), Error> {
+    let actual = node_argument_types(modules, module, body, node)?;
+    let compatible = matches!(actual.as_slice(), [Some(left), Some(right)]
+        if canonical_type(modules, &module.name, left) == canonical_type(modules, &module.name, right));
+    if actual
+        .first()
+        .and_then(Option::as_deref)
+        .is_some_and(|ty| contains_opaque_type(modules, &module.name, ty, &mut HashSet::new()))
+    {
+        return Err(Error::Semantic(format!(
+            "{}:{}: core::eq cannot compare opaque values in {}",
+            module.path.display(),
+            node.line,
+            body.function
+        )));
+    }
+    if !compatible || !node.callbacks.is_empty() || node.result_type != "Bool" {
+        return Err(Error::Semantic(format!(
+            "{}:{}: type mismatch for core::eq in {}: expected two equal operands and Bool result, found {:?} -> {}",
+            module.path.display(),
+            node.line,
+            body.function,
+            actual,
+            node.result_type
+        )));
+    }
+    Ok(())
+}
+
 fn validate_numeric_node(
     modules: &BTreeMap<String, Module>,
     module: &Module,
@@ -1764,6 +1833,9 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
                     validate_enum_constructor(modules, module, body, node)?;
                     validate_record_constructor(modules, module, body, node)?;
                     validate_direct_call(modules, module, body, node)?;
+                }
+                if node.callee == "core::eq" {
+                    validate_equality_node(modules, module, body, node)?;
                 }
                 if matches!(node.callee.as_str(), "core::filter" | "core::map") {
                     validate_list_callback_node(modules, module, body, node)?;

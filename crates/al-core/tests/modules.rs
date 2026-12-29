@@ -1133,3 +1133,38 @@ fn result_parameter_cannot_be_silently_dropped() {
     let error = load_project(dir.path()).unwrap_err().to_string();
     assert!(error.contains("unconsumed Result r"), "{error}");
 }
+
+#[test]
+fn equality_rejects_mismatched_operand_types() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn run() -> Bool !pure { @same: Bool = core::eq(true, 1u64); return @same; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("type mismatch for core::eq"), "{error}");
+}
+
+#[test]
+fn equality_rejects_opaque_operands() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nopaque Handle;\nfn same(x: Handle, y: Handle) -> Bool !pure { @v: Bool = core::eq(x, y); return @v; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("opaque"), "{error}");
+}
+
+#[test]
+fn equality_rejects_record_containing_opaque_field() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nopaque Handle;\nrecord Boxed { item: List<Handle> }\nfn same(x: Boxed, y: Boxed) -> Bool !pure { @v: Bool = core::eq(x, y); return @v; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("opaque"), "{error}");
+}
+
+#[test]
+fn equality_accepts_same_nominal_type_across_modules() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nrecord Item { value: Text }\nfn same(x: Item, y: a::Item) -> Bool !pure { @v: Bool = core::eq(x, y); return @v; }\n").unwrap();
+    load_project(dir.path()).unwrap();
+}
