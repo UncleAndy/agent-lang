@@ -1269,3 +1269,29 @@ fn parenthesized_nested_expression_argument_is_type_checked() {
     .unwrap();
     load_project(dir.path()).unwrap();
 }
+
+#[test]
+fn nested_direct_call_rejects_wrong_argument_type() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn convert(x: Text) -> U64 !pure { return 1u64; }\nfn run() -> U64 !pure { return convert(true); }\n",
+    )
+    .unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("type mismatch for nested call"), "{error}");
+}
+
+#[test]
+fn nested_direct_call_participates_in_recursion_check() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn loop() -> Unit !pure { return loop(); }\n",
+    )
+    .unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("recursive call cycle"), "{error}");
+}

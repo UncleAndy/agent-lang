@@ -1414,6 +1414,32 @@ fn infer_expression_type(
     ) {
         validate_checked_arithmetic(modules, module, body, expression)?;
         Some("Result<U64, Unit>".to_owned())
+    } else if let Some(signature) = find_callback(modules, module, callee) {
+        let origin = callee
+            .rsplit_once("::")
+            .map_or(module.name.as_str(), |(path, _)| path);
+        let matches_arguments = actual.len() == signature.arg_types.len()
+            && actual
+                .iter()
+                .zip(&signature.arg_types)
+                .all(|(found, expected)| {
+                    found.as_deref().is_some_and(|found| {
+                        canonical_type(modules, &module.name, found)
+                            == canonical_type(modules, origin, expected)
+                    })
+                });
+        if !matches_arguments {
+            return Err(Error::Semantic(format!(
+                "{}:{}: type mismatch for nested call {} in {}: expected {:?}, found {:?}",
+                module.path.display(),
+                expression.line,
+                callee,
+                body.function,
+                signature.arg_types,
+                actual
+            )));
+        }
+        Some(canonical_type(modules, origin, &signature.returns))
     } else {
         return Ok(None);
     };
@@ -2006,20 +2032,28 @@ fn validate_call_cycles(modules: &BTreeMap<String, Module>) -> Result<(), Error>
         for body in &module.bodies {
             let caller = format!("{}::{}", module.name, body.function);
             let targets = calls.entry(caller).or_default();
-            for node in &body.nodes {
-                for callee in std::iter::once(&node.callee).chain(&node.callbacks) {
-                    let target = if callee.contains("::") {
-                        callee.clone()
-                    } else {
-                        format!("{}::{callee}", module.name)
-                    };
-                    if let Some((path, name)) = target.rsplit_once("::")
-                        && modules.get(path).is_some_and(|module| {
-                            module.bodies.iter().any(|body| body.function == name)
-                        })
-                    {
-                        targets.push(target);
-                    }
+            let body_calls = body
+                .nodes
+                .iter()
+                .flat_map(|node| {
+                    std::iter::once(&node.callee)
+                        .chain(&node.callbacks)
+                        .chain(node.nested_calls.iter().map(|nested| &nested.callee))
+                })
+                .chain(body.return_calls.iter().map(|nested| &nested.callee))
+                .chain(body.return_call.iter().map(|nested| &nested.callee));
+            for callee in body_calls {
+                let target = if callee.contains("::") {
+                    callee.clone()
+                } else {
+                    format!("{}::{callee}", module.name)
+                };
+                if let Some((path, name)) = target.rsplit_once("::")
+                    && modules.get(path).is_some_and(|module| {
+                        module.bodies.iter().any(|body| body.function == name)
+                    })
+                {
+                    targets.push(target);
                 }
             }
         }
