@@ -18,6 +18,7 @@ pub struct Signature {
     pub arg_types: Vec<String>,
     pub returns: String,
     pub pure: bool,
+    pub effects: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -184,7 +185,8 @@ pub fn load_project(path: &Path) -> Result<Project, Error> {
                     "resource {item:?} must be an in-project CSS file"
                 )));
             }
-            if rel
+            if root
+                .join(rel)
                 .symlink_metadata()
                 .is_ok_and(|metadata| metadata.file_type().is_symlink())
             {
@@ -486,6 +488,7 @@ fn parse_signature(pair: pest::iterators::Pair<Rule>) -> Result<Signature, Strin
     let mut arg_types = Vec::new();
     let mut returns = None;
     let mut pure = false;
+    let mut effects = Vec::new();
     for part in signature.into_inner() {
         match part.as_rule() {
             Rule::id => name = Some(part.as_str().to_owned()),
@@ -509,7 +512,14 @@ fn parse_signature(pair: pest::iterators::Pair<Rule>) -> Result<Signature, Strin
                 }
             }
             Rule::ty => returns = Some(part.as_str().trim().to_owned()),
-            Rule::effects => pure = part.as_str().trim() == "!pure",
+            Rule::effects => {
+                pure = part.as_str().trim() == "!pure";
+                effects.extend(
+                    part.into_inner()
+                        .filter(|effect| effect.as_rule() == Rule::effect)
+                        .map(|effect| effect.as_str().trim().to_owned()),
+                );
+            }
             _ => {}
         }
     }
@@ -519,6 +529,7 @@ fn parse_signature(pair: pest::iterators::Pair<Rule>) -> Result<Signature, Strin
         arg_types,
         returns: returns.ok_or_else(|| "missing return type".to_string())?,
         pure,
+        effects,
     })
 }
 
@@ -787,6 +798,188 @@ fn validate_len_node(module: &Module, body: &FunctionBody, node: &GraphNode) -> 
     Ok(())
 }
 
+fn qualified_effect(module: &Module, effect: &str) -> String {
+    let (mode, rest) = effect.split_once('(').expect("parsed effect has a mode");
+    let resource = rest
+        .strip_suffix(')')
+        .expect("parsed effect has a closing parenthesis");
+    if resource.contains("::") {
+        effect.to_owned()
+    } else {
+        format!("{mode}({}::{resource})", module.name)
+    }
+}
+
+fn check_callee_effects(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    body: &FunctionBody,
+    callee: &str,
+    line: usize,
+) -> Result<(), Error> {
+    let Some(signature) = find_callback(modules, module, callee) else {
+        return Ok(());
+    };
+    let callee_module = callee
+        .rsplit_once("::")
+        .and_then(|(path, _)| modules.get(path))
+        .unwrap_or(module);
+    let caller = module
+        .functions
+        .iter()
+        .find(|signature| signature.name == body.function)
+        .expect("body belongs to a parsed function");
+    let allowed = caller
+        .effects
+        .iter()
+        .map(|effect| qualified_effect(module, effect))
+        .collect::<HashSet<_>>();
+    for effect in &signature.effects {
+        let required = qualified_effect(callee_module, effect);
+        if !allowed.contains(&required) {
+            return Err(Error::Semantic(format!(
+                "{}:{}: undeclared effect {required} from {callee} in {}",
+                module.path.display(),
+                line,
+                body.function
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn node_effects(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    node: &GraphNode,
+) -> Vec<String> {
+    std::iter::once(&node.callee)
+        .chain(node.callbacks.iter())
+        .filter_map(|callee| {
+            let signature = find_callback(modules, module, callee)?;
+            let origin = callee
+                .rsplit_once("::")
+                .and_then(|(path, _)| modules.get(path))
+                .unwrap_or(module);
+            Some(
+                signature
+                    .effects
+                    .iter()
+                    .map(|effect| qualified_effect(origin, effect)),
+            )
+        })
+        .flatten()
+        .collect()
+}
+
+fn reachable(outgoing: &BTreeMap<String, Vec<String>>, source: &str, target: &str) -> bool {
+    let mut pending = vec![source];
+    let mut seen = HashSet::new();
+    while let Some(next) = pending.pop() {
+        if !seen.insert(next) {
+            continue;
+        }
+        for successor in outgoing.get(next).into_iter().flatten() {
+            if successor == target {
+                return true;
+            }
+            pending.push(successor);
+        }
+    }
+    false
+}
+
+fn validate_effect_order(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    body: &FunctionBody,
+    outgoing: &BTreeMap<String, Vec<String>>,
+) -> Result<(), Error> {
+    for (position, left) in body.nodes.iter().enumerate() {
+        let left_effects = node_effects(modules, module, left);
+        for right in body.nodes.iter().skip(position + 1) {
+            if reachable(outgoing, &left.id, &right.id) || reachable(outgoing, &right.id, &left.id)
+            {
+                continue;
+            }
+            let right_effects = node_effects(modules, module, right);
+            for first in &left_effects {
+                for second in &right_effects {
+                    let (first_mode, first_resource) =
+                        first.split_once('(').expect("parsed effect has a mode");
+                    let (second_mode, second_resource) =
+                        second.split_once('(').expect("parsed effect has a mode");
+                    if first_resource == second_resource
+                        && (first_mode != "read" || second_mode != "read")
+                    {
+                        return Err(Error::Semantic(format!(
+                            "{}:{}: unordered conflicting effects between @{} and @{} in {}: {} versus {}",
+                            module.path.display(),
+                            right.line,
+                            left.id,
+                            right.id,
+                            body.function,
+                            first,
+                            second
+                        )));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_call_cycles(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
+    let mut calls = BTreeMap::<String, Vec<String>>::new();
+    for module in modules.values() {
+        for body in &module.bodies {
+            let caller = format!("{}::{}", module.name, body.function);
+            let targets = calls.entry(caller).or_default();
+            for node in &body.nodes {
+                for callee in std::iter::once(&node.callee).chain(&node.callbacks) {
+                    let target = if callee.contains("::") {
+                        callee.clone()
+                    } else {
+                        format!("{}::{callee}", module.name)
+                    };
+                    if let Some((path, name)) = target.rsplit_once("::")
+                        && modules.get(path).is_some_and(|module| {
+                            module.bodies.iter().any(|body| body.function == name)
+                        })
+                    {
+                        targets.push(target);
+                    }
+                }
+            }
+        }
+    }
+    for start in calls.keys() {
+        let mut pending = vec![vec![start.clone()]];
+        let mut seen = HashSet::new();
+        while let Some(path) = pending.pop() {
+            let last = path.last().expect("nonempty call path");
+            if !seen.insert(last.clone()) {
+                continue;
+            }
+            for target in calls.get(last).into_iter().flatten() {
+                if target == start {
+                    let mut cycle = path.clone();
+                    cycle.push(start.clone());
+                    return Err(Error::Semantic(format!(
+                        "recursive call cycle: {}",
+                        cycle.join(" -> ")
+                    )));
+                }
+                let mut extended = path.clone();
+                extended.push(target.clone());
+                pending.push(extended);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
     const BUILTIN_TYPES: &[&str] = &[
         "Unit", "Bool", "Nat", "U64", "Text", "Bytes", "List", "Result",
@@ -836,6 +1029,10 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
             for node in &body.nodes {
                 for reference in &node.arguments {
                     validate_value_reference(module, body, &ids, reference, node.line)?;
+                }
+                check_callee_effects(modules, module, body, &node.callee, node.line)?;
+                for callback in &node.callbacks {
+                    check_callee_effects(modules, module, body, callback, node.line)?;
                 }
                 if !node.callee.starts_with("core::") {
                     validate_direct_call(modules, module, body, node)?;
@@ -929,6 +1126,7 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
                     body.function
                 )));
             }
+            validate_effect_order(modules, module, body, &outgoing)?;
         }
         for reference in &module.references {
             if BUILTIN_TYPES.contains(&reference.path.as_str())
@@ -967,5 +1165,6 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
             }
         }
     }
+    validate_call_cycles(modules)?;
     Ok(())
 }

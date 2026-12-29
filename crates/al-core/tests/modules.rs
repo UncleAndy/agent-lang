@@ -496,3 +496,96 @@ fn return_rejects_mismatched_parameter_type() {
     let error = load_project(dir.path()).unwrap_err().to_string();
     assert!(error.contains("return type mismatch"), "{error}");
 }
+
+#[test]
+fn call_requires_declared_external_effect() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nexternal save() -> Unit !{write(journal)} variable once;\nfn run() -> Unit !pure { @saved: Unit = save(); return @saved; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("undeclared effect"), "{error}");
+}
+
+#[test]
+fn higher_order_callback_requires_transitive_effect() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nexternal save(x: U64) -> U64 !{write(journal)} variable once;\nfn publish(x: U64) -> U64 !{write(journal)} { @saved: U64 = save(x); return @saved; }\nfn run(flag: Bool, x: U64) -> U64 !pure { @picked: U64 = core::choose(flag, x, &publish, &publish); return @picked; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("undeclared effect write(a::journal)"),
+        "{error}"
+    );
+}
+
+#[test]
+fn qualified_resource_effect_matches_across_modules() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn run() -> Unit !{write(b::journal)} { @saved: Unit = b::save(); return @saved; }\n").unwrap();
+    fs::write(
+        dir.path().join("src/b.al"),
+        "agentlang 0.1;\nmodule b;\nexternal save() -> Unit !{write(journal)} variable once;\n",
+    )
+    .unwrap();
+    load_project(dir.path()).unwrap();
+}
+
+#[test]
+fn unordered_conflicting_effects_are_rejected() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    let source = include_str!("../../../docs/v0.1/examples/order.al");
+    fs::write(
+        dir.path().join("src/order.al"),
+        source.replace(" after @before", ""),
+    )
+    .unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("unordered conflicting effects"), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn declared_resource_symlink_is_rejected_relative_to_manifest() {
+    let dir = fixture();
+    source(dir.path(), "src/a.al", "a");
+    fs::create_dir(dir.path().join("assets")).unwrap();
+    fs::write(dir.path().join("assets/original.css"), "body {}\n").unwrap();
+    std::os::unix::fs::symlink("original.css", dir.path().join("assets/linked.css")).unwrap();
+    fs::write(
+        dir.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.1\"\nsources = [\"src\"]\nresources = [\"assets/linked.css\"]\n",
+    )
+    .unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("symlink"), "{error}");
+}
+
+#[test]
+fn recursive_calls_across_modules_are_rejected() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn first() -> Unit !pure { @next: Unit = b::second(); return @next; }\n").unwrap();
+    fs::write(dir.path().join("src/b.al"), "agentlang 0.1;\nmodule b;\nfn second() -> Unit !pure { @next: Unit = a::first(); return @next; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("recursive call cycle"), "{error}");
+}
+
+#[test]
+fn alerts_run_requires_write_from_case_result_callback() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    let source = include_str!("../../../docs/v0.1/examples/alerts.al");
+    let mutation = source.replace(
+        "fn run() -> Result<Unit, Fault> !{read(samples), write(summary)}",
+        "fn run() -> Result<Unit, Fault> !{read(samples)}",
+    );
+    assert_ne!(mutation, source);
+    fs::write(dir.path().join("src/alerts.al"), mutation).unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("undeclared effect write(alerts::summary)"),
+        "{error}"
+    );
+}
