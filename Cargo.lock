@@ -8,6 +8,7 @@ version = "0.1.0"
 dependencies = [
  "al-core",
  "al-hum",
+ "al-view",
  "serde_json",
  "tempfile",
 ]
@@ -31,6 +32,15 @@ dependencies = [
  "serde",
  "tempfile",
  "toml",
+]
+
+[[package]]
+name = "al-view"
+version = "0.1.0"
+dependencies = [
+ "al-core",
+ "al-hum",
+ "tempfile",
 ]
 
 [[package]]

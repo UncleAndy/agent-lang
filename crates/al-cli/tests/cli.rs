@@ -104,3 +104,16 @@ fn strict_notes_check_rejects_orphan_without_changing_semantic_check() {
     assert!(!notes.status.success());
     assert!(String::from_utf8_lossy(&notes.stderr).contains("orphan"));
 }
+
+#[test]
+fn view_export_creates_human_first_html_for_split_project() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/split-alerts");
+    let dir = tempfile::tempdir().unwrap();
+    let export = dir.path().join("view.html");
+    let output = al(&["view", "--export", root, export.to_str().unwrap()]);
+    assert!(output.status.success(), "{:?}", output);
+    let html = std::fs::read_to_string(export).unwrap();
+    assert!(html.contains("Подсчёт и публикация"), "{html}");
+    assert!(html.contains("Порог отбора"), "{html}");
+    assert!(html.contains("Explanations only"));
+}

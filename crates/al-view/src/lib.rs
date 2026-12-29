@@ -1,0 +1,171 @@
+use al_core::{FunctionBody, GraphNode, Module, Project};
+use al_hum::Note;
+use std::collections::HashSet;
+use std::fmt::Write;
+
+fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+fn explanation<'a>(notes: &'a [Note], module: &str, target: &str) -> Option<&'a Note> {
+    notes
+        .iter()
+        .find(|note| note.module == module && note.target == target && note.locale == "ru")
+        .or_else(|| {
+            notes
+                .iter()
+                .find(|note| note.module == module && note.target == target)
+        })
+}
+
+fn label(notes: &[Note], module: &str, target: &str) -> String {
+    explanation(notes, module, target).map_or_else(
+        || "Description unavailable".to_owned(),
+        |note| {
+            format!(
+                "{} <span class=\"unverified\">Unverified explanation</span>",
+                escaped(&note.title)
+            )
+        },
+    )
+}
+
+fn rationale(notes: &[Note], module: &str, target: &str) -> String {
+    explanation(notes, module, target).map_or_else(
+        || "No current explanation is available.".to_owned(),
+        |note| escaped(&note.why),
+    )
+}
+
+fn ordered_nodes(body: &FunctionBody) -> Vec<&GraphNode> {
+    let mut ordered = Vec::new();
+    let mut visited = HashSet::new();
+    while ordered.len() < body.nodes.len() {
+        let next = body
+            .nodes
+            .iter()
+            .find(|node| {
+                !visited.contains(node.id.as_str())
+                    && node
+                        .after
+                        .iter()
+                        .all(|dependency| visited.contains(dependency.as_str()))
+                    && node
+                        .arguments
+                        .iter()
+                        .filter_map(|reference| reference.strip_prefix('@'))
+                        .all(|reference| {
+                            visited.contains(reference.split('.').next().unwrap_or_default())
+                        })
+            })
+            .expect("the semantic checker rejected all node dependency cycles");
+        visited.insert(next.id.as_str());
+        ordered.push(next);
+    }
+    ordered
+}
+
+fn node_html(html: &mut String, module: &Module, body: &FunctionBody, notes: &[Note]) {
+    for node in ordered_nodes(body) {
+        let target = format!("{}/@{}", body.function, node.id);
+        let node_label = label(notes, &module.name, &target);
+        let node_why = rationale(notes, &module.name, &target);
+        let address = format!("{}::{}::{}", module.name, body.function, node.id);
+        let _ = write!(
+            html,
+            "<li class=\"node\" data-node=\"{}\"><span class=\"prose\">{node_label}</span>\
+            <small class=\"prose\">{node_why}</small><code class=\"technical\">@{}: {} = {}({})</code></li>",
+            escaped(&address),
+            escaped(&node.id),
+            escaped(&node.result_type),
+            escaped(&node.callee),
+            escaped(&node.argument_values.join(", "))
+        );
+    }
+}
+
+fn function_html(html: &mut String, module: &Module, notes: &[Note]) {
+    for signature in module.functions.iter().chain(&module.external) {
+        let name = &signature.name;
+        let _ = write!(
+            html,
+            "<details class=\"function\"><summary><span class=\"prose\">{}</span>\
+            <code class=\"technical\">{}::{}</code></summary><p class=\"prose\">{}</p>\
+            <p class=\"technical\">({:?}) → {} effects={:?}</p>",
+            label(notes, &module.name, name),
+            escaped(&module.name),
+            escaped(name),
+            rationale(notes, &module.name, name),
+            escaped(&signature.arg_types.join(", ")),
+            escaped(&signature.returns),
+            escaped(&signature.effects.join(", "))
+        );
+        if let Some(body) = module.bodies.iter().find(|body| body.function == *name) {
+            html.push_str("<ol class=\"flow\">");
+            node_html(html, module, body, notes);
+            html.push_str("</ol><div class=\"data\"><p>Values and dependencies</p><ol>");
+            for node in ordered_nodes(body) {
+                let _ = write!(
+                    html,
+                    "<li data-node=\"{}\">{}<span class=\"technical\"> — inputs: {}; after: {}</span></li>",
+                    escaped(&format!("{}::{name}::{}", module.name, node.id)),
+                    label(notes, &module.name, &format!("{name}/@{}", node.id)),
+                    escaped(&node.arguments.join(", ")),
+                    escaped(&node.after.join(", "))
+                );
+            }
+            html.push_str("</ol></div>");
+        }
+        html.push_str("</details>");
+    }
+}
+
+pub fn render(project: &Project, notes: &[Note]) -> String {
+    let mut html = String::from(
+        r#"<!doctype html><html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>AgentLang graph</title>
+<style>
+:root{color-scheme:dark;font:16px/1.5 system-ui,sans-serif;background:#101722;color:#e9edf5}
+body{max-width:1080px;margin:auto;padding:2rem}h1{margin:0 0 .3rem}header p{color:#aeb8c8}
+nav{display:flex;gap:.6rem;flex-wrap:wrap;margin:1.5rem 0}button{background:#273449;color:inherit;border:1px solid #62748e;border-radius:.5rem;padding:.55rem .9rem;cursor:pointer}
+button[aria-pressed=true]{border-color:#8fdcd7;background:#22545c}details{border:1px solid #42516a;border-radius:.65rem;margin:.8rem 0;padding:.8rem 1rem;background:#182438}
+summary{cursor:pointer;font-size:1.15rem;font-weight:650}.function{margin-left:1rem;background:#1e2e41}.node{padding:.7rem;margin:.5rem 0;background:#24344a;border-left:3px solid #8fdcd7;border-radius:.3rem}
+small{display:block;color:#b7c2d2}.unverified{font-size:.7em;color:#ffd08a;margin-left:.5em}.technical{display:none;color:#9ed7ee;white-space:pre-wrap;overflow-wrap:anywhere}
+body[data-mode="details"] .technical{display:block}body[data-projection="flow"] .data,body[data-projection="data"] .flow{display:none}
+code{font:14px/1.5 ui-monospace,monospace}ol{padding-left:1.5rem}
+</style></head><body data-mode="prose" data-projection="flow"><header><h1>AgentLang</h1><p>Project overview · choose a module to explore</p></header>
+<nav aria-label="Graph controls"><button type="button" data-set-mode="prose" aria-pressed="true">Explanations only</button>
+<button type="button" data-set-mode="details" aria-pressed="false">Explanations + code and details</button>
+<button type="button" data-set-projection="flow" aria-pressed="true">Flow</button>
+<button type="button" data-set-projection="data" aria-pressed="false">Data</button></nav><main>"#,
+    );
+    for module in project.modules.values() {
+        let _ = write!(
+            html,
+            "<details class=\"module\"><summary><span class=\"prose\">{}</span>\
+            <code class=\"technical\">{}</code></summary><p class=\"prose\">{}</p>",
+            label(notes, &module.name, "module"),
+            escaped(&module.name),
+            rationale(notes, &module.name, "module")
+        );
+        function_html(&mut html, module, notes);
+        html.push_str("</details>");
+    }
+    html.push_str(
+        r#"</main><script>
+for(const button of document.querySelectorAll('button[data-set-mode],button[data-set-projection]')){
+ button.addEventListener('click',()=>{
+  const group=button.hasAttribute('data-set-mode')?'mode':'projection';
+  document.body.dataset[group]=button.dataset[group==='mode'?'setMode':'setProjection'];
+  for(const peer of document.querySelectorAll('button[data-set-'+group+']'))
+   peer.setAttribute('aria-pressed',String(peer===button));
+ });
+}
+</script></body></html>"#,
+    );
+    html
+}
