@@ -28,6 +28,7 @@ pub struct Module {
     pub functions: Vec<Signature>,
     pub external: Vec<Signature>,
     pub declared_types: Vec<String>,
+    pub records: BTreeMap<String, BTreeMap<String, String>>,
     pub references: Vec<SymbolReference>,
     pub bodies: Vec<FunctionBody>,
 }
@@ -409,6 +410,7 @@ fn parse_module(path: &Path, text: &str) -> Result<Module, String> {
     let mut functions = Vec::new();
     let mut external = Vec::new();
     let mut declared_types = Vec::new();
+    let mut records = BTreeMap::new();
     let mut references = Vec::new();
     let mut bodies = Vec::new();
     for pair in source.into_inner() {
@@ -430,7 +432,13 @@ fn parse_module(path: &Path, text: &str) -> Result<Module, String> {
                 external.push(parse_signature(pair.clone())?);
                 collect_references(pair, &mut references);
             }
-            Rule::record | Rule::enumeration | Rule::opaque => {
+            Rule::record => {
+                let (record_name, fields) = parse_record(pair.clone())?;
+                declared_types.push(record_name.clone());
+                records.insert(record_name, fields);
+                collect_references(pair, &mut references);
+            }
+            Rule::enumeration | Rule::opaque => {
                 if let Some(type_name) = pair
                     .clone()
                     .into_inner()
@@ -450,9 +458,42 @@ fn parse_module(path: &Path, text: &str) -> Result<Module, String> {
         functions,
         external,
         declared_types,
+        records,
         references,
         bodies,
     })
+}
+
+fn parse_record(
+    pair: pest::iterators::Pair<Rule>,
+) -> Result<(String, BTreeMap<String, String>), String> {
+    let mut parts = pair.into_inner();
+    let name = parts
+        .next()
+        .ok_or("record is missing its name")?
+        .as_str()
+        .to_owned();
+    let mut fields = BTreeMap::new();
+    if let Some(params) = parts.next() {
+        for param in params.into_inner() {
+            let mut children = param.into_inner();
+            let field = children
+                .next()
+                .ok_or("record field is missing its name")?
+                .as_str();
+            let ty = children
+                .next()
+                .ok_or("record field is missing its type")?
+                .as_str();
+            if fields
+                .insert(field.to_owned(), ty.trim().to_owned())
+                .is_some()
+            {
+                return Err(format!("duplicate field {field} in record {name}"));
+            }
+        }
+    }
+    Ok((name, fields))
 }
 
 fn parse_function(pair: pest::iterators::Pair<Rule>) -> Result<(Signature, FunctionBody), String> {
@@ -667,6 +708,55 @@ fn value_type<'a>(body: &'a FunctionBody, value: &str) -> Option<&'a str> {
     }
 }
 
+fn projected_value_type(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    body: &FunctionBody,
+    reference: &str,
+) -> Result<Option<String>, Error> {
+    let mut parts = reference.split('.');
+    let root = parts.next().unwrap_or_default();
+    let Some(mut ty) = value_type(body, root).map(str::to_owned) else {
+        return Ok(None);
+    };
+    let mut origin = module.name.clone();
+    for field in parts {
+        let (record_module, name) = ty.rsplit_once("::").unwrap_or((&origin, &ty));
+        let record = modules
+            .get(record_module)
+            .and_then(|source| source.records.get(name));
+        let Some(fields) = record else {
+            return Err(Error::Semantic(format!(
+                "{}:{}: cannot project field {field} from non-record type {ty} in {}",
+                module.path.display(),
+                body.line,
+                body.function
+            )));
+        };
+        let field_type = fields.get(field).cloned().ok_or_else(|| {
+            Error::Semantic(format!(
+                "{}:{}: unknown field {field} in record {ty} in {}",
+                module.path.display(),
+                body.line,
+                body.function
+            ))
+        })?;
+        let next_origin = record_module.to_owned();
+        ty = if !field_type.contains("::")
+            && record_module != module.name
+            && modules
+                .get(record_module)
+                .is_some_and(|source| source.records.contains_key(&field_type))
+        {
+            format!("{record_module}::{field_type}")
+        } else {
+            field_type
+        };
+        origin = next_origin;
+    }
+    Ok(Some(ty))
+}
+
 fn find_callback<'a>(
     modules: &'a BTreeMap<String, Module>,
     module: &'a Module,
@@ -770,8 +860,14 @@ fn validate_direct_call(
     let actual = node
         .argument_values
         .iter()
-        .map(|argument| simple_value_type(body, argument))
-        .collect::<Vec<_>>();
+        .map(|argument| {
+            if node.arguments.iter().any(|reference| reference == argument) {
+                projected_value_type(modules, module, body, argument)
+            } else {
+                Ok(simple_value_type(body, argument))
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let matching_inputs = actual.len() == signature.arg_types.len()
         && actual
             .iter()
@@ -1081,6 +1177,7 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
             for node in &body.nodes {
                 for reference in &node.arguments {
                     validate_value_reference(module, body, &ids, reference, node.line)?;
+                    projected_value_type(modules, module, body, reference)?;
                 }
                 check_callee_effects(modules, module, body, &node.callee, node.line)?;
                 for callback in &node.callbacks {
@@ -1104,13 +1201,23 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
             }
             for reference in &body.return_references {
                 validate_value_reference(module, body, &ids, reference, body.line)?;
+                projected_value_type(modules, module, body, reference)?;
             }
             let signature = module
                 .functions
                 .iter()
                 .find(|signature| signature.name == body.function)
                 .expect("function body was parsed from a signature");
-            if let Some(actual) = simple_value_type(body, &body.return_expression)
+            let return_type = if body
+                .return_references
+                .iter()
+                .any(|reference| reference == &body.return_expression)
+            {
+                projected_value_type(modules, module, body, &body.return_expression)?
+            } else {
+                simple_value_type(body, &body.return_expression)
+            };
+            if let Some(actual) = return_type
                 && actual != signature.returns
             {
                 return Err(Error::Semantic(format!(

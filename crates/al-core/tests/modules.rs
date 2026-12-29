@@ -643,3 +643,110 @@ fn unknown_core_operation_is_rejected() {
         "{error}"
     );
 }
+
+#[test]
+fn projection_rejects_missing_record_field() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nrecord State { count: U64 }\nfn count(s: State) -> U64 !pure { return s.missing; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("unknown field missing"), "{error}");
+}
+
+#[test]
+fn nested_qualified_record_projection_uses_defining_module() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn extract(s: b::Outer) -> U64 !pure { return s.inner.count; }\n").unwrap();
+    fs::write(
+        dir.path().join("src/b.al"),
+        "agentlang 0.1;\nmodule b;\nrecord Inner { count: U64 }\nrecord Outer { inner: Inner }\n",
+    )
+    .unwrap();
+    load_project(dir.path()).unwrap();
+}
+
+#[test]
+fn cross_module_projection_retains_nominal_record_identity() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn extract(s: b::Outer) -> b::Inner !pure { return s.inner; }\n").unwrap();
+    fs::write(
+        dir.path().join("src/b.al"),
+        "agentlang 0.1;\nmodule b;\nrecord Inner { count: U64 }\nrecord Outer { inner: Inner }\n",
+    )
+    .unwrap();
+    load_project(dir.path()).unwrap();
+}
+
+#[test]
+fn record_projection_argument_checks_type() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nrecord State { count: U64 }\nfn accept(x: U64) -> U64 !pure { return x; }\nfn extract(s: State) -> U64 !pure { @v: U64 = accept(s.count); return @v; }\n").unwrap();
+    load_project(dir.path()).unwrap();
+}
+
+#[test]
+fn record_projection_rejects_wrong_return_type() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nrecord State { count: U64 }\nfn extract(s: State) -> Text !pure { return s.count; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("return type mismatch"), "{error}");
+}
+
+#[test]
+fn record_rejects_duplicate_field_names() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nrecord State { count: U64, count: Text }\n",
+    )
+    .unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("duplicate field count"), "{error}");
+}
+
+#[test]
+fn record_projection_argument_rejects_wrong_field_type() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nrecord State { count: U64 }\nfn accept(x: Text) -> Text !pure { return x; }\nfn extract(s: State) -> Text !pure { @v: Text = accept(s.count); return @v; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("type mismatch for call accept"), "{error}");
+}
+
+#[test]
+fn projection_rejects_non_record_field_access() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn extract(s: U64) -> U64 !pure { return s.count; }\n",
+    )
+    .unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("non-record type U64"), "{error}");
+}
+
+#[test]
+fn dotted_text_literal_is_not_a_record_projection() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn accept(x: Text) -> Text !pure { return x; }\nfn extract() -> Text !pure { @v: Text = accept(\"a.b\"); return @v; }\n").unwrap();
+    load_project(dir.path()).unwrap();
+}
+
+#[test]
+fn dotted_text_literal_return_is_not_a_projection() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn extract() -> Text !pure { return \"a.b\"; }\n",
+    )
+    .unwrap();
+    load_project(dir.path()).unwrap();
+}
