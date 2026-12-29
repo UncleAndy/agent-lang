@@ -57,6 +57,46 @@ pub struct GraphNode {
     pub line: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct GraphEdge {
+    pub from: String,
+    pub to: String,
+    pub kind: &'static str,
+}
+
+pub fn function_edges(body: &FunctionBody) -> Vec<GraphEdge> {
+    let mut edges = BTreeSet::new();
+    for node in &body.nodes {
+        for reference in &node.arguments {
+            edges.insert(GraphEdge {
+                from: reference.clone(),
+                to: format!("@{}", node.id),
+                kind: "data",
+            });
+        }
+        for predecessor in &node.after {
+            edges.insert(GraphEdge {
+                from: format!("@{predecessor}"),
+                to: format!("@{}", node.id),
+                kind: "completion",
+            });
+        }
+        edges.insert(GraphEdge {
+            from: format!("@{}", node.id),
+            to: "return".into(),
+            kind: "barrier",
+        });
+    }
+    for reference in &body.return_references {
+        edges.insert(GraphEdge {
+            from: reference.clone(),
+            to: "return".into(),
+            kind: "data",
+        });
+    }
+    edges.into_iter().collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SymbolReference {
     pub path: String,

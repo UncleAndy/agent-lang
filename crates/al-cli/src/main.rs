@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-const HELP: &str = "AgentLang 0.1 development tool\nUsage: al <command>\nCommands:\n  modules [PATH]  List modules in an AgentLang project\n  check [PATH]    Check an AgentLang project\n  callers [PATH] MODULE::FUNCTION  List direct call sites\n  impact [PATH] MODULE::FUNCTION   List transitive dependents\n  describe [PATH] MODULE::FUNCTION  Show a function and its nodes\n  notes check [--strict] [PATH]   Validate human notes\n  view --export PATH OUTPUT       Export a local graph page\nOptions:\n  --json       Print JSON\n";
+const HELP: &str = "AgentLang 0.1 development tool\nUsage: al <command>\nCommands:\n  modules [PATH]  List modules in an AgentLang project\n  check [PATH]    Check an AgentLang project\n  callers [PATH] MODULE::FUNCTION  List direct call sites\n  impact [PATH] MODULE::FUNCTION   List transitive dependents\n  describe [PATH] MODULE::FUNCTION  Show a function and its nodes\n  graph [PATH] MODULE::FUNCTION     Show data, completion and return edges\n  notes check [--strict] [PATH]   Validate human notes\n  view --export PATH OUTPUT       Export a local graph page\nOptions:\n  --json       Print JSON\n";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -19,7 +19,10 @@ fn main() -> ExitCode {
         run_view(args.collect())
     } else if command == "notes" {
         run_notes(args.collect())
-    } else if matches!(command.as_str(), "callers" | "impact" | "describe") {
+    } else if matches!(
+        command.as_str(),
+        "callers" | "impact" | "describe" | "graph"
+    ) {
         run_query(&command, args.collect())
     } else if command == "modules" || command == "check" {
         run(command, args.collect())
@@ -131,6 +134,48 @@ fn run_query(command: &str, args: Vec<String>) -> ExitCode {
     if !known {
         eprintln!("unknown function {target:?}");
         return ExitCode::FAILURE;
+    }
+    if command == "graph" {
+        let (module_name, function) = target.rsplit_once("::").expect("target was validated");
+        let Some(body) = project.modules[module_name]
+            .bodies
+            .iter()
+            .find(|body| body.function == function)
+        else {
+            eprintln!("external function {target:?} has no graph body");
+            return ExitCode::FAILURE;
+        };
+        let edges = al_core::function_edges(body);
+        if json {
+            let nodes = body
+                .nodes
+                .iter()
+                .map(|node| {
+                    serde_json::json!({
+                        "id":node.id, "callee":node.callee, "callbacks":node.callbacks,
+                        "arguments":node.argument_values, "type":node.result_type, "line":node.line
+                    })
+                })
+                .collect::<Vec<_>>();
+            let edges = edges
+                .iter()
+                .map(|edge| {
+                    serde_json::json!({
+                        "from":edge.from, "to":edge.to, "kind":edge.kind
+                    })
+                })
+                .collect::<Vec<_>>();
+            println!(
+                "{}",
+                serde_json::json!({"schema":1,"target":target,"nodes":nodes,"edges":edges,"return":body.return_expression})
+            );
+        } else {
+            println!("{target}:");
+            for edge in edges {
+                println!("  {} -{}-> {}", edge.from, edge.kind, edge.to);
+            }
+        }
+        return ExitCode::SUCCESS;
     }
     if command == "describe" {
         let (module_name, function) = target.rsplit_once("::").expect("target was validated");

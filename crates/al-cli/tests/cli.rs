@@ -117,3 +117,52 @@ fn view_export_creates_human_first_html_for_split_project() {
     assert!(html.contains("Порог отбора"), "{html}");
     assert!(html.contains("Explanations only"));
 }
+
+#[test]
+fn graph_distinguishes_data_completion_and_return_barrier() {
+    let root = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/v0.1/examples/order.al"
+    );
+    let output = al(&["graph", "--json", root, "order::snapshot"]);
+    assert!(output.status.success(), "{:?}", output);
+    let graph: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(graph["schema"], 1);
+    assert_eq!(graph["target"], "order::snapshot");
+    assert_eq!(graph["nodes"].as_array().unwrap().len(), 2);
+    let edges = graph["edges"].as_array().unwrap();
+    assert!(edges.iter().any(|edge| edge["from"] == "@before"
+        && edge["to"] == "@marked"
+        && edge["kind"] == "completion"));
+    assert!(
+        edges.iter().any(|edge| edge["from"] == "@before"
+            && edge["to"] == "return"
+            && edge["kind"] == "data")
+    );
+    assert!(edges.iter().any(|edge| edge["from"] == "@marked"
+        && edge["to"] == "return"
+        && edge["kind"] == "barrier"));
+}
+
+#[test]
+fn graph_preserves_parameter_and_callback_identity() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/split-alerts");
+    let output = al(&["graph", "--json", root, "alerts::count_high"]);
+    assert!(output.status.success(), "{:?}", output);
+    let graph: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        graph["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|edge| edge["from"] == "xs" && edge["to"] == "@kept" && edge["kind"] == "data")
+    );
+    assert_eq!(graph["nodes"][0]["callbacks"][0], "filters::high");
+    assert!(
+        !graph["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|edge| edge["from"] == "filters::high")
+    );
+}
