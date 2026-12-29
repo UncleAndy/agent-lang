@@ -209,7 +209,7 @@ fn qualified_references_and_same_named_functions_parse_across_modules() {
     write_manifest(dir.path(), "\"src\"", None);
     fs::write(
         dir.path().join("src/filters.al"),
-        "agentlang 0.1;\nmodule filters;\nfn high(x: U64) -> Bool !pure { return true; }\n",
+        "agentlang 0.1;\nmodule filters;\nrecord Row { value: U64 }\nfn high(x: U64) -> Bool !pure { return true; }\n",
     )
     .unwrap();
     fs::write(dir.path().join("src/alerts.al"), "agentlang 0.1;\nmodule alerts;\nrecord Row { value: U64 }\nfn high(x: U64) -> Bool !pure { return false; }\nfn select(xs: List<U64>) -> List<U64> !pure { @kept: List<U64> = core::filter(xs, &filters::high); return @kept; }\nfn read_row(row: filters::Row) -> U64 !pure { return row.value; }\n").unwrap();
@@ -297,4 +297,24 @@ fn rejects_application_sql_resource() {
             .to_string()
             .contains("undeclared non-AgentLang source")
     );
+}
+
+#[test]
+fn missing_qualified_callback_target_is_rejected() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn select(xs: List<U64>) -> List<U64> !pure { @kept: List<U64> = core::filter(xs, &missing::high); return @kept; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("unresolved reference"), "{error}");
+    assert!(error.contains("missing::high"), "{error}");
+}
+
+#[test]
+fn duplicate_type_declarations_are_rejected() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nrecord Same { value: U64 }\nenum Same { One, Two }\nfn f() -> Unit !pure { return unit; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("duplicate declaration"), "{error}");
+    assert!(error.contains("Same"), "{error}");
 }

@@ -25,6 +25,14 @@ pub struct Module {
     pub path: PathBuf,
     pub functions: Vec<Signature>,
     pub external: Vec<Signature>,
+    pub declared_types: Vec<String>,
+    pub references: Vec<SymbolReference>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SymbolReference {
+    pub path: String,
+    pub line: usize,
 }
 
 #[derive(Debug)]
@@ -320,6 +328,8 @@ fn parse_module(path: &Path, text: &str) -> Result<Module, String> {
     let mut name = None;
     let mut functions = Vec::new();
     let mut external = Vec::new();
+    let mut declared_types = Vec::new();
+    let mut references = Vec::new();
     for pair in source.into_inner() {
         match pair.as_rule() {
             Rule::header => {
@@ -329,8 +339,24 @@ fn parse_module(path: &Path, text: &str) -> Result<Module, String> {
                     }
                 }
             }
-            Rule::function => functions.push(parse_signature(pair)?),
-            Rule::external => external.push(parse_signature(pair)?),
+            Rule::function => {
+                functions.push(parse_signature(pair.clone())?);
+                collect_references(pair, &mut references);
+            }
+            Rule::external => {
+                external.push(parse_signature(pair.clone())?);
+                collect_references(pair, &mut references);
+            }
+            Rule::record | Rule::enumeration | Rule::opaque => {
+                if let Some(type_name) = pair
+                    .clone()
+                    .into_inner()
+                    .find(|child| child.as_rule() == Rule::id)
+                {
+                    declared_types.push(type_name.as_str().to_owned());
+                }
+                collect_references(pair, &mut references);
+            }
             _ => {}
         }
     }
@@ -340,6 +366,8 @@ fn parse_module(path: &Path, text: &str) -> Result<Module, String> {
         path: path.to_path_buf(),
         functions,
         external,
+        declared_types,
+        references,
     })
 }
 
@@ -378,9 +406,36 @@ fn parse_signature(pair: pest::iterators::Pair<Rule>) -> Result<Signature, Strin
     })
 }
 
+fn collect_references(pair: pest::iterators::Pair<Rule>, references: &mut Vec<SymbolReference>) {
+    if pair.as_rule() == Rule::effect {
+        return;
+    }
+    if pair.as_rule() == Rule::path {
+        references.push(SymbolReference {
+            path: pair.as_str().trim().to_owned(),
+            line: pair.as_span().start_pos().line_col().0,
+        });
+        return;
+    }
+    for child in pair.into_inner() {
+        collect_references(child, references);
+    }
+}
+
 fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
+    const BUILTIN_TYPES: &[&str] = &[
+        "Unit", "Bool", "Nat", "U64", "Text", "Bytes", "List", "Result",
+    ];
     for module in modules.values() {
         let mut names = HashSet::new();
+        for type_name in &module.declared_types {
+            if !names.insert(type_name.clone()) {
+                return Err(Error::Semantic(format!(
+                    "duplicate declaration {type_name:?} in module {:?}",
+                    module.name
+                )));
+            }
+        }
         for signature in module.functions.iter().chain(&module.external) {
             if !names.insert(signature.name.clone()) {
                 return Err(Error::Semantic(format!(
@@ -392,6 +447,42 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
                 return Err(Error::Semantic(format!(
                     "duplicate parameter in {:?}",
                     signature.name
+                )));
+            }
+        }
+        for reference in &module.references {
+            if BUILTIN_TYPES.contains(&reference.path.as_str())
+                || reference.path.starts_with("core::")
+            {
+                continue;
+            }
+            let resolved = if let Some((target_module, symbol)) = reference.path.rsplit_once("::") {
+                modules.get(target_module).is_some_and(|target| {
+                    target.declared_types.iter().any(|name| name == symbol)
+                        || target.functions.iter().any(|item| item.name == symbol)
+                        || target.external.iter().any(|item| item.name == symbol)
+                })
+            } else {
+                module
+                    .declared_types
+                    .iter()
+                    .any(|name| name == &reference.path)
+                    || module
+                        .functions
+                        .iter()
+                        .any(|item| item.name == reference.path)
+                    || module
+                        .external
+                        .iter()
+                        .any(|item| item.name == reference.path)
+            };
+            if !resolved {
+                return Err(Error::Semantic(format!(
+                    "{}:{}: unresolved reference {:?} in module {:?}",
+                    module.path.display(),
+                    reference.line,
+                    reference.path,
+                    module.name
                 )));
             }
         }
