@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-const HELP: &str = "AgentLang 0.1 development tool\nUsage: al <command>\nCommands:\n  modules [PATH]  List modules in an AgentLang project\n  check [PATH]    Check an AgentLang project\n  callers [PATH] MODULE::FUNCTION  List direct call sites\n  impact [PATH] MODULE::FUNCTION   List transitive dependents\n  describe [PATH] MODULE::FUNCTION  Show a function and its nodes\n  graph [PATH] [MODULE::FUNCTION]   Show project or function graph edges\n  notes check [--strict] [PATH]   Validate human notes\n  view --export PATH OUTPUT       Export a local graph page\nOptions:\n  --json       Print JSON\n";
+const HELP: &str = "AgentLang 0.1 development tool\nUsage: al <command>\nCommands:\n  modules [PATH]  List modules in an AgentLang project\n  check [PATH]    Check an AgentLang project\n  patch --dry-run --old OLD --new NEW [PATH]  Report a planned rename or reference change\n  callers [PATH] MODULE::FUNCTION  List direct call sites\n  impact [PATH] MODULE::FUNCTION   List transitive dependents\n  describe [PATH] MODULE::FUNCTION  Show a function and its nodes\n  graph [PATH] [MODULE::FUNCTION]   Show project or function graph edges\n  notes check [--strict] [PATH]   Validate human notes\n  view --export PATH OUTPUT       Export a local graph page\nOptions:\n  --json       Print JSON\n";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -17,6 +17,8 @@ fn main() -> ExitCode {
         ExitCode::SUCCESS
     } else if command == "view" {
         run_view(args.collect())
+    } else if command == "patch" {
+        run_patch(args.collect())
     } else if command == "notes" {
         run_notes(args.collect())
     } else if matches!(
@@ -406,4 +408,75 @@ fn run_view(args: Vec<String>) -> ExitCode {
         args[2]
     );
     ExitCode::SUCCESS
+}
+
+fn run_patch(args: Vec<String>) -> ExitCode {
+    let mut old = None;
+    let mut new = None;
+    let mut json = false;
+    let mut dry_run = false;
+    let mut path = ".".to_string();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => json = true,
+            "--dry-run" => dry_run = true,
+            "--old" if i + 1 < args.len() => {
+                old = Some(args[i + 1].clone());
+                i += 1;
+            }
+            "--new" if i + 1 < args.len() => {
+                new = Some(args[i + 1].clone());
+                i += 1;
+            }
+            arg if !arg.starts_with("--") => path = arg.to_string(),
+            arg => {
+                eprintln!("unknown option {arg:?}");
+                return ExitCode::from(2);
+            }
+        }
+        i += 1;
+    }
+    if !dry_run || old.is_none() || new.is_none() {
+        eprintln!("usage: al patch --dry-run --old OLD --new NEW [PATH]");
+        return ExitCode::from(2);
+    }
+    let (old, new) = (old.unwrap(), new.unwrap());
+    let project = match al_core::load_project(Path::new(&path)) {
+        Ok(project) => project,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let sites = al_core::callers(&project, &old);
+    let affected = al_core::impact(&project, &old);
+    let valid = sites
+        .iter()
+        .all(|site| project.modules.contains_key(&site.module));
+    let response = serde_json::json!({"schema":1,"dry_run":true,"valid":valid,"target":old,"replacement":new,"sites":sites.iter().map(|s| serde_json::json!({"module":s.module,"function":s.function,"node":s.node,"line":s.line,"callback":s.callback})).collect::<Vec<_>>(),"affected":affected,"changes":{"nodes":sites.iter().map(|s| serde_json::json!({"module":s.module,"function":s.function,"node":s.node,"line":s.line,"callback":s.callback})).collect::<Vec<_>>(),"modules":sites.iter().map(|s| &s.module).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>()}});
+    if json {
+        println!("{}", serde_json::to_string_pretty(&response).unwrap());
+    } else {
+        println!(
+            "dry-run for {old} -> {new}: {} site(s), {} affected symbol(s); no files were changed",
+            sites.len(),
+            affected.len()
+        );
+        for site in &sites {
+            println!(
+                "  {}::{} @{} {}:{}",
+                site.module,
+                site.function,
+                site.node,
+                if site.callback { "callback" } else { "direct" },
+                site.line
+            );
+        }
+    }
+    if valid {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
 }

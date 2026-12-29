@@ -235,3 +235,28 @@ fn check_failure_is_nonzero_and_reports_path_and_line() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("src/a.al:"), "{stderr}");
 }
+
+#[test]
+fn patch_dry_run_reports_neighborhood_without_rewriting() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/split-alerts");
+    let before = std::fs::read_to_string(format!("{root}/src/alerts.al")).unwrap();
+    let output = al(&[
+        "patch",
+        "--dry-run",
+        "--json",
+        "--old",
+        "filters::high",
+        "--new",
+        "filters::high_priority",
+        root,
+    ]);
+    assert!(output.status.success(), "{:?}", output);
+    let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(response["schema"], 1);
+    assert_eq!(response["valid"], true);
+    assert!(!response["changes"]["nodes"].as_array().unwrap().is_empty());
+    assert_eq!(
+        std::fs::read_to_string(format!("{root}/src/alerts.al")).unwrap(),
+        before
+    );
+}
