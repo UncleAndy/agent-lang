@@ -941,3 +941,36 @@ fn choose_accepts_qualified_branches() {
     .unwrap();
     load_project(dir.path()).unwrap();
 }
+
+#[test]
+fn case_result_rejects_wrong_error_callback_input() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nenum Fault { Broken }\nfn yes(xs: List<U64>) -> Nat !pure { @n: Nat = core::len(xs); return @n; }\nfn no(reason: U64) -> Nat !pure { return 0n; }\nfn decide(v: Result<List<U64>, Fault>) -> Nat !pure { @n: Nat = core::case_result(v, &yes, &no); return @n; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("callback signature mismatch for core::case_result"),
+        "{error}"
+    );
+}
+
+#[test]
+fn case_result_rejects_non_result_input() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn yes(v: U64) -> Nat !pure { return 0n; }\nfn decide(v: U64) -> Nat !pure { @n: Nat = core::case_result(v, &yes, &yes); return @n; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("callback signature mismatch for core::case_result"),
+        "{error}"
+    );
+}
+
+#[test]
+fn case_result_accepts_nested_payload_and_qualified_callbacks() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nenum Fault { Broken }\nfn decide(v: Result<List<U64>, Fault>) -> Nat !pure { @n: Nat = core::case_result(v, &b::yes, &b::no); return @n; }\n").unwrap();
+    fs::write(dir.path().join("src/b.al"), "agentlang 0.1;\nmodule b;\nfn yes(xs: List<U64>) -> Nat !pure { @n: Nat = core::len(xs); return @n; }\nfn no(reason: a::Fault) -> Nat !pure { return 0n; }\n").unwrap();
+    load_project(dir.path()).unwrap();
+}

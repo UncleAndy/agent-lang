@@ -779,6 +779,99 @@ fn find_callback<'a>(
     }
 }
 
+fn generic_type_arguments<'a>(ty: &'a str, constructor: &str) -> Option<Vec<&'a str>> {
+    let body = ty
+        .strip_prefix(constructor)?
+        .strip_prefix('<')?
+        .strip_suffix('>')?;
+    let mut depth = 0usize;
+    let mut start = 0;
+    let mut parts = Vec::new();
+    for (index, character) in body.char_indices() {
+        match character {
+            '<' => depth += 1,
+            '>' => depth = depth.checked_sub(1)?,
+            ',' if depth == 0 => {
+                parts.push(body[start..index].trim());
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    parts.push(body[start..].trim());
+    Some(parts)
+}
+
+fn canonical_type(modules: &BTreeMap<String, Module>, origin: &str, ty: &str) -> String {
+    for (constructor, arity) in [("List", 1), ("Result", 2)] {
+        if let Some(parts) =
+            generic_type_arguments(ty, constructor).filter(|parts| parts.len() == arity)
+        {
+            return format!(
+                "{constructor}<{}>",
+                parts
+                    .into_iter()
+                    .map(|part| canonical_type(modules, origin, part))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+    }
+    if !ty.contains("::")
+        && modules
+            .get(origin)
+            .is_some_and(|module| module.declared_types.iter().any(|name| name == ty))
+    {
+        format!("{origin}::{ty}")
+    } else {
+        ty.to_owned()
+    }
+}
+
+fn validate_case_result_node(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    body: &FunctionBody,
+    node: &GraphNode,
+) -> Result<(), Error> {
+    let actual = node_argument_types(modules, module, body, node)?;
+    let payloads = actual
+        .first()
+        .and_then(Option::as_deref)
+        .and_then(|ty| generic_type_arguments(ty, "Result"))
+        .filter(|parts| parts.len() == 2);
+    let valid = node.argument_count == 3
+        && node.callbacks.len() == 2
+        && payloads.as_ref().is_some_and(|parts| {
+            node.callbacks.iter().zip(parts).all(|(name, part)| {
+                let origin = name
+                    .rsplit_once("::")
+                    .map_or(module.name.as_str(), |(path, _)| path);
+                find_callback(modules, module, name).is_some_and(|branch| {
+                    branch.arg_types.len() == 1
+                        && canonical_type(modules, origin, &branch.arg_types[0])
+                            == canonical_type(modules, &module.name, part)
+                        && branch.returns == node.result_type
+                })
+            })
+        });
+    if !valid {
+        return Err(Error::Semantic(format!(
+            "{}:{}: callback signature mismatch for core::case_result in {}: input {:?}, callbacks {:?}, result {}",
+            module.path.display(),
+            node.line,
+            body.function,
+            actual,
+            node.callbacks,
+            node.result_type
+        )));
+    }
+    Ok(())
+}
+
 fn validate_choose_node(
     modules: &BTreeMap<String, Module>,
     module: &Module,
@@ -1389,6 +1482,9 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
                 }
                 if node.callee == "core::iterate_while" {
                     validate_iterate_while_node(modules, module, body, node)?;
+                }
+                if node.callee == "core::case_result" {
+                    validate_case_result_node(modules, module, body, node)?;
                 }
                 if node.callee == "core::choose" {
                     validate_choose_node(modules, module, body, node)?;
