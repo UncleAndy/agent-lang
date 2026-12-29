@@ -1,0 +1,30 @@
+// AgentLang Text 0.1. One module per source file.
+start: "agentlang" "0.1" ";" "module" path ";" declaration+
+?declaration: record | enumeration | opaque | external | function
+record: "record" ID "{" param ("," param)* "}"
+enumeration: "enum" ID "{" ID ("," ID)* "}"
+opaque: "opaque" ID ";"
+external: "external" signature behavior (";" | "{" contract+ "}")
+function: "fn" signature contract* "{" node* "return" value ";" "}"
+signature: ID "(" [param ("," param)*] ")" "->" type effects
+param: ID ":" type
+type: path ["<" type ("," type)* ">"]
+effects: "!" "pure" | "!" "{" effect ("," effect)* "}"
+effect: access "(" path ")"
+access: "read" | "write" | "observe"
+behavior: ("stable" | "variable") ("once" | "idempotent")
+contract: ("requires" | "ensures") predicate ";"
+?predicate: value | path "(" [predicate ("," predicate)*] ")"
+node: NODE ":" type "=" call ["after" NODE ("," NODE)*] ";"
+call: path "(" [argument ("," argument)*] ")"
+?argument: value | callback
+callback: "&" path
+?value: reference | NUMBER | STRING | "true" | "false" | "unit"
+reference: (NODE | ID | "result") ("." ID)*
+path: ID ("::" ID)*
+NODE: /@[A-Za-z_][A-Za-z0-9_]*/
+ID: /(?!(?:agentlang|module|record|enum|opaque|external|fn|return|pure|read|write|observe|stable|variable|once|idempotent|requires|ensures|after|true|false|unit|result)\b)[A-Za-z_][A-Za-z0-9_]*/
+NUMBER: /(?:0|[1-9][0-9]*)(?:u64|n)/
+STRING: /"(?:[^"\\\x00-\x1f]|\\["\\nrt])*"/
+%ignore /[ \t\r\n]+/
+%ignore /\/\/[^\r\n]*/

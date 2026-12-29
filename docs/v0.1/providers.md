@@ -1,0 +1,78 @@
+# External Operations and Provider Selection
+
+**Draft 0.1 | Normative linking model, illustrative build records**
+
+An external declaration is a promise to supply behavior. It is not a foreign import. The [core](language.md) defines what callers may observe. An implementation of the compiler, a code generation target and an implementation of a library operation are three independent choices. Rust is a candidate for the first two and for some providers. None is a language requirement.
+
+## 1. What belongs where
+
+| Artifact | Contains | Must not decide |
+|---|---|---|
+| Program graph and `.al` | Logical signatures, values, effects, control and predicates | Package, runtime, native symbol or machine architecture |
+| Logical contract catalog | Exact operation revision, resource semantics, domain errors, observable behavior and conformance cases | Which candidate wins a build |
+| Provider manifest | Operation revision, actual implementation, supported targets, adapters, requirements, evidence | Changes to the caller's contract |
+| Deployment policy | Target features, grants, aliasing, allowed runtimes, trust requirements and selection priorities | Algorithm or implicit new effects |
+| Build lock | Exact graph snapshot, catalog, toolchain, provider artifacts, bridges, policy and transitive dependencies | Floating versions or an unrecorded fallback |
+
+An AgentLang module MUST NOT import a native namespace, depend on a native layout, branch on provider identity or invoke arbitrary host code. A binding that leaks a host exception, pointer, type name as a required discriminator or environment variable into the algorithm violates the interface. An opaque type names a domain concept, never an excuse to require a specific library. Backend independence of source does not guarantee that every target has a viable provider.
+
+## 2. Behavioral obligations
+
+Each `external` declaration includes two independent flags. `stable` promises equal returned values and domain errors for equal inputs under the same relevant resource state. `variable` permits variation described by the contract. `!pure` requires `stable`. `once` gives no permission to duplicate a call. `idempotent` promises that repeating the same logical request under the contract's stated conditions has the same externally relevant state effect as issuing it once. It does not promise equal response text, availability or safe retries after arbitrary intervening operations. A caller may never infer idempotence from a protocol verb.
+
+The core inserts no implicit retries. A provider that needs a key for a retry must use a contract that supplies one. An operation with conditional or unknown idempotence is `once` unless the conditions are guaranteed for all valid requests. A timeout after a write may mean unknown outcome. Do not turn it into evidence of non-execution. A logical invocation can have private implementation steps only where the public behavior permits them.
+
+For each operation `o`, let `Cₒ(x,w)` be the allowed set of observations for valid input `x` and abstract world `w`. The world includes resources named in the contract. A provider `p` and its conversions are admissible only if they accept every legal call and their observations refine the contract:
+
+```text
+Pₒ(x) implies Pₚ(encode(x))
+decode(Obsₚ(encode(x), w)) ⊆ Cₒ(x,w)
+Effectsₚ ⊆ Effectsₒ
+```
+
+The set includes failures, divergence and effect histories so that a provider cannot satisfy a total operation by never returning. The bridge must preserve values on the legal domain, including error tags. A provider may strengthen guarantees, never require a stronger precondition, silently narrow an integer, add telemetry or silently change resource meaning. Executable predicates cover only part of a contract. Missing evidence is unknown, not proof. Catalog authors must supply domain semantics where signatures alone are insufficient. A locked contract revision includes those semantics, not just the signature string.
+
+## 3. How to wrap a library
+
+First define the smallest useful domain interface. Specify the meaning of success, error variants, resource scope and behavior on boundary inputs. Then map that interface to a provider. For compatible scalar operations a declarative mapping may suffice. If it does not, the adapter owns conversion, host lifetimes, synchronization, cleanup, cancellation mapping where applicable and domain error translation. The graph contains none of those host details.
+
+A provider description must identify the exact contract revision, provider revision, target constraints, implementation entry, runtime requirements, declared effects, input and output representations, bridge obligations, trust basis and available conformance evidence. Discovery tools may propose signatures from library metadata. They cannot deduce purity from the absence of `unsafe` or mutable parameters. Unknown effects disqualify a binding from a restricted signature. A trusted assertion must remain visible as an assertion. Static checks are not OS isolation.
+
+A graph provider has a qualified `fn` entry and is checked with all of its transitive dependencies. A native provider has an adapter entry and an artifact identity. A backend intrinsic implements a core or catalog contract directly using target operations. A library can move from a native adapter to an AgentLang function without changing the caller. A direct assembler or machine-code backend can lower the same graph without a Rust stage. Device access, system calls and other irreducible boundaries still need a platform implementation.
+
+### A complete replacement without a source edit
+
+In [peak.al](examples/peak.al), `peak::maximum` folds a list using `&larger` and seed `0u64`. `larger` must return an input that is at least as large as either input. This uniquely specifies the maximum, including ties. Require total behavior and no effects. The graph provider `peak::local_larger` selects a field of a pair. It does not call `larger`.
+
+| Build choice for `peak::larger` | What changes | What stays fixed |
+|---|---|---|
+| Adapter to a native unsigned maximum | Adapter artifact, bridge, code generation and evidence | Contract, caller and its callback edge |
+| AgentLang `peak::local_larger` | Linked implementation closure and evidence | Same source files and operation path |
+| Verified target intrinsic | Backend implementation and target evidence | Same observable unsigned maximum |
+
+Conformance inputs include `[] → 0`, `[0,0] → 0`, `[9,3,9] → 9`, and `[0,18446744073709551615] → 18446744073709551615`. A signed comparison is not a compatible optimization. These are expected results, not measurements of a specific library.
+
+## 4. Mixed ecosystems in one build
+
+The [alerts module](examples/alerts.al) uses two logical operations. `alerts::load` reads one finite snapshot of unsigned observations in source order, preserving duplicates. It returns `Err(Unavailable)` when no snapshot can be obtained. `alerts::save` requests one replacement of the summary with the exact nonnegative count. `Ok(unit)` confirms replacement; `Err(Rejected)` confirms no replacement; `Err(UnknownOutcome)` means the state cannot be inferred. These are the allowed variants per operation even though the example shares one enum. Neither operation authorizes other writes or automatic retries.
+
+The following tables describe hypothetical candidate mappings, not installed software or a lockfile syntax.
+
+| Logical operation | Candidate A | Candidate B |
+|---|---|---|
+| `alerts::load` | Rust adapter to a snapshot reader | C++ adapter to a snapshot reader |
+| `alerts::save` | Go service adapter accepting a decimal natural | Rust adapter to the same logical summary store |
+
+A deployment can select the Rust reader and Go writer together. The bridge for the reader must preserve every `U64`, list order and `Fault` tag. A runtime that transports all numbers as binary64 cannot transport the full `U64` domain as numbers. The writer may receive `Nat` as a canonical decimal string without leading zeroes except `0`. A provider limited to a fixed-width count cannot accept every `Nat` without a contract restriction. Wire choices are build concerns, not AgentLang types.
+
+For each boundary the resolver must establish an explicit bridge: a shared value representation, a checked conversion, a compatible native call or a permitted service boundary. A remote bridge is eligible only if the logical resource and deployment grant cover that access and its failures. A transport must not add a new observable failure or external data destination. For opaque values, require compatible representations, a certified conversion, or common placement. If no compatible set exists, reject the build rather than inserting a lossy conversion or exposing a host handle.
+
+## 5. Resolution and reproducibility
+
+1. Freeze the graph snapshot, entry, catalog revisions, target, grants, alias assumptions and policy. Enumerate the transitive logical closure, including callbacks and every branch.
+2. Filter candidates by contract, coverage, target, allowed effects, evidence and policy. For a proposed graph provider expand its own obligations. Reject linked recursion. Retain rejection reasons.
+3. Solve for a compatible **set** of candidates and bridges. Local winners may be incompatible with one another. Recheck resource aliases, runtime compatibility and transfer restrictions on the complete set.
+4. An agent may rank feasible sets by declared objectives such as latency, deployment size or avoiding an extra runtime. Report measurement provenance. Missing cost data is not zero. Do not trade correctness or permission for a better score. If policy does not authorize a choice, present the alternatives for review.
+5. Record the selected set with exact immutable identities and evidence. A locked build reuses it or fails. A changed selection requires a new build record and revalidation, not an automatic substitution during execution.
+
+A failure should identify the operation, required contract, candidates eliminated, incompatible edge or policy, and a remedy that does not silently change the program. A new build may need review even with an empty graph diff. Identical pins establish a reproducible selection; bit-for-bit artifacts require additional toolchain guarantees.
