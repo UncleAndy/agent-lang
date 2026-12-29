@@ -831,6 +831,44 @@ fn canonical_type(modules: &BTreeMap<String, Module>, origin: &str, ty: &str) ->
     }
 }
 
+fn validate_result_injection(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    body: &FunctionBody,
+    node: &GraphNode,
+) -> Result<(), Error> {
+    let actual = node_argument_types(modules, module, body, node)?;
+    let payload = generic_type_arguments(&node.result_type, "Result")
+        .filter(|parts| parts.len() == 2)
+        .map(|parts| {
+            if node.callee == "core::ok" {
+                parts[0]
+            } else {
+                parts[1]
+            }
+        });
+    let valid = node.argument_count == 1
+        && node.callbacks.is_empty()
+        && payload.is_some_and(|expected| {
+            actual.first().and_then(Option::as_deref).is_some_and(|ty| {
+                canonical_type(modules, &module.name, ty)
+                    == canonical_type(modules, &module.name, expected)
+            })
+        });
+    if !valid {
+        return Err(Error::Semantic(format!(
+            "{}:{}: type mismatch for {} in {}: input {:?}, result {}",
+            module.path.display(),
+            node.line,
+            node.callee,
+            body.function,
+            actual,
+            node.result_type
+        )));
+    }
+    Ok(())
+}
+
 fn validate_case_result_node(
     modules: &BTreeMap<String, Module>,
     module: &Module,
@@ -1482,6 +1520,9 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
                 }
                 if node.callee == "core::iterate_while" {
                     validate_iterate_while_node(modules, module, body, node)?;
+                }
+                if matches!(node.callee.as_str(), "core::ok" | "core::err") {
+                    validate_result_injection(modules, module, body, node)?;
                 }
                 if node.callee == "core::case_result" {
                     validate_case_result_node(modules, module, body, node)?;

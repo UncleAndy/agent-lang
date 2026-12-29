@@ -974,3 +974,34 @@ fn case_result_accepts_nested_payload_and_qualified_callbacks() {
     fs::write(dir.path().join("src/b.al"), "agentlang 0.1;\nmodule b;\nfn yes(xs: List<U64>) -> Nat !pure { @n: Nat = core::len(xs); return @n; }\nfn no(reason: a::Fault) -> Nat !pure { return 0n; }\n").unwrap();
     load_project(dir.path()).unwrap();
 }
+
+#[test]
+fn result_injection_rejects_mismatched_payload() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn fail(reason: U64) -> Result<Nat, Unit> !pure { @v: Result<Nat, Unit> = core::err(reason); return @v; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("type mismatch for core::err"), "{error}");
+}
+
+#[test]
+fn result_injection_rejects_non_result_output() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn ok(v: U64) -> U64 !pure { @v: U64 = core::ok(v); return @v; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("type mismatch for core::ok"), "{error}");
+}
+
+#[test]
+fn result_injection_accepts_qualified_error_type() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn fail(reason: b::Fault) -> Result<List<U64>, b::Fault> !pure { @v: Result<List<U64>, b::Fault> = core::err(reason); return @v; }\n").unwrap();
+    fs::write(
+        dir.path().join("src/b.al"),
+        "agentlang 0.1;\nmodule b;\nenum Fault { Broken }\n",
+    )
+    .unwrap();
+    load_project(dir.path()).unwrap();
+}
