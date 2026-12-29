@@ -47,6 +47,7 @@ pub struct GraphNode {
     pub result_type: String,
     pub callee: String,
     pub argument_count: usize,
+    pub argument_values: Vec<String>,
     pub arguments: Vec<String>,
     pub callbacks: Vec<String>,
     pub after: Vec<String>,
@@ -434,6 +435,7 @@ fn parse_graph_node(pair: pest::iterators::Pair<Rule>) -> Result<GraphNode, Stri
     let mut result_type = None;
     let mut callee = None;
     let mut argument_count = 0;
+    let mut argument_values = Vec::new();
     for child in pair.into_inner() {
         match child.as_rule() {
             Rule::label => labels.push(child.as_str().trim_start_matches('@').to_owned()),
@@ -444,10 +446,12 @@ fn parse_graph_node(pair: pest::iterators::Pair<Rule>) -> Result<GraphNode, Stri
                     .iter()
                     .find(|part| part.as_rule() == Rule::path)
                     .map(|path| path.as_str().trim().to_owned());
-                argument_count = parts
+                argument_values = parts
                     .iter()
                     .filter(|part| part.as_rule() != Rule::path)
-                    .count();
+                    .map(|part| part.as_str().trim().to_owned())
+                    .collect();
+                argument_count = argument_values.len();
             }
             _ => {}
         }
@@ -460,6 +464,7 @@ fn parse_graph_node(pair: pest::iterators::Pair<Rule>) -> Result<GraphNode, Stri
         result_type: result_type.ok_or_else(|| "node is missing its result type".to_string())?,
         callee: callee.ok_or_else(|| "node is missing its call".to_string())?,
         argument_count,
+        argument_values,
         arguments,
         callbacks,
         after: labels,
@@ -671,6 +676,53 @@ fn validate_list_callback_node(
     Ok(())
 }
 
+fn simple_value_type(body: &FunctionBody, value: &str) -> Option<String> {
+    let value = value.trim();
+    if let Some(ty) = value_type(body, value) {
+        return Some(ty.to_owned());
+    }
+    match value {
+        "true" | "false" => Some("Bool".into()),
+        "unit" => Some("Unit".into()),
+        _ if value.starts_with('"') && value.ends_with('"') => Some("Text".into()),
+        _ if value.ends_with("u64") => Some("U64".into()),
+        _ if value.ends_with('n') => Some("Nat".into()),
+        _ => None,
+    }
+}
+
+fn validate_boolean_node(
+    module: &Module,
+    body: &FunctionBody,
+    node: &GraphNode,
+) -> Result<(), Error> {
+    let expected_arity = if node.callee == "core::not" { 1 } else { 2 };
+    let argument_types = node
+        .argument_values
+        .iter()
+        .map(|value| simple_value_type(body, value))
+        .collect::<Vec<_>>();
+    if node.argument_count != expected_arity
+        || !node.callbacks.is_empty()
+        || argument_types.len() != expected_arity
+        || argument_types
+            .iter()
+            .any(|ty| ty.as_deref() != Some("Bool"))
+        || node.result_type != "Bool"
+    {
+        return Err(Error::Semantic(format!(
+            "{}:{}: type mismatch for {}: expected {} Bool input(s) and Bool result, found {:?} -> {}",
+            module.path.display(),
+            node.line,
+            node.callee,
+            expected_arity,
+            argument_types,
+            node.result_type
+        )));
+    }
+    Ok(())
+}
+
 fn validate_len_node(module: &Module, body: &FunctionBody, node: &GraphNode) -> Result<(), Error> {
     let input_type = node
         .arguments
@@ -751,6 +803,12 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
                 }
                 if node.callee == "core::len" {
                     validate_len_node(module, body, node)?;
+                }
+                if matches!(
+                    node.callee.as_str(),
+                    "core::not" | "core::and" | "core::or" | "core::implies"
+                ) {
+                    validate_boolean_node(module, body, node)?;
                 }
             }
             for reference in &body.return_references {

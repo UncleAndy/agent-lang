@@ -417,3 +417,20 @@ fn len_rejects_extra_literal_argument() {
     let error = load_project(dir.path()).unwrap_err().to_string();
     assert!(error.contains("type mismatch for core::len"), "{error}");
 }
+
+#[test]
+fn not_rejects_non_boolean_input() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn invert(value: U64) -> Bool !pure { @inverted: Bool = core::not(value); return @inverted; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("type mismatch for core::not"), "{error}");
+}
+
+#[test]
+fn not_accepts_boolean_literal_and_bool_result() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn invert() -> Bool !pure { @inverted: Bool = core::not(true); return @inverted; }\n").unwrap();
+    load_project(dir.path()).unwrap();
+}
