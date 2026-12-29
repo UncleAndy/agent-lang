@@ -193,7 +193,7 @@ fn signatures_keep_parameters_return_type_and_effects() {
     write_manifest(dir.path(), "\"src\"", None);
     fs::write(
         dir.path().join("src/a.al"),
-        "agentlang 0.1;\nmodule a;\nfn f(x: U64, ys: List<U64>) -> Nat !pure { return x; }\n",
+        "agentlang 0.1;\nmodule a;\nfn f(x: U64, ys: List<U64>) -> Nat !pure { return 1n; }\n",
     )
     .unwrap();
     let project = load_project(dir.path()).unwrap();
@@ -433,4 +433,66 @@ fn not_accepts_boolean_literal_and_bool_result() {
     write_manifest(dir.path(), "\"src\"", None);
     fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn invert() -> Bool !pure { @inverted: Bool = core::not(true); return @inverted; }\n").unwrap();
     load_project(dir.path()).unwrap();
+}
+
+#[test]
+fn direct_call_rejects_wrong_input_type() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn accept(x: Text) -> Text !pure { return x; }\nfn run() -> Text !pure { @call: Text = accept(1u64); return @call; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("type mismatch for call"), "{error}");
+}
+
+#[test]
+fn direct_call_rejects_extra_literal_argument() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn accept(x: U64) -> U64 !pure { return x; }\nfn run() -> U64 !pure { @call: U64 = accept(1u64, 2u64); return @call; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("type mismatch for call"), "{error}");
+}
+
+#[test]
+fn direct_call_rejects_wrong_result_annotation() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn accept(x: U64) -> U64 !pure { return x; }\nfn run() -> Text !pure { @call: Text = accept(1u64); return @call; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("type mismatch for call"), "{error}");
+}
+
+#[test]
+fn direct_call_resolves_forward_function_in_other_module() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn run() -> Text !pure { @call: Text = b::accept(\"hello\"); return @call; }\n").unwrap();
+    fs::write(
+        dir.path().join("src/b.al"),
+        "agentlang 0.1;\nmodule b;\nfn accept(x: Text) -> Text !pure { return x; }\n",
+    )
+    .unwrap();
+    load_project(dir.path()).unwrap();
+}
+
+#[test]
+fn data_dependency_cycles_are_rejected() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn f() -> Unit !pure { @first: Unit = core::identity(@second); @second: Unit = core::identity(@first); return @first; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("dependency cycle"), "{error}");
+}
+
+#[test]
+fn return_rejects_mismatched_parameter_type() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn wrong(x: U64) -> Text !pure { return x; }\n",
+    )
+    .unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("return type mismatch"), "{error}");
 }

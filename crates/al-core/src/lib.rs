@@ -39,6 +39,7 @@ pub struct FunctionBody {
     pub parameter_types: Vec<String>,
     pub nodes: Vec<GraphNode>,
     pub return_references: Vec<String>,
+    pub return_expression: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -405,10 +406,12 @@ fn parse_function(pair: pest::iterators::Pair<Rule>) -> Result<(Signature, Funct
     let line = pair.as_span().start_pos().line_col().0;
     let mut nodes = Vec::new();
     let mut return_references = Vec::new();
+    let mut return_expression = String::new();
     for child in pair.into_inner() {
         if child.as_rule() == Rule::node {
             nodes.push(parse_graph_node(child)?);
         } else if child.as_rule() == Rule::expr {
+            return_expression = child.as_str().trim().to_owned();
             collect_value_references(child, &mut return_references);
         }
     }
@@ -421,6 +424,7 @@ fn parse_function(pair: pest::iterators::Pair<Rule>) -> Result<(Signature, Funct
             parameter_types: signature.arg_types,
             nodes,
             return_references,
+            return_expression,
         },
     ))
 }
@@ -691,6 +695,41 @@ fn simple_value_type(body: &FunctionBody, value: &str) -> Option<String> {
     }
 }
 
+fn validate_direct_call(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    body: &FunctionBody,
+    node: &GraphNode,
+) -> Result<(), Error> {
+    let Some(signature) = find_callback(modules, module, &node.callee) else {
+        return Ok(());
+    };
+    let actual = node
+        .argument_values
+        .iter()
+        .map(|argument| simple_value_type(body, argument))
+        .collect::<Vec<_>>();
+    let matching_inputs = actual.len() == signature.arg_types.len()
+        && actual
+            .iter()
+            .zip(&signature.arg_types)
+            .all(|(actual, expected)| actual.as_deref() == Some(expected.as_str()));
+    if !matching_inputs || !node.callbacks.is_empty() || node.result_type != signature.returns {
+        return Err(Error::Semantic(format!(
+            "{}:{}: type mismatch for call {} in {}: expected {:?} -> {}, found {:?} -> {}",
+            module.path.display(),
+            node.line,
+            node.callee,
+            body.function,
+            signature.arg_types,
+            signature.returns,
+            actual,
+            node.result_type
+        )));
+    }
+    Ok(())
+}
+
 fn validate_boolean_node(
     module: &Module,
     body: &FunctionBody,
@@ -798,6 +837,9 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
                 for reference in &node.arguments {
                     validate_value_reference(module, body, &ids, reference, node.line)?;
                 }
+                if !node.callee.starts_with("core::") {
+                    validate_direct_call(modules, module, body, node)?;
+                }
                 if matches!(node.callee.as_str(), "core::filter" | "core::map") {
                     validate_list_callback_node(modules, module, body, node)?;
                 }
@@ -814,10 +856,37 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
             for reference in &body.return_references {
                 validate_value_reference(module, body, &ids, reference, body.line)?;
             }
+            let signature = module
+                .functions
+                .iter()
+                .find(|signature| signature.name == body.function)
+                .expect("function body was parsed from a signature");
+            if let Some(actual) = simple_value_type(body, &body.return_expression)
+                && actual != signature.returns
+            {
+                return Err(Error::Semantic(format!(
+                    "{}:{}: return type mismatch in {}: expected {}, found {}",
+                    module.path.display(),
+                    body.line,
+                    body.function,
+                    signature.returns,
+                    actual
+                )));
+            }
+
             let mut outgoing = BTreeMap::<String, Vec<String>>::new();
             for node in &body.nodes {
-                for dependency in &node.after {
-                    if !ids.contains(dependency) {
+                let mut dependencies = node.after.clone();
+                for reference in &node.arguments {
+                    if let Some(label) = reference.strip_prefix('@') {
+                        let label = label.split('.').next().unwrap_or_default().to_owned();
+                        if !dependencies.contains(&label) {
+                            dependencies.push(label);
+                        }
+                    }
+                }
+                for dependency in dependencies {
+                    if !ids.contains(&dependency) {
                         return Err(Error::Semantic(format!(
                             "{}:{}: unknown completion dependency @{} in {:?}",
                             module.path.display(),
@@ -830,7 +899,7 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
                         .get_mut(&node.id)
                         .expect("node ID was just indexed") += 1;
                     outgoing
-                        .entry(dependency.clone())
+                        .entry(dependency)
                         .or_default()
                         .push(node.id.clone());
                 }
@@ -855,7 +924,7 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
             }
             if visited != body.nodes.len() {
                 return Err(Error::Semantic(format!(
-                    "{}: completion dependency cycle in function {:?}",
+                    "{}: value or completion dependency cycle in function {:?}",
                     module.path.display(),
                     body.function
                 )));
