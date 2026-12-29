@@ -1028,3 +1028,35 @@ fn cross_module_call_rejects_different_nominal_parameter() {
     let error = load_project(dir.path()).unwrap_err().to_string();
     assert!(error.contains("type mismatch for call b::take"), "{error}");
 }
+
+#[test]
+fn record_constructor_uses_declaration_order_not_field_name_order() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nrecord Item { z: U64, a: Text }\nfn make() -> Item !pure { @v: Item = Item(1u64, \"hello\"); return @v; }\n").unwrap();
+    load_project(dir.path()).unwrap();
+}
+
+#[test]
+fn record_constructor_rejects_swapped_positional_arguments() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nrecord Item { z: U64, a: Text }\nfn make() -> Item !pure { @v: Item = Item(\"hello\", 1u64); return @v; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("type mismatch for record constructor Item"),
+        "{error}"
+    );
+}
+
+#[test]
+fn record_constructor_rejects_wrong_result_annotation() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nrecord Item { z: U64 }\nfn make() -> U64 !pure { @v: U64 = Item(1u64); return @v; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("type mismatch for record constructor Item"),
+        "{error}"
+    );
+}

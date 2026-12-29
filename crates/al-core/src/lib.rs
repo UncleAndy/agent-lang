@@ -28,7 +28,7 @@ pub struct Module {
     pub functions: Vec<Signature>,
     pub external: Vec<Signature>,
     pub declared_types: Vec<String>,
-    pub records: BTreeMap<String, BTreeMap<String, String>>,
+    pub records: BTreeMap<String, Vec<(String, String)>>,
     pub references: Vec<SymbolReference>,
     pub bodies: Vec<FunctionBody>,
 }
@@ -506,14 +506,15 @@ fn parse_module(path: &Path, text: &str) -> Result<Module, String> {
 
 fn parse_record(
     pair: pest::iterators::Pair<Rule>,
-) -> Result<(String, BTreeMap<String, String>), String> {
+) -> Result<(String, Vec<(String, String)>), String> {
     let mut parts = pair.into_inner();
     let name = parts
         .next()
         .ok_or("record is missing its name")?
         .as_str()
         .to_owned();
-    let mut fields = BTreeMap::new();
+    let mut fields = Vec::new();
+    let mut seen = HashSet::new();
     if let Some(params) = parts.next() {
         for param in params.into_inner() {
             let mut children = param.into_inner();
@@ -525,12 +526,10 @@ fn parse_record(
                 .next()
                 .ok_or("record field is missing its type")?
                 .as_str();
-            if fields
-                .insert(field.to_owned(), ty.trim().to_owned())
-                .is_some()
-            {
+            if !seen.insert(field.to_owned()) {
                 return Err(format!("duplicate field {field} in record {name}"));
             }
+            fields.push((field.to_owned(), ty.trim().to_owned()));
         }
     }
     Ok((name, fields))
@@ -773,14 +772,18 @@ fn projected_value_type(
                 body.function
             )));
         };
-        let field_type = fields.get(field).cloned().ok_or_else(|| {
-            Error::Semantic(format!(
-                "{}:{}: unknown field {field} in record {ty} in {}",
-                module.path.display(),
-                body.line,
-                body.function
-            ))
-        })?;
+        let field_type = fields
+            .iter()
+            .find(|(name, _)| name == field)
+            .map(|(_, ty)| ty.clone())
+            .ok_or_else(|| {
+                Error::Semantic(format!(
+                    "{}:{}: unknown field {field} in record {ty} in {}",
+                    module.path.display(),
+                    body.line,
+                    body.function
+                ))
+            })?;
         let next_origin = record_module.to_owned();
         ty = if !field_type.contains("::")
             && record_module != module.name
@@ -1209,6 +1212,50 @@ fn validate_checked_arithmetic(
     Ok(())
 }
 
+fn validate_record_constructor(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    body: &FunctionBody,
+    node: &GraphNode,
+) -> Result<(), Error> {
+    let (origin, name) = node
+        .callee
+        .rsplit_once("::")
+        .unwrap_or((&module.name, &node.callee));
+    let Some(fields) = modules
+        .get(origin)
+        .and_then(|source| source.records.get(name))
+    else {
+        return Ok(());
+    };
+    let actual = node_argument_types(modules, module, body, node)?;
+    let matching = actual.len() == fields.len()
+        && actual.iter().zip(fields).all(|(value, (_, expected))| {
+            value.as_deref().is_some_and(|value| {
+                canonical_type(modules, &module.name, value)
+                    == canonical_type(modules, origin, expected)
+            })
+        });
+    if !matching
+        || !node.callbacks.is_empty()
+        || canonical_type(modules, &module.name, &node.result_type) != format!("{origin}::{name}")
+    {
+        return Err(Error::Semantic(format!(
+            "{}:{}: type mismatch for record constructor {} in {}: expected {:?} -> {}::{}, found {:?} -> {}",
+            module.path.display(),
+            node.line,
+            node.callee,
+            body.function,
+            fields,
+            origin,
+            name,
+            actual,
+            node.result_type
+        )));
+    }
+    Ok(())
+}
+
 fn validate_direct_call(
     modules: &BTreeMap<String, Module>,
     module: &Module,
@@ -1548,6 +1595,7 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
                     check_callee_effects(modules, module, body, callback, node.line)?;
                 }
                 if !node.callee.starts_with("core::") {
+                    validate_record_constructor(modules, module, body, node)?;
                     validate_direct_call(modules, module, body, node)?;
                 }
                 if matches!(node.callee.as_str(), "core::filter" | "core::map") {
