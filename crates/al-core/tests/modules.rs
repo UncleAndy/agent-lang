@@ -776,3 +776,29 @@ fn numeric_comparison_accepts_record_field_and_literal() {
     fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nrecord State { count: U64 }\nfn compare(s: State) -> Bool !pure { @v: Bool = core::gt(s.count, 0u64); return @v; }\n").unwrap();
     load_project(dir.path()).unwrap();
 }
+
+#[test]
+fn arithmetic_rejects_mixed_numeric_types() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn compute(a: U64, b: Nat) -> U64 !pure { @v: U64 = core::add(a, b); return @v; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("type mismatch for core::add"), "{error}");
+}
+
+#[test]
+fn arithmetic_rejects_wrong_result_type() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn compute(a: Nat, b: Nat) -> Bool !pure { @v: Bool = core::rem(a, b); return @v; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("type mismatch for core::rem"), "{error}");
+}
+
+#[test]
+fn arithmetic_accepts_u64_record_projection() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nrecord State { count: U64 }\nfn compute(s: State) -> U64 !pure { @v: U64 = core::sub(s.count, 1u64); return @v; }\n").unwrap();
+    load_project(dir.path()).unwrap();
+}

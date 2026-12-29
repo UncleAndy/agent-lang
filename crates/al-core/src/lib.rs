@@ -866,18 +866,26 @@ fn node_argument_types(
         .collect()
 }
 
-fn validate_numeric_comparison(
+fn validate_numeric_node(
     modules: &BTreeMap<String, Module>,
     module: &Module,
     body: &FunctionBody,
     node: &GraphNode,
+    comparison: bool,
 ) -> Result<(), Error> {
     let actual = node_argument_types(modules, module, body, node)?;
-    let valid = actual.as_slice() == [Some("U64".to_owned()), Some("U64".to_owned())]
-        || actual.as_slice() == [Some("Nat".to_owned()), Some("Nat".to_owned())];
-    if !valid || !node.callbacks.is_empty() || node.result_type != "Bool" {
+    let uniform = matches!(actual.as_slice(), [Some(left), Some(right)] if (left == "U64" || left == "Nat") && left == right);
+    let expected_result = if comparison {
+        "Bool"
+    } else {
+        actual
+            .first()
+            .and_then(Option::as_deref)
+            .unwrap_or("U64 or Nat")
+    };
+    if !uniform || !node.callbacks.is_empty() || node.result_type != expected_result {
         return Err(Error::Semantic(format!(
-            "{}:{}: type mismatch for {} in {}: expected two uniform U64 or Nat operands and Bool result, found {:?} -> {}",
+            "{}:{}: type mismatch for {} in {}: expected two uniform U64 or Nat operands and {expected_result} result, found {:?} -> {}",
             module.path.display(),
             node.line,
             node.callee,
@@ -1224,7 +1232,13 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
                     node.callee.as_str(),
                     "core::lt" | "core::le" | "core::gt" | "core::ge"
                 ) {
-                    validate_numeric_comparison(modules, module, body, node)?;
+                    validate_numeric_node(modules, module, body, node, true)?;
+                }
+                if matches!(
+                    node.callee.as_str(),
+                    "core::add" | "core::sub" | "core::mul" | "core::rem"
+                ) {
+                    validate_numeric_node(modules, module, body, node, false)?;
                 }
                 if node.callee == "core::len" {
                     validate_len_node(module, body, node)?;
