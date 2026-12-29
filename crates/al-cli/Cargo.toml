@@ -1,0 +1,16 @@
+[package]
+name = "al-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "al"
+path = "src/main.rs"
+
+[dependencies]
+al-core = { path = "../al-core" }
+serde_json = "1"
+[dev-dependencies]
+tempfile = "3"
