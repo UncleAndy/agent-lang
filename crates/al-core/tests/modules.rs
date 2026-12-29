@@ -199,6 +199,7 @@ fn signatures_keep_parameters_return_type_and_effects() {
     let project = load_project(dir.path()).unwrap();
     let signature = &project.modules["a"].functions[0];
     assert_eq!(signature.args, ["x", "ys"]);
+    assert_eq!(signature.arg_types, ["U64", "List<U64>"]);
     assert_eq!(signature.returns, "Nat");
     assert!(signature.pure);
 }
@@ -349,4 +350,26 @@ fn unknown_value_reference_is_rejected() {
     let error = load_project(dir.path()).unwrap_err().to_string();
     assert!(error.contains("unknown value reference"), "{error}");
     assert!(error.contains("@absent"), "{error}");
+}
+
+#[test]
+fn filter_rejects_callback_with_wrong_input_type() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn bad(x: Text) -> Bool !pure { return true; }\nfn select(xs: List<U64>) -> List<U64> !pure { @kept: List<U64> = core::filter(xs, &bad); return @kept; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("callback signature mismatch"), "{error}");
+    assert!(error.contains("bad"), "{error}");
+}
+
+#[test]
+fn filter_rejects_extra_arguments() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn good(x: U64) -> Bool !pure { return true; }\nfn select(xs: List<U64>) -> List<U64> !pure { @kept: List<U64> = core::filter(xs, &good, xs); return @kept; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("core::filter expects one list and one predicate"),
+        "{error}"
+    );
 }

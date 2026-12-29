@@ -15,6 +15,7 @@ struct Grammar;
 pub struct Signature {
     pub name: String,
     pub args: Vec<String>,
+    pub arg_types: Vec<String>,
     pub returns: String,
     pub pure: bool,
 }
@@ -35,6 +36,7 @@ pub struct FunctionBody {
     pub function: String,
     pub line: usize,
     pub parameters: Vec<String>,
+    pub parameter_types: Vec<String>,
     pub nodes: Vec<GraphNode>,
     pub return_references: Vec<String>,
 }
@@ -45,6 +47,7 @@ pub struct GraphNode {
     pub result_type: String,
     pub callee: String,
     pub arguments: Vec<String>,
+    pub callbacks: Vec<String>,
     pub after: Vec<String>,
     pub line: usize,
 }
@@ -413,6 +416,7 @@ fn parse_function(pair: pest::iterators::Pair<Rule>) -> Result<(Signature, Funct
             function: signature.name,
             line,
             parameters: signature.args,
+            parameter_types: signature.arg_types,
             nodes,
             return_references,
         },
@@ -423,6 +427,8 @@ fn parse_graph_node(pair: pest::iterators::Pair<Rule>) -> Result<GraphNode, Stri
     let line = pair.as_span().start_pos().line_col().0;
     let mut arguments = Vec::new();
     collect_value_references(pair.clone(), &mut arguments);
+    let mut callbacks = Vec::new();
+    collect_callback_references(pair.clone(), &mut callbacks);
     let mut labels = Vec::new();
     let mut result_type = None;
     let mut callee = None;
@@ -447,6 +453,7 @@ fn parse_graph_node(pair: pest::iterators::Pair<Rule>) -> Result<GraphNode, Stri
         result_type: result_type.ok_or_else(|| "node is missing its result type".to_string())?,
         callee: callee.ok_or_else(|| "node is missing its call".to_string())?,
         arguments,
+        callbacks,
         after: labels,
         line,
     })
@@ -459,6 +466,7 @@ fn parse_signature(pair: pest::iterators::Pair<Rule>) -> Result<Signature, Strin
         .ok_or_else(|| "missing signature".to_string())?;
     let mut name = None;
     let mut args = Vec::new();
+    let mut arg_types = Vec::new();
     let mut returns = None;
     let mut pure = false;
     for part in signature.into_inner() {
@@ -469,9 +477,18 @@ fn parse_signature(pair: pest::iterators::Pair<Rule>) -> Result<Signature, Strin
                     .into_inner()
                     .filter(|param| param.as_rule() == Rule::param)
                 {
-                    if let Some(id) = param.into_inner().find(|child| child.as_rule() == Rule::id) {
-                        args.push(id.as_str().to_owned());
+                    let mut parameter_name = None;
+                    let mut parameter_type = None;
+                    for child in param.into_inner() {
+                        match child.as_rule() {
+                            Rule::id => parameter_name = Some(child.as_str().to_owned()),
+                            Rule::ty => parameter_type = Some(child.as_str().trim().to_owned()),
+                            _ => {}
+                        }
                     }
+                    args.push(parameter_name.ok_or_else(|| "missing parameter name".to_string())?);
+                    arg_types
+                        .push(parameter_type.ok_or_else(|| "missing parameter type".to_string())?);
                 }
             }
             Rule::ty => returns = Some(part.as_str().trim().to_owned()),
@@ -482,6 +499,7 @@ fn parse_signature(pair: pest::iterators::Pair<Rule>) -> Result<Signature, Strin
     Ok(Signature {
         name: name.ok_or_else(|| "missing function name".to_string())?,
         args,
+        arg_types,
         returns: returns.ok_or_else(|| "missing return type".to_string())?,
         pure,
     })
@@ -527,6 +545,18 @@ fn collect_value_references(pair: pest::iterators::Pair<Rule>, references: &mut 
     }
 }
 
+fn collect_callback_references(pair: pest::iterators::Pair<Rule>, callbacks: &mut Vec<String>) {
+    if pair.as_rule() == Rule::callback {
+        if let Some(path) = pair.into_inner().find(|part| part.as_rule() == Rule::path) {
+            callbacks.push(path.as_str().trim().to_owned());
+        }
+        return;
+    }
+    for child in pair.into_inner() {
+        collect_callback_references(child, callbacks);
+    }
+}
+
 fn collect_references(pair: pest::iterators::Pair<Rule>, references: &mut Vec<SymbolReference>) {
     if pair.as_rule() == Rule::effect {
         return;
@@ -541,6 +571,86 @@ fn collect_references(pair: pest::iterators::Pair<Rule>, references: &mut Vec<Sy
     for child in pair.into_inner() {
         collect_references(child, references);
     }
+}
+
+fn validate_filter_node(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    body: &FunctionBody,
+    node: &GraphNode,
+) -> Result<(), Error> {
+    if node.arguments.len() != 1 || node.callbacks.len() != 1 {
+        return Err(Error::Semantic(format!(
+            "{}:{}: core::filter expects one list and one predicate in {:?}",
+            module.path.display(),
+            node.line,
+            body.function
+        )));
+    }
+    let Some(input) = node.arguments.first() else {
+        return Err(Error::Semantic(format!(
+            "{}:{}: core::filter requires a list input in {:?}",
+            module.path.display(),
+            node.line,
+            body.function
+        )));
+    };
+    let list_type = if input.starts_with('@') {
+        body.nodes
+            .iter()
+            .find(|candidate| candidate.id == input.trim_start_matches('@'))
+            .map(|candidate| candidate.result_type.as_str())
+    } else {
+        body.parameters
+            .iter()
+            .position(|parameter| parameter == input)
+            .and_then(|index| body.parameter_types.get(index).map(String::as_str))
+    };
+    let element_type = list_type
+        .and_then(|ty| ty.strip_prefix("List<"))
+        .and_then(|ty| ty.strip_suffix('>'));
+    let Some(callback_name) = node.callbacks.first() else {
+        return Err(Error::Semantic(format!(
+            "{}:{}: core::filter requires a predicate callback in {:?}",
+            module.path.display(),
+            node.line,
+            body.function
+        )));
+    };
+    let callback = if let Some((module_name, function_name)) = callback_name.rsplit_once("::") {
+        modules.get(module_name).and_then(|target| {
+            target
+                .functions
+                .iter()
+                .chain(&target.external)
+                .find(|signature| signature.name == function_name)
+        })
+    } else {
+        module
+            .functions
+            .iter()
+            .chain(&module.external)
+            .find(|signature| signature.name == callback_name.as_str())
+    };
+    let Some(callback_signature) = callback else {
+        // The normal symbol-resolution pass reports the missing target with its source span.
+        return Ok(());
+    };
+    let compatible = element_type
+        .is_some_and(|element| callback_signature.arg_types.as_slice() == [element])
+        && callback_signature.returns == "Bool";
+    if !compatible || node.result_type != list_type.unwrap_or_default() {
+        return Err(Error::Semantic(format!(
+            "{}:{}: callback signature mismatch for core::filter predicate {:?}: expected ({}) -> Bool and result {}, found {:?}",
+            module.path.display(),
+            node.line,
+            callback_name,
+            element_type.unwrap_or("element of List<T>"),
+            list_type.unwrap_or("List<T>"),
+            Some((&callback_signature.arg_types, &callback_signature.returns))
+        )));
+    }
+    Ok(())
 }
 
 fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
@@ -592,6 +702,9 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
             for node in &body.nodes {
                 for reference in &node.arguments {
                     validate_value_reference(module, body, &ids, reference, node.line)?;
+                }
+                if node.callee == "core::filter" {
+                    validate_filter_node(modules, module, body, node)?;
                 }
             }
             for reference in &body.return_references {
