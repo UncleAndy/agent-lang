@@ -260,3 +260,24 @@ fn patch_dry_run_reports_neighborhood_without_rewriting() {
         before
     );
 }
+
+#[test]
+fn revisions_reports_current_semantic_revision_for_each_module() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/split-alerts");
+    let output = al(&["revisions", "--json", root]);
+    assert!(output.status.success(), "{:?}", output);
+    let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(response["schema"], 1);
+    assert!(
+        response["revisions"]["alerts"]
+            .as_str()
+            .unwrap()
+            .starts_with("fnv1a64:")
+    );
+    assert!(
+        response["revisions"]["filters"]
+            .as_str()
+            .unwrap()
+            .starts_with("fnv1a64:")
+    );
+}

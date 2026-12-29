@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-const HELP: &str = "AgentLang 0.1 development tool\nUsage: al <command>\nCommands:\n  modules [PATH]  List modules in an AgentLang project\n  check [PATH]    Check an AgentLang project\n  patch --dry-run --old OLD --new NEW [PATH]  Report a planned rename or reference change\n  callers [PATH] MODULE::FUNCTION  List direct call sites\n  impact [PATH] MODULE::FUNCTION   List transitive dependents\n  describe [PATH] MODULE::FUNCTION  Show a function and its nodes\n  graph [PATH] [MODULE::FUNCTION]   Show project or function graph edges\n  notes check [--strict] [PATH]   Validate human notes\n  view --export PATH OUTPUT       Export a local graph page\nOptions:\n  --json       Print JSON\n";
+const HELP: &str = "AgentLang 0.1 development tool\nUsage: al <command>\nCommands:\n  modules [PATH]  List modules in an AgentLang project\n  check [PATH]    Check an AgentLang project\n  revisions [--json] [PATH]  Print semantic module revisions\n  patch --dry-run --old OLD --new NEW [PATH]  Report a planned rename or reference change\n  callers [PATH] MODULE::FUNCTION  List direct call sites\n  impact [PATH] MODULE::FUNCTION   List transitive dependents\n  describe [PATH] MODULE::FUNCTION  Show a function and its nodes\n  graph [PATH] [MODULE::FUNCTION]   Show project or function graph edges\n  notes check [--strict] [PATH]   Validate human notes\n  view --export PATH OUTPUT       Export a local graph page\nOptions:\n  --json       Print JSON\n";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -17,6 +17,8 @@ fn main() -> ExitCode {
         ExitCode::SUCCESS
     } else if command == "view" {
         run_view(args.collect())
+    } else if command == "revisions" {
+        run_revisions(args.collect())
     } else if command == "patch" {
         run_patch(args.collect())
     } else if command == "notes" {
@@ -407,6 +409,45 @@ fn run_view(args: Vec<String>) -> ExitCode {
         project.modules.len(),
         args[2]
     );
+    ExitCode::SUCCESS
+}
+
+fn run_revisions(args: Vec<String>) -> ExitCode {
+    let mut json = false;
+    let mut path = ".".to_string();
+    for arg in args {
+        if arg == "--json" {
+            json = true;
+        } else if !arg.starts_with("--") {
+            path = arg;
+        } else {
+            eprintln!("unknown option {arg:?}");
+            return ExitCode::from(2);
+        }
+    }
+    let project = match al_core::load_project(Path::new(&path)) {
+        Ok(project) => project,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let revisions = project
+        .modules
+        .iter()
+        .map(|(name, module)| (name.clone(), al_core::semantic_revision(module)))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({"schema":1,"revisions":revisions}))
+                .unwrap()
+        );
+    } else {
+        for (name, revision) in &revisions {
+            println!("{name} {revision}");
+        }
+    }
     ExitCode::SUCCESS
 }
 

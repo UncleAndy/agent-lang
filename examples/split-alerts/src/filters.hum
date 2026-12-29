@@ -7,6 +7,7 @@ locale = "ru"
 author = "agent"
 title = "Порог отбора"
 why = "Отдельный модуль содержит правило отбора элементов."
+revision = "fnv1a64:f203063a562ac9ac"
 
 [[note]]
 target = "high"
@@ -14,3 +15,4 @@ locale = "ru"
 author = "agent"
 title = "Проверить превышение порога"
 why = "Элемент проходит дальше, если он больше десяти."
+revision = "fnv1a64:f203063a562ac9ac"
