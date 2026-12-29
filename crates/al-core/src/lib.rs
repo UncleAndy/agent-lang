@@ -1571,6 +1571,90 @@ fn validate_effect_order(
     Ok(())
 }
 
+fn reference_root(reference: &str) -> &str {
+    reference
+        .trim_start_matches('@')
+        .split('.')
+        .next()
+        .unwrap_or_default()
+}
+
+fn validate_result_consumption(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    body: &FunctionBody,
+) -> Result<(), Error> {
+    let sources = body
+        .parameters
+        .iter()
+        .zip(&body.parameter_types)
+        .filter(|(_, ty)| ty.starts_with("Result<"))
+        .map(|(name, _)| (name.as_str(), false, body.line))
+        .chain(
+            body.nodes
+                .iter()
+                .filter(|node| node.result_type.starts_with("Result<"))
+                .map(|node| (node.id.as_str(), true, node.line)),
+        );
+    for (source, is_node, line) in sources {
+        let mut pending = vec![(source, is_node)];
+        let mut seen = HashSet::new();
+        let mut consumed = false;
+        while let Some((id, node_source)) = pending.pop() {
+            if !seen.insert((id, node_source)) {
+                continue;
+            }
+            let matches_source = |reference: &str| {
+                reference.starts_with('@') == node_source && reference_root(reference) == id
+            };
+            if body
+                .return_references
+                .iter()
+                .any(|reference| matches_source(reference))
+            {
+                consumed = true;
+                break;
+            }
+            for node in &body.nodes {
+                if !node
+                    .arguments
+                    .iter()
+                    .any(|reference| matches_source(reference))
+                {
+                    continue;
+                }
+                let selected_callback_consumes = node.callee == "core::choose"
+                    && node
+                        .argument_values
+                        .get(1)
+                        .is_some_and(|value| matches_source(value));
+                if node.callee == "core::case_result"
+                    || selected_callback_consumes
+                    || find_callback(modules, module, &node.callee).is_some()
+                {
+                    consumed = true;
+                    break;
+                }
+                pending.push((&node.id, true));
+            }
+            if consumed {
+                break;
+            }
+        }
+        if !consumed {
+            return Err(Error::Semantic(format!(
+                "{}:{}: unconsumed Result {}{} in {}: a completion edge does not consume an error",
+                module.path.display(),
+                line,
+                if is_node { "@" } else { "" },
+                source,
+                body.function
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn validate_call_cycles(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
     let mut calls = BTreeMap::<String, Vec<String>>::new();
     for module in modules.values() {
@@ -1814,6 +1898,7 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
                 )));
             }
             validate_effect_order(modules, module, body, &outgoing)?;
+            validate_result_consumption(modules, module, body)?;
         }
         for reference in &module.references {
             if BUILTIN_TYPES.contains(&reference.path.as_str()) {

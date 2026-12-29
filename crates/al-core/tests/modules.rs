@@ -1086,3 +1086,50 @@ fn enum_constructor_rejects_payload() {
     let error = load_project(dir.path()).unwrap_err().to_string();
     assert!(error.contains("enum constructor Fault::Broken"), "{error}");
 }
+
+#[test]
+fn result_node_cannot_be_discarded() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn run() -> Unit !pure { @saved: Result<Unit, Unit> = core::ok(unit); return unit; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("unconsumed Result @saved"), "{error}");
+}
+
+#[test]
+fn completion_only_dependency_does_not_consume_result() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nexternal mark() -> Unit !pure stable once;\nfn run() -> Unit !pure { @saved: Result<Unit, Unit> = core::ok(unit); @marked: Unit = mark() after @saved; return @marked; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("unconsumed Result @saved"), "{error}");
+}
+
+#[test]
+fn result_node_consumed_by_return_is_valid() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn run() -> Result<Unit, Unit> !pure { @saved: Result<Unit, Unit> = core::ok(unit); return @saved; }\n").unwrap();
+    load_project(dir.path()).unwrap();
+}
+
+#[test]
+fn choose_callbacks_consume_result_payload() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nexternal yes(x: Result<Unit, Unit>) -> Unit !pure stable once;\nfn run() -> Unit !pure { @saved: Result<Unit, Unit> = core::ok(unit); @v: Unit = core::choose(true, @saved, &yes, &yes); return unit; }\n").unwrap();
+    load_project(dir.path()).unwrap();
+}
+
+#[test]
+fn result_parameter_cannot_be_silently_dropped() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn run(r: Result<Unit, Unit>) -> Unit !pure { return unit; }\n",
+    )
+    .unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("unconsumed Result r"), "{error}");
+}
