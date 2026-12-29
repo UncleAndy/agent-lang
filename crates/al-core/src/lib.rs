@@ -1179,12 +1179,25 @@ fn validate_direct_call(
         return Ok(());
     };
     let actual = node_argument_types(modules, module, body, node)?;
+    let callee_origin = node
+        .callee
+        .rsplit_once("::")
+        .map_or(module.name.as_str(), |(path, _)| path);
     let matching_inputs = actual.len() == signature.arg_types.len()
         && actual
             .iter()
             .zip(&signature.arg_types)
-            .all(|(actual, expected)| actual.as_deref() == Some(expected.as_str()));
-    if !matching_inputs || !node.callbacks.is_empty() || node.result_type != signature.returns {
+            .all(|(actual, expected)| {
+                actual.as_deref().is_some_and(|actual| {
+                    canonical_type(modules, &module.name, actual)
+                        == canonical_type(modules, callee_origin, expected)
+                })
+            });
+    if !matching_inputs
+        || !node.callbacks.is_empty()
+        || canonical_type(modules, &module.name, &node.result_type)
+            != canonical_type(modules, callee_origin, &signature.returns)
+    {
         return Err(Error::Semantic(format!(
             "{}:{}: type mismatch for call {} in {}: expected {:?} -> {}, found {:?} -> {}",
             module.path.display(),

@@ -1005,3 +1005,26 @@ fn result_injection_accepts_qualified_error_type() {
     .unwrap();
     load_project(dir.path()).unwrap();
 }
+
+#[test]
+fn cross_module_call_accepts_canonical_nominal_parameter() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nrecord State { count: U64 }\nfn run(s: State) -> U64 !pure { @v: U64 = b::take(s); return @v; }\n").unwrap();
+    fs::write(
+        dir.path().join("src/b.al"),
+        "agentlang 0.1;\nmodule b;\nfn take(s: a::State) -> U64 !pure { return s.count; }\n",
+    )
+    .unwrap();
+    load_project(dir.path()).unwrap();
+}
+
+#[test]
+fn cross_module_call_rejects_different_nominal_parameter() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nrecord State { count: U64 }\nfn run(s: State) -> U64 !pure { @v: U64 = b::take(s); return @v; }\n").unwrap();
+    fs::write(dir.path().join("src/b.al"), "agentlang 0.1;\nmodule b;\nrecord State { count: U64 }\nfn take(s: State) -> U64 !pure { return s.count; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("type mismatch for call b::take"), "{error}");
+}
