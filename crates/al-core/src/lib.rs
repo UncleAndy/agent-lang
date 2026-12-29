@@ -32,6 +32,7 @@ pub struct Project {
     pub language: String,
     pub modules: BTreeMap<String, Module>,
     pub entry: Option<String>,
+    pub resources: Vec<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -72,6 +73,7 @@ pub fn load_project(path: &Path) -> Result<Project, Error> {
             language: "0.1".into(),
             modules,
             entry: None,
+            resources: Vec::new(),
         });
     }
     let manifest_path = if path.is_dir() {
@@ -85,9 +87,25 @@ pub fn load_project(path: &Path) -> Result<Project, Error> {
     })?;
     let table: toml::Value =
         toml::from_str(&manifest).map_err(|e| Error::Manifest(e.to_string()))?;
+    let manifest_keys = table
+        .as_table()
+        .ok_or_else(|| Error::Manifest("manifest root must be a table".into()))?;
+    if let Some(key) = manifest_keys.keys().find(|key| key.as_str() != "project") {
+        return Err(Error::Manifest(format!("unsupported manifest key {key:?}")));
+    }
     let project = table
         .get("project")
         .ok_or_else(|| Error::Manifest("missing [project]".into()))?;
+    let project_table = project
+        .as_table()
+        .ok_or_else(|| Error::Manifest("[project] must be a table".into()))?;
+    let allowed_project_keys = ["language", "sources", "entry", "resources"];
+    if let Some(key) = project_table
+        .keys()
+        .find(|key| !allowed_project_keys.contains(&key.as_str()))
+    {
+        return Err(Error::Manifest(format!("unsupported project key {key:?}")));
+    }
     let language = project
         .get("language")
         .and_then(|v| v.as_str())
@@ -101,6 +119,51 @@ pub fn load_project(path: &Path) -> Result<Project, Error> {
         .parent()
         .ok_or_else(|| Error::Manifest("manifest has no parent".into()))?
         .canonicalize()?;
+    let mut resources = Vec::new();
+    if let Some(declared) = project.get("resources") {
+        let declared = declared.as_array().ok_or_else(|| {
+            Error::Manifest("resources must be an array of project-relative CSS paths".into())
+        })?;
+        for item in declared {
+            let item = item
+                .as_str()
+                .ok_or_else(|| Error::Manifest("resource path must be a string".into()))?;
+            let rel = Path::new(item);
+            if rel.is_absolute()
+                || rel
+                    .components()
+                    .any(|c| matches!(c, Component::ParentDir | Component::RootDir))
+            {
+                return Err(Error::Manifest(format!(
+                    "resource {item:?} must be a relative path below the manifest"
+                )));
+            }
+            let resource = root
+                .join(rel)
+                .canonicalize()
+                .map_err(|_| Error::Manifest(format!("resource {item:?} is missing")))?;
+            if !resource.starts_with(&root)
+                || !resource.is_file()
+                || resource.extension().is_none_or(|ext| ext != "css")
+            {
+                return Err(Error::Manifest(format!(
+                    "resource {item:?} must be an in-project CSS file"
+                )));
+            }
+            if rel
+                .symlink_metadata()
+                .is_ok_and(|metadata| metadata.file_type().is_symlink())
+            {
+                return Err(Error::Manifest(format!(
+                    "resource {item:?} must not be a symlink"
+                )));
+            }
+            if resources.contains(&resource) {
+                return Err(Error::Manifest(format!("duplicate resource {item:?}")));
+            }
+            resources.push(resource);
+        }
+    }
     let sources = project
         .get("sources")
         .and_then(|v| v.as_array())
@@ -144,7 +207,7 @@ pub fn load_project(path: &Path) -> Result<Project, Error> {
     }
     let mut files = Vec::new();
     for source in &roots {
-        for file in collect_sources(source, &root)? {
+        for file in collect_sources(source, &root, &resources)? {
             if files.contains(&file) {
                 return Err(Error::Manifest(format!(
                     "duplicate source file {}",
@@ -198,10 +261,15 @@ pub fn load_project(path: &Path) -> Result<Project, Error> {
         language: language.to_owned(),
         modules,
         entry,
+        resources,
     })
 }
 
-fn collect_sources(root: &Path, manifest_root: &Path) -> Result<Vec<PathBuf>, Error> {
+fn collect_sources(
+    root: &Path,
+    manifest_root: &Path,
+    resources: &[PathBuf],
+) -> Result<Vec<PathBuf>, Error> {
     let mut files = Vec::new();
     for entry in fs::read_dir(root)? {
         let path = entry?.path();
@@ -221,9 +289,26 @@ fn collect_sources(root: &Path, manifest_root: &Path) -> Result<Vec<PathBuf>, Er
             )));
         }
         if canonical.is_dir() {
-            files.append(&mut collect_sources(&canonical, manifest_root)?);
+            files.append(&mut collect_sources(&canonical, manifest_root, resources)?);
         } else if path.extension().is_some_and(|s| s == "al") {
             files.push(canonical);
+        } else if path.extension().is_some_and(|s| s == "hum")
+            || (path.extension().is_some_and(|s| s == "css") && resources.contains(&canonical))
+        {
+            continue;
+        } else if path
+            .extension()
+            .is_some_and(|s| matches!(s.to_str(), Some("rs" | "c" | "cc" | "cpp" | "h" | "hpp")))
+        {
+            return Err(Error::Manifest(format!(
+                "native application source {} is forbidden inside a source root",
+                path.display()
+            )));
+        } else {
+            return Err(Error::Manifest(format!(
+                "undeclared non-AgentLang source {}",
+                path.display()
+            )));
         }
     }
     Ok(files)

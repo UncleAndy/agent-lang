@@ -239,3 +239,62 @@ fn qualified_references_and_same_named_functions_parse_across_modules() {
         1
     );
 }
+
+#[test]
+fn rejects_executable_build_metadata() {
+    let dir = fixture();
+    fs::write(dir.path().join("AgentLang.toml"), "[project]\nlanguage = \"0.1\"\nsources = [\"src\"]\n\n[build]\ncommand = \"compile application.rs\"\n").unwrap();
+    source(dir.path(), "src/a.al", "a");
+    assert!(
+        load_project(dir.path())
+            .unwrap_err()
+            .to_string()
+            .contains("unsupported manifest key")
+    );
+}
+
+#[test]
+fn rejects_native_application_source_in_source_root() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    source(dir.path(), "src/a.al", "a");
+    fs::write(dir.path().join("src/handler.rs"), "pub fn handle() {}\n").unwrap();
+    assert!(
+        load_project(dir.path())
+            .unwrap_err()
+            .to_string()
+            .contains("native application source")
+    );
+}
+
+#[test]
+fn allows_declared_stylesheets_and_infrastructure_outside_source_roots() {
+    let dir = fixture();
+    source(dir.path(), "src/a.al", "a");
+    fs::write(dir.path().join("src/site.css"), "body { color: black; }\n").unwrap();
+    fs::write(dir.path().join("flake.nix"), "{ }\n").unwrap();
+    fs::write(dir.path().join("deploy.sh"), "#!/bin/sh\ntrue\n").unwrap();
+    fs::write(
+        dir.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.1\"\nsources = [\"src\"]\nresources = [\"src/site.css\"]\n",
+    )
+    .unwrap();
+    let project = load_project(dir.path()).unwrap();
+    assert_eq!(project.modules.len(), 1);
+    assert_eq!(project.resources.len(), 1);
+    assert!(project.resources[0].ends_with("site.css"));
+}
+
+#[test]
+fn rejects_application_sql_resource() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    source(dir.path(), "src/a.al", "a");
+    fs::write(dir.path().join("src/query.sql"), "SELECT 1;\n").unwrap();
+    assert!(
+        load_project(dir.path())
+            .unwrap_err()
+            .to_string()
+            .contains("undeclared non-AgentLang source")
+    );
+}
