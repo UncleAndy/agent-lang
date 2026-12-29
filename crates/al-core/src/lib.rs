@@ -573,51 +573,26 @@ fn collect_references(pair: pest::iterators::Pair<Rule>, references: &mut Vec<Sy
     }
 }
 
-fn validate_filter_node(
-    modules: &BTreeMap<String, Module>,
-    module: &Module,
-    body: &FunctionBody,
-    node: &GraphNode,
-) -> Result<(), Error> {
-    if node.arguments.len() != 1 || node.callbacks.len() != 1 {
-        return Err(Error::Semantic(format!(
-            "{}:{}: core::filter expects one list and one predicate in {:?}",
-            module.path.display(),
-            node.line,
-            body.function
-        )));
-    }
-    let Some(input) = node.arguments.first() else {
-        return Err(Error::Semantic(format!(
-            "{}:{}: core::filter requires a list input in {:?}",
-            module.path.display(),
-            node.line,
-            body.function
-        )));
-    };
-    let list_type = if input.starts_with('@') {
+fn value_type<'a>(body: &'a FunctionBody, value: &str) -> Option<&'a str> {
+    if let Some(id) = value.strip_prefix('@') {
         body.nodes
             .iter()
-            .find(|candidate| candidate.id == input.trim_start_matches('@'))
-            .map(|candidate| candidate.result_type.as_str())
+            .find(|node| node.id == id)
+            .map(|node| node.result_type.as_str())
     } else {
         body.parameters
             .iter()
-            .position(|parameter| parameter == input)
+            .position(|parameter| parameter == value)
             .and_then(|index| body.parameter_types.get(index).map(String::as_str))
-    };
-    let element_type = list_type
-        .and_then(|ty| ty.strip_prefix("List<"))
-        .and_then(|ty| ty.strip_suffix('>'));
-    let Some(callback_name) = node.callbacks.first() else {
-        return Err(Error::Semantic(format!(
-            "{}:{}: core::filter requires a predicate callback in {:?}",
-            module.path.display(),
-            node.line,
-            body.function
-        )));
-    };
-    let callback = if let Some((module_name, function_name)) = callback_name.rsplit_once("::") {
+    }
+}
+
+fn find_callback<'a>(
+    modules: &'a BTreeMap<String, Module>,
+    module: &'a Module,
+    name: &str,
+) -> Option<&'a Signature> {
+    if let Some((module_name, function_name)) = name.rsplit_once("::") {
         modules.get(module_name).and_then(|target| {
             target
                 .functions
@@ -630,24 +605,59 @@ fn validate_filter_node(
             .functions
             .iter()
             .chain(&module.external)
-            .find(|signature| signature.name == callback_name.as_str())
-    };
-    let Some(callback_signature) = callback else {
+            .find(|signature| signature.name == name)
+    }
+}
+
+fn validate_list_callback_node(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    body: &FunctionBody,
+    node: &GraphNode,
+) -> Result<(), Error> {
+    let operation = node.callee.as_str();
+    if node.arguments.len() != 1 || node.callbacks.len() != 1 {
+        return Err(Error::Semantic(format!(
+            "{}:{}: {operation} expects one list and one callback in {:?}",
+            module.path.display(),
+            node.line,
+            body.function
+        )));
+    }
+    let input_type = value_type(body, &node.arguments[0]);
+    let input_element = input_type
+        .and_then(|ty| ty.strip_prefix("List<"))
+        .and_then(|ty| ty.strip_suffix('>'));
+    let callback_name = &node.callbacks[0];
+    let Some(callback) = find_callback(modules, module, callback_name) else {
         // The normal symbol-resolution pass reports the missing target with its source span.
         return Ok(());
     };
-    let compatible = element_type
-        .is_some_and(|element| callback_signature.arg_types.as_slice() == [element])
-        && callback_signature.returns == "Bool";
-    if !compatible || node.result_type != list_type.unwrap_or_default() {
+    let expected_return = if operation == "core::filter" {
+        "Bool"
+    } else {
+        callback.returns.as_str()
+    };
+    let expected_result = if operation == "core::filter" {
+        input_type.unwrap_or("List<T>").to_owned()
+    } else {
+        format!("List<{}>", callback.returns)
+    };
+    let compatible = input_element
+        .is_some_and(|element| callback.arg_types.as_slice() == [element])
+        && callback.returns == expected_return;
+    if !compatible || node.result_type != expected_result {
         return Err(Error::Semantic(format!(
-            "{}:{}: callback signature mismatch for core::filter predicate {:?}: expected ({}) -> Bool and result {}, found {:?}",
+            "{}:{}: callback signature mismatch for {operation} callback {:?}: expected ({}) -> {} and result {}, found ({:?}) -> {} and result {}",
             module.path.display(),
             node.line,
             callback_name,
-            element_type.unwrap_or("element of List<T>"),
-            list_type.unwrap_or("List<T>"),
-            Some((&callback_signature.arg_types, &callback_signature.returns))
+            input_element.unwrap_or("element of List<T>"),
+            expected_return,
+            expected_result,
+            callback.arg_types,
+            callback.returns,
+            node.result_type,
         )));
     }
     Ok(())
@@ -703,8 +713,8 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
                 for reference in &node.arguments {
                     validate_value_reference(module, body, &ids, reference, node.line)?;
                 }
-                if node.callee == "core::filter" {
-                    validate_filter_node(modules, module, body, node)?;
+                if matches!(node.callee.as_str(), "core::filter" | "core::map") {
+                    validate_list_callback_node(modules, module, body, node)?;
                 }
             }
             for reference in &body.return_references {

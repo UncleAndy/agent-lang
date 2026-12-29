@@ -369,7 +369,25 @@ fn filter_rejects_extra_arguments() {
     fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn good(x: U64) -> Bool !pure { return true; }\nfn select(xs: List<U64>) -> List<U64> !pure { @kept: List<U64> = core::filter(xs, &good, xs); return @kept; }\n").unwrap();
     let error = load_project(dir.path()).unwrap_err().to_string();
     assert!(
-        error.contains("core::filter expects one list and one predicate"),
+        error.contains("core::filter expects one list and one callback"),
         "{error}"
     );
+}
+
+#[test]
+fn map_rejects_callback_with_wrong_input_type() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn convert(x: Text) -> U64 !pure { return 1u64; }\nfn map_values(xs: List<U64>) -> List<U64> !pure { @mapped: List<U64> = core::map(xs, &convert); return @mapped; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("callback signature mismatch"), "{error}");
+    assert!(error.contains("convert"), "{error}");
+}
+
+#[test]
+fn map_accepts_callback_and_output_types_that_match() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn render(x: U64) -> Text !pure { return \"value\"; }\nfn map_values(xs: List<U64>) -> List<Text> !pure { @mapped: List<Text> = core::map(xs, &render); return @mapped; }\n").unwrap();
+    load_project(dir.path()).unwrap();
 }
