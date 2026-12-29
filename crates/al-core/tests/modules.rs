@@ -1204,3 +1204,56 @@ fn checked_arithmetic_accepts_projected_u64_field() {
     fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nrecord Amount { value: U64 }\nfn checked(amount: Amount) -> Result<U64, Unit> !pure { @v: Result<U64, Unit> = core::checked_add(amount.value, amount.value); return @v; }\n").unwrap();
     load_project(dir.path()).unwrap();
 }
+
+#[test]
+fn return_rejects_mismatched_nested_core_expression_type() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn run() -> Nat !pure { return core::add(1u64, 2u64); }\n",
+    )
+    .unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("return type mismatch"), "{error}");
+    assert!(error.contains("expected Nat, found U64"), "{error}");
+}
+
+#[test]
+fn node_accepts_nested_core_expression_argument() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn run(x: U64) -> Bool !pure { @value: Bool = core::not(core::eq(x, x)); return @value; }\n",
+    )
+    .unwrap();
+    load_project(dir.path()).unwrap();
+}
+
+#[test]
+fn nested_boolean_expression_rejects_mismatched_comparison_inputs() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn run() -> Bool !pure { @value: Bool = core::not(core::eq(true, 1u64)); return @value; }\n",
+    )
+    .unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("type mismatch for core::eq"), "{error}");
+}
+
+#[test]
+fn parenthesized_nested_expression_is_type_checked() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn run() -> Nat !pure { return (core::add(1u64, 2u64)); }\n",
+    )
+    .unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("return type mismatch"), "{error}");
+    assert!(error.contains("expected Nat, found U64"), "{error}");
+}

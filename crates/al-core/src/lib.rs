@@ -44,6 +44,8 @@ pub struct FunctionBody {
     pub nodes: Vec<GraphNode>,
     pub return_references: Vec<String>,
     pub return_expression: String,
+    pub return_call: Option<GraphNode>,
+    pub return_calls: Vec<GraphNode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +55,8 @@ pub struct GraphNode {
     pub callee: String,
     pub argument_count: usize,
     pub argument_values: Vec<String>,
+    pub argument_calls: Vec<Option<GraphNode>>,
+    pub nested_calls: Vec<GraphNode>,
     pub arguments: Vec<String>,
     pub callbacks: Vec<String>,
     pub after: Vec<String>,
@@ -631,12 +635,17 @@ fn parse_function(pair: pest::iterators::Pair<Rule>) -> Result<(Signature, Funct
     let mut nodes = Vec::new();
     let mut return_references = Vec::new();
     let mut return_expression = String::new();
+    let mut return_call = None;
+    let mut return_calls = Vec::new();
     for child in pair.into_inner() {
         if child.as_rule() == Rule::node {
             nodes.push(parse_graph_node(child)?);
         } else if child.as_rule() == Rule::expr {
             return_expression = child.as_str().trim().to_owned();
-            collect_value_references(child, &mut return_references);
+            collect_value_references(child.clone(), &mut return_references);
+            let (root_call, nested_calls) = parse_expression_calls(child)?;
+            return_call = root_call;
+            return_calls = nested_calls;
         }
     }
     Ok((
@@ -649,8 +658,117 @@ fn parse_function(pair: pest::iterators::Pair<Rule>) -> Result<(Signature, Funct
             nodes,
             return_references,
             return_expression,
+            return_call,
+            return_calls,
         },
     ))
+}
+
+fn parse_expression_calls(
+    pair: pest::iterators::Pair<Rule>,
+) -> Result<(Option<GraphNode>, Vec<GraphNode>), String> {
+    if pair.as_rule() != Rule::expr {
+        return Ok((None, Vec::new()));
+    }
+    let mut parts = pair.clone().into_inner();
+    let Some(callee) = parts.next() else {
+        return Ok((None, Vec::new()));
+    };
+    if callee.as_rule() != Rule::path {
+        let (root, mut descendants) = parse_expression_calls(callee)?;
+        let mut nested = Vec::new();
+        if let Some(root) = root {
+            nested.push(root);
+        }
+        nested.append(&mut descendants);
+        for child in parts {
+            let (root, mut children) = parse_expression_calls(child)?;
+            if let Some(root) = root {
+                nested.push(root);
+            }
+            nested.append(&mut children);
+        }
+        return Ok((None, nested));
+    }
+    let callee_name = callee.as_str().trim().to_owned();
+    let arguments = parts.collect::<Vec<_>>();
+    let argument_values = arguments
+        .iter()
+        .map(|arg| arg.as_str().trim().to_owned())
+        .collect::<Vec<_>>();
+    let argument_calls = arguments
+        .iter()
+        .map(|arg| parse_expression_call((*arg).clone()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut nested_calls = Vec::new();
+    for argument in &arguments {
+        let (root, mut descendants) = parse_expression_calls((*argument).clone())?;
+        if let Some(root) = root {
+            nested_calls.push(root);
+        }
+        nested_calls.append(&mut descendants);
+    }
+    let mut references = Vec::new();
+    let line = pair.as_span().start_pos().line_col().0;
+    collect_value_references(pair, &mut references);
+    let result_type = if callee_name == "core::eq"
+        || matches!(
+            callee_name.as_str(),
+            "core::lt"
+                | "core::le"
+                | "core::gt"
+                | "core::ge"
+                | "core::not"
+                | "core::and"
+                | "core::or"
+                | "core::implies"
+        ) {
+        "Bool".to_owned()
+    } else if callee_name == "core::len" {
+        "Nat".to_owned()
+    } else if matches!(
+        callee_name.as_str(),
+        "core::add" | "core::sub" | "core::mul" | "core::rem"
+    ) {
+        argument_calls
+            .iter()
+            .flatten()
+            .next()
+            .map(|call| call.result_type.clone())
+            .or_else(|| {
+                argument_values.first().and_then(|v| {
+                    if v.ends_with("u64") {
+                        Some("U64".into())
+                    } else if v.ends_with('n') {
+                        Some("Nat".into())
+                    } else {
+                        None
+                    }
+                })
+            })
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let node = GraphNode {
+        id: format!("__return_{}", callee_name.replace("::", "_")),
+        result_type,
+        callee: callee_name,
+        argument_count: argument_values.len(),
+        argument_values,
+        argument_calls,
+        nested_calls,
+        arguments: references,
+        callbacks: Vec::new(),
+        after: Vec::new(),
+        line,
+    };
+    Ok((Some(node), Vec::new()))
+}
+
+fn parse_expression_call(pair: pest::iterators::Pair<Rule>) -> Result<Option<GraphNode>, String> {
+    let (root, _) = parse_expression_calls(pair)?;
+    Ok(root)
 }
 
 fn parse_graph_node(pair: pest::iterators::Pair<Rule>) -> Result<GraphNode, String> {
@@ -664,6 +782,8 @@ fn parse_graph_node(pair: pest::iterators::Pair<Rule>) -> Result<GraphNode, Stri
     let mut callee = None;
     let mut argument_count = 0;
     let mut argument_values = Vec::new();
+    let mut argument_calls = Vec::new();
+    let mut nested_calls = Vec::new();
     for child in pair.into_inner() {
         match child.as_rule() {
             Rule::label => labels.push(child.as_str().trim_start_matches('@').to_owned()),
@@ -679,6 +799,24 @@ fn parse_graph_node(pair: pest::iterators::Pair<Rule>) -> Result<GraphNode, Stri
                     .filter(|part| part.as_rule() != Rule::path)
                     .map(|part| part.as_str().trim().to_owned())
                     .collect();
+                argument_calls = parts
+                    .iter()
+                    .filter(|part| part.as_rule() != Rule::path)
+                    .map(|part| parse_expression_call((*part).clone()))
+                    .collect::<Result<Vec<_>, _>>()?;
+                nested_calls = parts
+                    .iter()
+                    .filter(|part| part.as_rule() != Rule::path)
+                    .map(|part| parse_expression_calls((*part).clone()))
+                    .collect::<Result<Vec<_>, _>>()?
+                    .into_iter()
+                    .flat_map(|(root, mut children)| {
+                        if let Some(root) = root {
+                            children.push(root);
+                        }
+                        children
+                    })
+                    .collect();
                 argument_count = argument_values.len();
             }
             _ => {}
@@ -693,6 +831,8 @@ fn parse_graph_node(pair: pest::iterators::Pair<Rule>) -> Result<GraphNode, Stri
         callee: callee.ok_or_else(|| "node is missing its call".to_string())?,
         argument_count,
         argument_values,
+        argument_calls,
+        nested_calls,
         arguments,
         callbacks,
         after: labels,
@@ -970,7 +1110,8 @@ fn validate_result_injection(
     body: &FunctionBody,
     node: &GraphNode,
 ) -> Result<(), Error> {
-    let actual = node_argument_types(modules, module, body, node)?;
+    let mut actual = node_argument_types(modules, module, body, node)?;
+    infer_node_argument_calls(modules, module, body, node, &mut actual)?;
     let payload = generic_type_arguments(&node.result_type, "Result")
         .filter(|parts| parts.len() == 2)
         .map(|parts| {
@@ -1214,6 +1355,71 @@ fn validate_list_callback_node(
     Ok(())
 }
 
+fn infer_node_argument_calls(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    body: &FunctionBody,
+    node: &GraphNode,
+    actual: &mut [Option<String>],
+) -> Result<(), Error> {
+    for (index, nested) in node.argument_calls.iter().enumerate() {
+        if actual.get(index).is_some_and(Option::is_none)
+            && let Some(nested) = nested
+        {
+            actual[index] = infer_expression_type(modules, module, body, nested)?;
+        }
+    }
+    Ok(())
+}
+
+fn infer_expression_type(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    body: &FunctionBody,
+    expression: &GraphNode,
+) -> Result<Option<String>, Error> {
+    let mut actual = node_argument_types(modules, module, body, expression)?;
+    for (index, nested) in expression.argument_calls.iter().enumerate() {
+        if actual.get(index).is_some_and(Option::is_none)
+            && let Some(nested) = nested
+        {
+            actual[index] = infer_expression_type(modules, module, body, nested)?;
+        }
+    }
+    let callee = expression.callee.as_str();
+    let result = if callee == "core::eq" {
+        validate_equality_node(modules, module, body, expression)?;
+        Some("Bool".to_owned())
+    } else if matches!(callee, "core::lt" | "core::le" | "core::gt" | "core::ge") {
+        validate_numeric_node(modules, module, body, expression, true)?;
+        Some("Bool".to_owned())
+    } else if matches!(
+        callee,
+        "core::add" | "core::sub" | "core::mul" | "core::rem"
+    ) {
+        validate_numeric_node(modules, module, body, expression, false)?;
+        actual.first().and_then(Clone::clone)
+    } else if matches!(
+        callee,
+        "core::not" | "core::and" | "core::or" | "core::implies"
+    ) {
+        validate_boolean_node(modules, module, body, expression)?;
+        Some("Bool".to_owned())
+    } else if callee == "core::len" {
+        validate_len_node(modules, module, body, expression)?;
+        Some("Nat".to_owned())
+    } else if matches!(
+        callee,
+        "core::checked_add" | "core::checked_sub" | "core::checked_mul"
+    ) {
+        validate_checked_arithmetic(modules, module, body, expression)?;
+        Some("Result<U64, Unit>".to_owned())
+    } else {
+        return Ok(None);
+    };
+    Ok(result)
+}
+
 fn simple_value_type(body: &FunctionBody, value: &str) -> Option<String> {
     let value = value.trim();
     if let Some(ty) = value_type(body, value) {
@@ -1284,7 +1490,8 @@ fn validate_equality_node(
     body: &FunctionBody,
     node: &GraphNode,
 ) -> Result<(), Error> {
-    let actual = node_argument_types(modules, module, body, node)?;
+    let mut actual = node_argument_types(modules, module, body, node)?;
+    infer_node_argument_calls(modules, module, body, node, &mut actual)?;
     let compatible = matches!(actual.as_slice(), [Some(left), Some(right)]
         if canonical_type(modules, &module.name, left) == canonical_type(modules, &module.name, right));
     if actual
@@ -1319,7 +1526,8 @@ fn validate_numeric_node(
     node: &GraphNode,
     comparison: bool,
 ) -> Result<(), Error> {
-    let actual = node_argument_types(modules, module, body, node)?;
+    let mut actual = node_argument_types(modules, module, body, node)?;
+    infer_node_argument_calls(modules, module, body, node, &mut actual)?;
     let uniform = matches!(actual.as_slice(), [Some(left), Some(right)] if (left == "U64" || left == "Nat") && left == right);
     let expected_result = if comparison {
         "Bool"
@@ -1349,7 +1557,8 @@ fn validate_checked_arithmetic(
     body: &FunctionBody,
     node: &GraphNode,
 ) -> Result<(), Error> {
-    let actual = node_argument_types(modules, module, body, node)?;
+    let mut actual = node_argument_types(modules, module, body, node)?;
+    infer_node_argument_calls(modules, module, body, node, &mut actual)?;
     if !matches!(actual.as_slice(), [Some(left), Some(right)] if left == "U64" && right == "U64")
         || !node.callbacks.is_empty()
         || node.result_type != "Result<U64, Unit>"
@@ -1439,7 +1648,8 @@ fn validate_record_constructor(
     else {
         return Ok(());
     };
-    let actual = node_argument_types(modules, module, body, node)?;
+    let mut actual = node_argument_types(modules, module, body, node)?;
+    infer_node_argument_calls(modules, module, body, node, &mut actual)?;
     let matching = actual.len() == fields.len()
         && actual.iter().zip(fields).all(|(value, (_, expected))| {
             value.as_deref().is_some_and(|value| {
@@ -1476,7 +1686,8 @@ fn validate_direct_call(
     let Some(signature) = find_callback(modules, module, &node.callee) else {
         return Ok(());
     };
-    let actual = node_argument_types(modules, module, body, node)?;
+    let mut actual = node_argument_types(modules, module, body, node)?;
+    infer_node_argument_calls(modules, module, body, node, &mut actual)?;
     let callee_origin = node
         .callee
         .rsplit_once("::")
@@ -1512,16 +1723,24 @@ fn validate_direct_call(
 }
 
 fn validate_boolean_node(
+    modules: &BTreeMap<String, Module>,
     module: &Module,
     body: &FunctionBody,
     node: &GraphNode,
 ) -> Result<(), Error> {
     let expected_arity = if node.callee == "core::not" { 1 } else { 2 };
-    let argument_types = node
+    let mut argument_types = node
         .argument_values
         .iter()
         .map(|value| simple_value_type(body, value))
         .collect::<Vec<_>>();
+    for (index, nested) in node.argument_calls.iter().enumerate() {
+        if argument_types.get(index).is_some_and(Option::is_none)
+            && let Some(nested) = nested
+        {
+            argument_types[index] = infer_expression_type(modules, module, body, nested)?;
+        }
+    }
     if node.argument_count != expected_arity
         || !node.callbacks.is_empty()
         || argument_types.len() != expected_arity
@@ -1549,7 +1768,8 @@ fn validate_len_node(
     body: &FunctionBody,
     node: &GraphNode,
 ) -> Result<(), Error> {
-    let actual = node_argument_types(modules, module, body, node)?;
+    let mut actual = node_argument_types(modules, module, body, node)?;
+    infer_node_argument_calls(modules, module, body, node, &mut actual)?;
     let is_list = matches!(actual.as_slice(), [Some(ty)] if generic_type_arguments(ty, "List")
         .is_some_and(|parts| parts.len() == 1));
     if !is_list || !node.callbacks.is_empty() || node.result_type != "Nat" {
@@ -1936,7 +2156,7 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
                     node.callee.as_str(),
                     "core::not" | "core::and" | "core::or" | "core::implies"
                 ) {
-                    validate_boolean_node(module, body, node)?;
+                    validate_boolean_node(modules, module, body, node)?;
                 }
             }
             for reference in &body.return_references {
@@ -1954,6 +2174,25 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
                 .any(|reference| reference == &body.return_expression)
             {
                 projected_value_type(modules, module, body, &body.return_expression)?
+            } else if let Some(expression) = &body.return_call {
+                infer_expression_type(modules, module, body, expression)?
+            } else if !body.return_calls.is_empty() {
+                let mut inferred = None;
+                for expression in &body.return_calls {
+                    if let Some(expression_type) =
+                        infer_expression_type(modules, module, body, expression)?
+                        && expression.callee
+                            == body
+                                .return_expression
+                                .trim_matches(['(', ')'])
+                                .split('(')
+                                .next()
+                                .unwrap_or_default()
+                    {
+                        inferred = Some(expression_type);
+                    }
+                }
+                inferred
             } else {
                 simple_value_type(body, &body.return_expression)
             };
