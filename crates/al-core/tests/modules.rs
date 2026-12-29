@@ -1257,3 +1257,15 @@ fn parenthesized_nested_expression_is_type_checked() {
     assert!(error.contains("return type mismatch"), "{error}");
     assert!(error.contains("expected Nat, found U64"), "{error}");
 }
+
+#[test]
+fn parenthesized_nested_expression_argument_is_type_checked() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn run(x: U64) -> Bool !pure { @value: Bool = core::not((core::eq(x, x))); return @value; }\n",
+    )
+    .unwrap();
+    load_project(dir.path()).unwrap();
+}

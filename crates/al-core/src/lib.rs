@@ -767,8 +767,8 @@ fn parse_expression_calls(
 }
 
 fn parse_expression_call(pair: pest::iterators::Pair<Rule>) -> Result<Option<GraphNode>, String> {
-    let (root, _) = parse_expression_calls(pair)?;
-    Ok(root)
+    let (root, mut descendants) = parse_expression_calls(pair)?;
+    Ok(root.or_else(|| descendants.drain(..).next()))
 }
 
 fn parse_graph_node(pair: pest::iterators::Pair<Rule>) -> Result<GraphNode, String> {
