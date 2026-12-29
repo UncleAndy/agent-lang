@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-const HELP: &str = "AgentLang 0.1 development tool\nUsage: al <command>\nCommands:\n  modules [PATH]  List modules in an AgentLang project\n  check [PATH]    Check an AgentLang project\nOptions:\n  --json       Print JSON\n";
+const HELP: &str = "AgentLang 0.1 development tool\nUsage: al <command>\nCommands:\n  modules [PATH]  List modules in an AgentLang project\n  check [PATH]    Check an AgentLang project\n  callers [PATH] MODULE::FUNCTION  List direct call sites\n  impact [PATH] MODULE::FUNCTION   List transitive dependents\n  describe [PATH] MODULE::FUNCTION  Show a function and its nodes\nOptions:\n  --json       Print JSON\n";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -15,6 +15,8 @@ fn main() -> ExitCode {
     } else if command == "--version" || command == "-V" {
         println!("al {}", env!("CARGO_PKG_VERSION"));
         ExitCode::SUCCESS
+    } else if matches!(command.as_str(), "callers" | "impact" | "describe") {
+        run_query(&command, args.collect())
     } else if command == "modules" || command == "check" {
         run(command, args.collect())
     } else {
@@ -84,4 +86,138 @@ fn run(command: String, args: Vec<String>) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn run_query(command: &str, args: Vec<String>) -> ExitCode {
+    let mut json = false;
+    let mut positional = Vec::new();
+    for arg in args {
+        if arg == "--json" {
+            json = true;
+        } else if arg.starts_with("--") {
+            eprintln!("unknown option {arg:?}");
+            return ExitCode::from(2);
+        } else {
+            positional.push(arg);
+        }
+    }
+    if positional.len() != 2 {
+        eprintln!("usage: al {command} [--json] PATH MODULE::FUNCTION");
+        return ExitCode::from(2);
+    }
+    let target = &positional[1];
+    let project = match al_core::load_project(Path::new(&positional[0])) {
+        Ok(project) => project,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let known = target
+        .rsplit_once("::")
+        .is_some_and(|(module_name, function)| {
+            project.modules.get(module_name).is_some_and(|module| {
+                module
+                    .functions
+                    .iter()
+                    .chain(&module.external)
+                    .any(|signature| signature.name == function)
+            })
+        });
+    if !known {
+        eprintln!("unknown function {target:?}");
+        return ExitCode::FAILURE;
+    }
+    if command == "describe" {
+        let (module_name, function) = target.rsplit_once("::").expect("target was validated");
+        let module = &project.modules[module_name];
+        let signature = module
+            .functions
+            .iter()
+            .chain(&module.external)
+            .find(|signature| signature.name == function)
+            .expect("target was validated");
+        let nodes = module
+            .bodies
+            .iter()
+            .find(|body| body.function == function)
+            .map(|body| body.nodes.as_slice())
+            .unwrap_or(&[]);
+        if json {
+            let nodes = nodes
+                .iter()
+                .map(|node| {
+                    serde_json::json!({
+                        "id":node.id,"callee":node.callee,"callbacks":node.callbacks,
+                        "arguments":node.argument_values,"after":node.after,
+                        "type":node.result_type,"line":node.line
+                    })
+                })
+                .collect::<Vec<_>>();
+            println!(
+                "{}",
+                serde_json::json!({"schema":1,"target":target,
+                "signature":{"args":signature.args,"arg_types":signature.arg_types,
+                    "returns":signature.returns,"effects":signature.effects},
+                "nodes":nodes})
+            );
+        } else {
+            println!(
+                "{target}({:?}) -> {} effects={:?}",
+                signature.arg_types, signature.returns, signature.effects
+            );
+            for node in nodes {
+                println!(
+                    "  @{}: {} = {} [{}]",
+                    node.id, node.result_type, node.callee, node.line
+                );
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
+    if command == "impact" {
+        let affected = al_core::impact(&project, target);
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({"schema":1,"target":target,"affected":affected})
+            );
+        } else {
+            for function in affected {
+                println!("{function}");
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
+    let sites = al_core::callers(&project, target);
+    if json {
+        let sites = sites
+            .iter()
+            .map(|site| {
+                serde_json::json!({
+                    "module": site.module,
+                    "function": site.function,
+                    "node": site.node,
+                    "line": site.line,
+                    "callback": site.callback,
+                })
+            })
+            .collect::<Vec<_>>();
+        println!(
+            "{}",
+            serde_json::json!({"schema":1,"target":target,"sites":sites})
+        );
+    } else {
+        for site in sites {
+            println!(
+                "{}::{} @{}:{}{}",
+                site.module,
+                site.function,
+                site.node,
+                site.line,
+                if site.callback { " (callback)" } else { "" }
+            );
+        }
+    }
+    ExitCode::SUCCESS
 }

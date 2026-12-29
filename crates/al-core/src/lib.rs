@@ -1,6 +1,6 @@
 use pest::Parser;
 use pest_derive::Parser as DeriveParser;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -68,6 +68,58 @@ pub struct Project {
     pub modules: BTreeMap<String, Module>,
     pub entry: Option<String>,
     pub resources: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallSite {
+    pub module: String,
+    pub function: String,
+    pub node: String,
+    pub line: usize,
+    pub callback: bool,
+}
+
+pub fn callers(project: &Project, target: &str) -> Vec<CallSite> {
+    let mut sites = Vec::new();
+    for module in project.modules.values() {
+        for body in &module.bodies {
+            for node in &body.nodes {
+                let targets = std::iter::once((&node.callee, false))
+                    .chain(node.callbacks.iter().map(|callback| (callback, true)));
+                for (callee, callback) in targets {
+                    let qualified = if callee.contains("::") {
+                        callee.clone()
+                    } else {
+                        format!("{}::{callee}", module.name)
+                    };
+                    if qualified == target {
+                        sites.push(CallSite {
+                            module: module.name.clone(),
+                            function: body.function.clone(),
+                            node: node.id.clone(),
+                            line: node.line,
+                            callback,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    sites
+}
+
+pub fn impact(project: &Project, target: &str) -> Vec<String> {
+    let mut affected = BTreeSet::from([target.to_owned()]);
+    let mut pending = vec![target.to_owned()];
+    while let Some(symbol) = pending.pop() {
+        for site in callers(project, &symbol) {
+            let dependent = format!("{}::{}", site.module, site.function);
+            if affected.insert(dependent.clone()) {
+                pending.push(dependent);
+            }
+        }
+    }
+    affected.into_iter().collect()
 }
 
 #[derive(Debug)]

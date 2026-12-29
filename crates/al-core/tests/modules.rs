@@ -1,4 +1,4 @@
-use al_core::load_project;
+use al_core::{callers, impact, load_project};
 use std::fs;
 use std::path::Path;
 
@@ -604,4 +604,30 @@ fn split_alerts_fixture_resolves_moved_callback() {
         .nodes[0]
         .callbacks[0];
     assert_eq!(callback, "filters::high");
+}
+
+#[test]
+fn callers_keep_each_call_site_distinct() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let sites = callers(&project, "filters::high");
+    assert_eq!(sites.len(), 1);
+    assert_eq!(sites[0].module, "alerts");
+    assert_eq!(sites[0].function, "count_high");
+    assert_eq!(sites[0].node, "kept");
+}
+
+#[test]
+fn impact_includes_transitive_callback_consumers() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    assert_eq!(
+        impact(&project, "filters::high"),
+        [
+            "alerts::count_high",
+            "alerts::publish",
+            "alerts::run",
+            "filters::high"
+        ]
+    );
 }

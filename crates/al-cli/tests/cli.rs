@@ -51,3 +51,39 @@ fn missing_manifest_is_an_error() {
             .contains("missing AgentLang.toml")
     );
 }
+
+#[test]
+fn callers_reports_qualified_callback_site() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/split-alerts");
+    let output = al(&["callers", "--json", root, "filters::high"]);
+    assert!(output.status.success(), "{:?}", output);
+    let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(response["schema"], 1);
+    assert_eq!(response["target"], "filters::high");
+    assert_eq!(response["sites"][0]["function"], "count_high");
+    assert_eq!(response["sites"][0]["node"], "kept");
+    assert_eq!(response["sites"][0]["callback"], true);
+}
+
+#[test]
+fn impact_reports_transitive_dependents() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/split-alerts");
+    let output = al(&["impact", "--json", root, "filters::high"]);
+    assert!(output.status.success(), "{:?}", output);
+    let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(response["schema"], 1);
+    assert_eq!(response["affected"].as_array().unwrap().len(), 4);
+    assert_eq!(response["affected"][0], "alerts::count_high");
+}
+
+#[test]
+fn describe_reports_signature_and_graph_node() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/split-alerts");
+    let output = al(&["describe", "--json", root, "alerts::count_high"]);
+    assert!(output.status.success(), "{:?}", output);
+    let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(response["schema"], 1);
+    assert_eq!(response["signature"]["returns"], "Nat");
+    assert_eq!(response["nodes"][0]["id"], "kept");
+    assert_eq!(response["nodes"][0]["callbacks"][0], "filters::high");
+}
