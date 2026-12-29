@@ -46,6 +46,7 @@ pub struct GraphNode {
     pub id: String,
     pub result_type: String,
     pub callee: String,
+    pub argument_count: usize,
     pub arguments: Vec<String>,
     pub callbacks: Vec<String>,
     pub after: Vec<String>,
@@ -432,15 +433,21 @@ fn parse_graph_node(pair: pest::iterators::Pair<Rule>) -> Result<GraphNode, Stri
     let mut labels = Vec::new();
     let mut result_type = None;
     let mut callee = None;
+    let mut argument_count = 0;
     for child in pair.into_inner() {
         match child.as_rule() {
             Rule::label => labels.push(child.as_str().trim_start_matches('@').to_owned()),
             Rule::ty => result_type = Some(child.as_str().trim().to_owned()),
             Rule::call => {
-                callee = child
-                    .into_inner()
+                let parts = child.into_inner().collect::<Vec<_>>();
+                callee = parts
+                    .iter()
                     .find(|part| part.as_rule() == Rule::path)
                     .map(|path| path.as_str().trim().to_owned());
+                argument_count = parts
+                    .iter()
+                    .filter(|part| part.as_rule() != Rule::path)
+                    .count();
             }
             _ => {}
         }
@@ -452,6 +459,7 @@ fn parse_graph_node(pair: pest::iterators::Pair<Rule>) -> Result<GraphNode, Stri
         id: labels.remove(0),
         result_type: result_type.ok_or_else(|| "node is missing its result type".to_string())?,
         callee: callee.ok_or_else(|| "node is missing its call".to_string())?,
+        argument_count,
         arguments,
         callbacks,
         after: labels,
@@ -616,7 +624,7 @@ fn validate_list_callback_node(
     node: &GraphNode,
 ) -> Result<(), Error> {
     let operation = node.callee.as_str();
-    if node.arguments.len() != 1 || node.callbacks.len() != 1 {
+    if node.argument_count != 2 || node.arguments.len() != 1 || node.callbacks.len() != 1 {
         return Err(Error::Semantic(format!(
             "{}:{}: {operation} expects one list and one callback in {:?}",
             module.path.display(),
@@ -658,6 +666,31 @@ fn validate_list_callback_node(
             callback.arg_types,
             callback.returns,
             node.result_type,
+        )));
+    }
+    Ok(())
+}
+
+fn validate_len_node(module: &Module, body: &FunctionBody, node: &GraphNode) -> Result<(), Error> {
+    let input_type = node
+        .arguments
+        .first()
+        .and_then(|value| value_type(body, value));
+    let is_list = input_type
+        .and_then(|ty| ty.strip_prefix("List<"))
+        .and_then(|ty| ty.strip_suffix('>'))
+        .is_some();
+    if node.argument_count != 1
+        || node.arguments.len() != 1
+        || !is_list
+        || node.result_type != "Nat"
+    {
+        return Err(Error::Semantic(format!(
+            "{}:{}: type mismatch for core::len: expected one List<T> input and Nat result, found {:?} -> {}",
+            module.path.display(),
+            node.line,
+            input_type,
+            node.result_type
         )));
     }
     Ok(())
@@ -715,6 +748,9 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
                 }
                 if matches!(node.callee.as_str(), "core::filter" | "core::map") {
                     validate_list_callback_node(modules, module, body, node)?;
+                }
+                if node.callee == "core::len" {
+                    validate_len_node(module, body, node)?;
                 }
             }
             for reference in &body.return_references {

@@ -391,3 +391,29 @@ fn map_accepts_callback_and_output_types_that_match() {
     fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn render(x: U64) -> Text !pure { return \"value\"; }\nfn map_values(xs: List<U64>) -> List<Text> !pure { @mapped: List<Text> = core::map(xs, &render); return @mapped; }\n").unwrap();
     load_project(dir.path()).unwrap();
 }
+
+#[test]
+fn len_rejects_non_list_input() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn count(value: U64) -> Nat !pure { @length: Nat = core::len(value); return @length; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("type mismatch for core::len"), "{error}");
+}
+
+#[test]
+fn len_accepts_list_input_and_nat_result() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn count(values: List<Text>) -> Nat !pure { @length: Nat = core::len(values); return @length; }\n").unwrap();
+    load_project(dir.path()).unwrap();
+}
+
+#[test]
+fn len_rejects_extra_literal_argument() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn count(values: List<Text>) -> Nat !pure { @length: Nat = core::len(values, 1u64); return @length; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("type mismatch for core::len"), "{error}");
+}
