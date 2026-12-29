@@ -318,3 +318,35 @@ fn duplicate_type_declarations_are_rejected() {
     assert!(error.contains("duplicate declaration"), "{error}");
     assert!(error.contains("Same"), "{error}");
 }
+
+#[test]
+fn completion_dependency_cycles_are_rejected() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn f() -> Unit !pure { @first: Unit = core::identity(unit) after @second; @second: Unit = core::identity(unit) after @first; return @first; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("completion dependency cycle"), "{error}");
+}
+
+#[test]
+fn missing_completion_dependency_is_rejected() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn f() -> Unit !pure { @first: Unit = core::identity(unit) after @missing; return @first; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("unknown completion dependency"), "{error}");
+}
+
+#[test]
+fn unknown_value_reference_is_rejected() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn f() -> Unit !pure { return @absent; }\n",
+    )
+    .unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("unknown value reference"), "{error}");
+    assert!(error.contains("@absent"), "{error}");
+}

@@ -27,6 +27,26 @@ pub struct Module {
     pub external: Vec<Signature>,
     pub declared_types: Vec<String>,
     pub references: Vec<SymbolReference>,
+    pub bodies: Vec<FunctionBody>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FunctionBody {
+    pub function: String,
+    pub line: usize,
+    pub parameters: Vec<String>,
+    pub nodes: Vec<GraphNode>,
+    pub return_references: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphNode {
+    pub id: String,
+    pub result_type: String,
+    pub callee: String,
+    pub arguments: Vec<String>,
+    pub after: Vec<String>,
+    pub line: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -330,6 +350,7 @@ fn parse_module(path: &Path, text: &str) -> Result<Module, String> {
     let mut external = Vec::new();
     let mut declared_types = Vec::new();
     let mut references = Vec::new();
+    let mut bodies = Vec::new();
     for pair in source.into_inner() {
         match pair.as_rule() {
             Rule::header => {
@@ -340,7 +361,9 @@ fn parse_module(path: &Path, text: &str) -> Result<Module, String> {
                 }
             }
             Rule::function => {
-                functions.push(parse_signature(pair.clone())?);
+                let (signature, body) = parse_function(pair.clone())?;
+                functions.push(signature);
+                bodies.push(body);
                 collect_references(pair, &mut references);
             }
             Rule::external => {
@@ -368,6 +391,64 @@ fn parse_module(path: &Path, text: &str) -> Result<Module, String> {
         external,
         declared_types,
         references,
+        bodies,
+    })
+}
+
+fn parse_function(pair: pest::iterators::Pair<Rule>) -> Result<(Signature, FunctionBody), String> {
+    let signature = parse_signature(pair.clone())?;
+    let line = pair.as_span().start_pos().line_col().0;
+    let mut nodes = Vec::new();
+    let mut return_references = Vec::new();
+    for child in pair.into_inner() {
+        if child.as_rule() == Rule::node {
+            nodes.push(parse_graph_node(child)?);
+        } else if child.as_rule() == Rule::expr {
+            collect_value_references(child, &mut return_references);
+        }
+    }
+    Ok((
+        signature.clone(),
+        FunctionBody {
+            function: signature.name,
+            line,
+            parameters: signature.args,
+            nodes,
+            return_references,
+        },
+    ))
+}
+
+fn parse_graph_node(pair: pest::iterators::Pair<Rule>) -> Result<GraphNode, String> {
+    let line = pair.as_span().start_pos().line_col().0;
+    let mut arguments = Vec::new();
+    collect_value_references(pair.clone(), &mut arguments);
+    let mut labels = Vec::new();
+    let mut result_type = None;
+    let mut callee = None;
+    for child in pair.into_inner() {
+        match child.as_rule() {
+            Rule::label => labels.push(child.as_str().trim_start_matches('@').to_owned()),
+            Rule::ty => result_type = Some(child.as_str().trim().to_owned()),
+            Rule::call => {
+                callee = child
+                    .into_inner()
+                    .find(|part| part.as_rule() == Rule::path)
+                    .map(|path| path.as_str().trim().to_owned());
+            }
+            _ => {}
+        }
+    }
+    if labels.is_empty() {
+        return Err("node is missing its label".into());
+    }
+    Ok(GraphNode {
+        id: labels.remove(0),
+        result_type: result_type.ok_or_else(|| "node is missing its result type".to_string())?,
+        callee: callee.ok_or_else(|| "node is missing its call".to_string())?,
+        arguments,
+        after: labels,
+        line,
     })
 }
 
@@ -404,6 +485,46 @@ fn parse_signature(pair: pest::iterators::Pair<Rule>) -> Result<Signature, Strin
         returns: returns.ok_or_else(|| "missing return type".to_string())?,
         pure,
     })
+}
+
+fn validate_value_reference(
+    module: &Module,
+    body: &FunctionBody,
+    node_ids: &HashSet<String>,
+    reference: &str,
+    line: usize,
+) -> Result<(), Error> {
+    let root = reference
+        .trim_start_matches('@')
+        .split('.')
+        .next()
+        .unwrap_or_default();
+    let valid = if reference.starts_with('@') {
+        node_ids.contains(root)
+    } else {
+        root == "result" || body.parameters.iter().any(|parameter| parameter == root)
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(Error::Semantic(format!(
+            "{}:{}: unknown value reference {:?} in function {:?}",
+            module.path.display(),
+            line,
+            reference,
+            body.function
+        )))
+    }
+}
+
+fn collect_value_references(pair: pest::iterators::Pair<Rule>, references: &mut Vec<String>) {
+    if pair.as_rule() == Rule::reference {
+        references.push(pair.as_str().trim().to_owned());
+        return;
+    }
+    for child in pair.into_inner() {
+        collect_value_references(child, references);
+    }
 }
 
 fn collect_references(pair: pest::iterators::Pair<Rule>, references: &mut Vec<SymbolReference>) {
@@ -447,6 +568,79 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
                 return Err(Error::Semantic(format!(
                     "duplicate parameter in {:?}",
                     signature.name
+                )));
+            }
+        }
+        for body in &module.bodies {
+            let mut ids = HashSet::new();
+            for node in &body.nodes {
+                if !ids.insert(node.id.clone()) {
+                    return Err(Error::Semantic(format!(
+                        "{}:{}: duplicate node label @{} in {:?}",
+                        module.path.display(),
+                        node.line,
+                        node.id,
+                        body.function
+                    )));
+                }
+            }
+            let mut indegree = body
+                .nodes
+                .iter()
+                .map(|node| (node.id.clone(), 0usize))
+                .collect::<BTreeMap<_, _>>();
+            for node in &body.nodes {
+                for reference in &node.arguments {
+                    validate_value_reference(module, body, &ids, reference, node.line)?;
+                }
+            }
+            for reference in &body.return_references {
+                validate_value_reference(module, body, &ids, reference, body.line)?;
+            }
+            let mut outgoing = BTreeMap::<String, Vec<String>>::new();
+            for node in &body.nodes {
+                for dependency in &node.after {
+                    if !ids.contains(dependency) {
+                        return Err(Error::Semantic(format!(
+                            "{}:{}: unknown completion dependency @{} in {:?}",
+                            module.path.display(),
+                            node.line,
+                            dependency,
+                            body.function
+                        )));
+                    }
+                    *indegree
+                        .get_mut(&node.id)
+                        .expect("node ID was just indexed") += 1;
+                    outgoing
+                        .entry(dependency.clone())
+                        .or_default()
+                        .push(node.id.clone());
+                }
+            }
+            let mut ready = indegree
+                .iter()
+                .filter(|(_, degree)| **degree == 0)
+                .map(|(id, _)| id.clone())
+                .collect::<Vec<_>>();
+            let mut visited = 0usize;
+            while let Some(id) = ready.pop() {
+                visited += 1;
+                for dependent in outgoing.get(&id).into_iter().flatten() {
+                    let degree = indegree
+                        .get_mut(dependent)
+                        .expect("dependent node was indexed");
+                    *degree -= 1;
+                    if *degree == 0 {
+                        ready.push(dependent.clone());
+                    }
+                }
+            }
+            if visited != body.nodes.len() {
+                return Err(Error::Semantic(format!(
+                    "{}: completion dependency cycle in function {:?}",
+                    module.path.display(),
+                    body.function
                 )));
             }
         }
