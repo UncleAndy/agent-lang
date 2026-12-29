@@ -66,6 +66,66 @@ pub struct GraphEdge {
     pub kind: &'static str,
 }
 
+pub fn semantic_revision(module: &Module) -> String {
+    let mut canonical = String::new();
+    canonical.push_str(&module.name);
+    canonical.push('\n');
+    for signature in &module.functions {
+        canonical.push_str(&format!(
+            "fn {}({}) -> {} pure={} effects={:?}\n",
+            signature.name,
+            signature.args.join(","),
+            signature.returns,
+            signature.pure,
+            signature.effects
+        ));
+    }
+    for signature in &module.external {
+        canonical.push_str(&format!(
+            "external {}({}) -> {} pure={} effects={:?}\n",
+            signature.name,
+            signature.args.join(","),
+            signature.returns,
+            signature.pure,
+            signature.effects
+        ));
+    }
+    canonical.push_str(&format!(
+        "types={:?} records={:?} enums={:?} opaque={:?}\n",
+        module.declared_types, module.records, module.enums, module.opaque_types
+    ));
+    for body in &module.bodies {
+        canonical.push_str(&format!(
+            "body {}:{} params={:?}/{:?}\n",
+            body.function, body.line, body.parameters, body.parameter_types
+        ));
+        for node in &body.nodes {
+            canonical.push_str(&format!(
+                "node {} {} {} arity={} args={:?} vals={:?} callbacks={:?} after={:?}\n",
+                node.id,
+                node.result_type,
+                node.callee,
+                node.argument_count,
+                node.arguments,
+                node.argument_values,
+                node.callbacks,
+                node.after
+            ));
+        }
+        canonical.push_str(&format!(
+            "return {} {:?}\n",
+            body.return_expression, body.return_references
+        ));
+    }
+    canonical.push_str(&format!("references={:?}\n", module.references));
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in canonical.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("fnv1a64:{hash:016x}")
+}
+
 pub fn function_edges(body: &FunctionBody) -> Vec<GraphEdge> {
     let mut edges = BTreeSet::new();
     for node in &body.nodes {

@@ -41,13 +41,13 @@ fn claimed_revision_is_not_silently_trusted() {
         "agentlang 0.1;\nmodule a;\nfn f() -> Unit !pure { return unit; }\n",
     )
     .unwrap();
-    fs::write(dir.path().join("a.hum"), "version = 1\nmodule = \"a\"\n[[note]]\ntarget = \"f\"\nlocale = \"en\"\nauthor = \"agent\"\ntitle = \"Function\"\nwhy = \"Returns unit.\"\nrevision = \"fabricated\"\n").unwrap();
+    fs::write(dir.path().join("a.hum"), "version = 1\nmodule = \"a\"\n[[note]]\ntarget = \"f\"\nlocale = \"en\"\nauthor = \"agent\"\ntitle = \"Function\"\nwhy = \"Returns unit.\"\nrevision = \"fnv1a64:0000000000000000\"\n").unwrap();
     let project = load_project(&dir.path().join("a.al")).unwrap();
     let warnings = validate_notes(&project, &load_notes(&project).unwrap());
     assert!(
         warnings
             .iter()
-            .any(|warning| warning.contains("unverified revision")),
+            .any(|warning| warning.contains("stale revision")),
         "{warnings:?}"
     );
 }
@@ -113,4 +113,24 @@ fn duplicate_anchor_and_locale_produce_a_warning() {
             .iter()
             .any(|warning| warning.contains("duplicate"))
     );
+}
+
+#[test]
+fn claimed_revision_is_accepted_when_current() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.1\"\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    std::fs::create_dir(dir.path().join("src")).unwrap();
+    let source = "agentlang 0.1;\nmodule a;\n\nfn f() -> Unit !pure {\n    return unit;\n}\n";
+    let source_path = dir.path().join("src/a.al");
+    std::fs::write(&source_path, source).unwrap();
+    let project = al_core::load_project(dir.path()).unwrap();
+    let revision = al_core::semantic_revision(project.modules.get("a").unwrap());
+    std::fs::write(dir.path().join("src/a.hum"),format!("version = 1\nmodule = \"a\"\n[[note]]\ntarget = \"f\"\nlocale = \"en\"\nauthor = \"agent\"\ntitle = \"Function\"\nwhy = \"Returns unit.\"\nrevision = \"{revision}\"\n")).unwrap();
+    let notes = al_hum::load_notes(&project).unwrap();
+    let warnings = al_hum::validate_notes(&project, &notes);
+    assert!(warnings.is_empty(), "{warnings:?}");
 }

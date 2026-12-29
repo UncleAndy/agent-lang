@@ -97,13 +97,17 @@ pub fn validate_notes(project: &Project, notes: &[Note]) -> Vec<String> {
         if !found {
             warnings.push(format!("orphan note {}:{}", note.module, note.target));
         }
-        if note.revision.is_some() {
-            warnings.push(format!(
-                "unverified revision {}:{} (semantic revision comparison is not implemented)",
-                note.module, note.target
-            ));
-        } else {
-            warnings.push(format!("unverified note {}:{}", note.module, note.target));
+        match note.revision.as_deref() {
+            Some(revision)
+                if project
+                    .modules
+                    .get(&note.module)
+                    .is_some_and(|module| al_core::semantic_revision(module) == revision) =>
+            {
+                // revision matches the current semantic snapshot
+            }
+            Some(_) => warnings.push(format!("stale revision {}:{}", note.module, note.target)),
+            None => warnings.push(format!("unverified note {}:{}", note.module, note.target)),
         }
     }
     warnings
