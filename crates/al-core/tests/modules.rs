@@ -1295,3 +1295,36 @@ fn nested_direct_call_participates_in_recursion_check() {
     let error = load_project(dir.path()).unwrap_err().to_string();
     assert!(error.contains("recursive call cycle"), "{error}");
 }
+
+#[test]
+fn parsed_declarations_nodes_and_references_keep_source_spans() {
+    let dir = fixture();
+    let source_text = "agentlang 0.1;\nmodule a;\nfn run(x: U64) -> U64 !pure { @sum: U64 = core::add(x, 1u64); return @sum; }\n";
+    fs::write(dir.path().join("a.al"), source_text).unwrap();
+    let project = load_project(&dir.path().join("a.al")).unwrap();
+    let module = &project.modules["a"];
+    let function = &module.functions[0];
+    let function_start = source_text.find("fn run").unwrap();
+    assert_eq!(
+        &source_text[function.source_span.byte_start..function.source_span.byte_end],
+        source_text[function_start..].trim_end()
+    );
+    assert_eq!(function.source_span.line_start, 3);
+    assert_eq!(function.source_span.column_start, 1);
+    let node = &module.bodies[0].nodes[0];
+    assert_eq!(
+        &source_text[node.source_span.byte_start..node.source_span.byte_end],
+        "@sum: U64 = core::add(x, 1u64);"
+    );
+    assert_eq!(node.source_span.line_start, 3);
+    assert_eq!(node.source_span.column_start, 31);
+    let callee = module
+        .references
+        .iter()
+        .find(|reference| reference.path == "core::add")
+        .unwrap();
+    assert_eq!(
+        &source_text[callee.source_span.byte_start..callee.source_span.byte_end],
+        "core::add"
+    );
+}

@@ -11,6 +11,31 @@ const _GRAMMAR: &str = include_str!("text.pest");
 #[grammar = "text.pest"]
 struct Grammar;
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SourceSpan {
+    pub byte_start: usize,
+    pub byte_end: usize,
+    pub line_start: usize,
+    pub column_start: usize,
+    pub line_end: usize,
+    pub column_end: usize,
+}
+
+impl SourceSpan {
+    fn from_pest(span: pest::Span<'_>) -> Self {
+        let (line_start, column_start) = span.start_pos().line_col();
+        let (line_end, column_end) = span.end_pos().line_col();
+        Self {
+            byte_start: span.start(),
+            byte_end: span.end(),
+            line_start,
+            column_start,
+            line_end,
+            column_end,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Signature {
     pub name: String,
@@ -19,12 +44,14 @@ pub struct Signature {
     pub returns: String,
     pub pure: bool,
     pub effects: Vec<String>,
+    pub source_span: SourceSpan,
 }
 
 #[derive(Debug, Clone)]
 pub struct Module {
     pub name: String,
     pub path: PathBuf,
+    pub source_span: SourceSpan,
     pub functions: Vec<Signature>,
     pub external: Vec<Signature>,
     pub declared_types: Vec<String>,
@@ -39,6 +66,7 @@ pub struct Module {
 pub struct FunctionBody {
     pub function: String,
     pub line: usize,
+    pub source_span: SourceSpan,
     pub parameters: Vec<String>,
     pub parameter_types: Vec<String>,
     pub nodes: Vec<GraphNode>,
@@ -61,6 +89,7 @@ pub struct GraphNode {
     pub callbacks: Vec<String>,
     pub after: Vec<String>,
     pub line: usize,
+    pub source_span: SourceSpan,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -167,6 +196,7 @@ pub fn function_edges(body: &FunctionBody) -> Vec<GraphEdge> {
 pub struct SymbolReference {
     pub path: String,
     pub line: usize,
+    pub source_span: SourceSpan,
 }
 
 #[derive(Debug)]
@@ -513,6 +543,7 @@ fn parse_module(path: &Path, text: &str) -> Result<Module, String> {
     let mut pairs = Grammar::parse(Rule::source, text).map_err(|e| e.to_string())?;
     let source = pairs.next().unwrap();
     let mut name = None;
+    let mut module_span = None;
     let mut functions = Vec::new();
     let mut external = Vec::new();
     let mut declared_types = Vec::new();
@@ -524,6 +555,7 @@ fn parse_module(path: &Path, text: &str) -> Result<Module, String> {
     for pair in source.into_inner() {
         match pair.as_rule() {
             Rule::header => {
+                module_span = Some(SourceSpan::from_pest(pair.as_span()));
                 for child in pair.into_inner() {
                     if child.as_rule() == Rule::path {
                         name = Some(child.as_str().to_string());
@@ -587,6 +619,7 @@ fn parse_module(path: &Path, text: &str) -> Result<Module, String> {
     Ok(Module {
         name,
         path: path.to_path_buf(),
+        source_span: module_span.ok_or_else(|| "missing module header span".to_string())?,
         functions,
         external,
         declared_types,
@@ -630,6 +663,7 @@ fn parse_record(
 }
 
 fn parse_function(pair: pest::iterators::Pair<Rule>) -> Result<(Signature, FunctionBody), String> {
+    let source_span = SourceSpan::from_pest(pair.as_span());
     let signature = parse_signature(pair.clone())?;
     let line = pair.as_span().start_pos().line_col().0;
     let mut nodes = Vec::new();
@@ -653,6 +687,7 @@ fn parse_function(pair: pest::iterators::Pair<Rule>) -> Result<(Signature, Funct
         FunctionBody {
             function: signature.name,
             line,
+            source_span,
             parameters: signature.args,
             parameter_types: signature.arg_types,
             nodes,
@@ -709,6 +744,7 @@ fn parse_expression_calls(
         nested_calls.append(&mut descendants);
     }
     let mut references = Vec::new();
+    let source_span = SourceSpan::from_pest(pair.as_span());
     let line = pair.as_span().start_pos().line_col().0;
     collect_value_references(pair, &mut references);
     let result_type = if callee_name == "core::eq"
@@ -762,6 +798,7 @@ fn parse_expression_calls(
         callbacks: Vec::new(),
         after: Vec::new(),
         line,
+        source_span,
     };
     Ok((Some(node), Vec::new()))
 }
@@ -772,6 +809,7 @@ fn parse_expression_call(pair: pest::iterators::Pair<Rule>) -> Result<Option<Gra
 }
 
 fn parse_graph_node(pair: pest::iterators::Pair<Rule>) -> Result<GraphNode, String> {
+    let source_span = SourceSpan::from_pest(pair.as_span());
     let line = pair.as_span().start_pos().line_col().0;
     let mut arguments = Vec::new();
     collect_value_references(pair.clone(), &mut arguments);
@@ -837,10 +875,12 @@ fn parse_graph_node(pair: pest::iterators::Pair<Rule>) -> Result<GraphNode, Stri
         callbacks,
         after: labels,
         line,
+        source_span,
     })
 }
 
 fn parse_signature(pair: pest::iterators::Pair<Rule>) -> Result<Signature, String> {
+    let source_span = SourceSpan::from_pest(pair.as_span());
     let signature = pair
         .into_inner()
         .find(|p| p.as_rule() == Rule::signature)
@@ -892,6 +932,7 @@ fn parse_signature(pair: pest::iterators::Pair<Rule>) -> Result<Signature, Strin
         returns: returns.ok_or_else(|| "missing return type".to_string())?,
         pure,
         effects,
+        source_span,
     })
 }
 
@@ -955,6 +996,7 @@ fn collect_references(pair: pest::iterators::Pair<Rule>, references: &mut Vec<Sy
         references.push(SymbolReference {
             path: pair.as_str().trim().to_owned(),
             line: pair.as_span().start_pos().line_col().0,
+            source_span: SourceSpan::from_pest(pair.as_span()),
         });
         return;
     }
