@@ -1,0 +1,4 @@
+[project]
+language = "0.1"
+sources = ["src"]
+entry = "alerts::run"

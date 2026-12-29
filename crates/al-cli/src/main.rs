@@ -40,12 +40,12 @@ fn run(command: String, args: Vec<String>) -> ExitCode {
     match al_core::load_project(Path::new(&path)) {
         Ok(project) => {
             if command == "check" {
-                // The structural loader checks manifests, module identity and the 0.1 shape. It does not yet prove semantics.
+                // Static checks cover only part of the 0.1 semantics; do not imply a complete type checker.
                 if json {
-                    println!("{}", serde_json::to_string_pretty(&serde_json::json!({"schema":1,"level":"structural","language":project.language,"modules":project.modules.len(),"entry":project.entry})).unwrap());
+                    println!("{}", serde_json::to_string_pretty(&serde_json::json!({"schema":1,"level":"partial-semantic","language":project.language,"modules":project.modules.len(),"entry":project.entry})).unwrap());
                 } else {
                     println!(
-                        "ok: structural load only; semantic checks are not implemented ({} module(s))",
+                        "ok: partial semantic checks only; full validation is not implemented ({} module(s))",
                         project.modules.len()
                     );
                 }

@@ -37,7 +37,7 @@ fn check_reports_a_project() {
     assert!(check.status.success(), "{:?}", check);
     let json: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
     assert_eq!(json["schema"], 1);
-    assert_eq!(json["level"], "structural");
+    assert_eq!(json["level"], "partial-semantic");
     assert_eq!(json["modules"], 1);
 }
 #[test]

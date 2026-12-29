@@ -589,3 +589,19 @@ fn alerts_run_requires_write_from_case_result_callback() {
         "{error}"
     );
 }
+
+#[test]
+fn split_alerts_fixture_resolves_moved_callback() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    assert_eq!(project.modules.len(), 2);
+    let alerts = &project.modules["alerts"];
+    let callback = &alerts
+        .bodies
+        .iter()
+        .find(|body| body.function == "count_high")
+        .unwrap()
+        .nodes[0]
+        .callbacks[0];
+    assert_eq!(callback, "filters::high");
+}
