@@ -871,3 +871,36 @@ fn fold_accepts_qualified_step_callback() {
     .unwrap();
     load_project(dir.path()).unwrap();
 }
+
+#[test]
+fn iterate_while_rejects_predicate_with_wrong_input() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn pred(s: U64) -> Bool !pure { return true; }\nfn step(s: Nat) -> Nat !pure { return s; }\nfn run(s: Nat) -> Nat !pure { @v: Nat = core::iterate_while(s, &pred, &step); return @v; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("callback signature mismatch for core::iterate_while"),
+        "{error}"
+    );
+}
+
+#[test]
+fn iterate_while_rejects_step_with_wrong_result() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn pred(s: Nat) -> Bool !pure { return true; }\nfn step(s: Nat) -> U64 !pure { return 1u64; }\nfn run(s: Nat) -> Nat !pure { @v: Nat = core::iterate_while(s, &pred, &step); return @v; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("callback signature mismatch for core::iterate_while"),
+        "{error}"
+    );
+}
+
+#[test]
+fn iterate_while_accepts_qualified_callbacks() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn run(s: Nat) -> Nat !pure { @v: Nat = core::iterate_while(s, &b::pred, &b::step); return @v; }\n").unwrap();
+    fs::write(dir.path().join("src/b.al"), "agentlang 0.1;\nmodule b;\nfn pred(s: Nat) -> Bool !pure { return true; }\nfn step(s: Nat) -> Nat !pure { return s; }\n").unwrap();
+    load_project(dir.path()).unwrap();
+}

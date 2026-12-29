@@ -779,6 +779,48 @@ fn find_callback<'a>(
     }
 }
 
+fn validate_iterate_while_node(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    body: &FunctionBody,
+    node: &GraphNode,
+) -> Result<(), Error> {
+    let actual = node_argument_types(modules, module, body, node)?;
+    let state = actual.first().and_then(Option::as_deref);
+    let predicate = node
+        .callbacks
+        .first()
+        .and_then(|name| find_callback(modules, module, name));
+    let step = node
+        .callbacks
+        .get(1)
+        .and_then(|name| find_callback(modules, module, name));
+    let valid = node.argument_count == 3
+        && node.callbacks.len() == 2
+        && state.is_some()
+        && predicate.is_some_and(|p| {
+            p.arg_types.len() == 1 && Some(p.arg_types[0].as_str()) == state && p.returns == "Bool"
+        })
+        && step.is_some_and(|f| {
+            f.arg_types.len() == 1
+                && Some(f.arg_types[0].as_str()) == state
+                && Some(f.returns.as_str()) == state
+        })
+        && Some(node.result_type.as_str()) == state;
+    if !valid {
+        return Err(Error::Semantic(format!(
+            "{}:{}: callback signature mismatch for core::iterate_while in {}: state {:?}, callbacks {:?}, result {}",
+            module.path.display(),
+            node.line,
+            body.function,
+            state,
+            node.callbacks,
+            node.result_type
+        )));
+    }
+    Ok(())
+}
+
 fn validate_fold_node(
     modules: &BTreeMap<String, Module>,
     module: &Module,
@@ -1312,6 +1354,9 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
                     "core::checked_add" | "core::checked_sub" | "core::checked_mul"
                 ) {
                     validate_checked_arithmetic(modules, module, body, node)?;
+                }
+                if node.callee == "core::iterate_while" {
+                    validate_iterate_while_node(modules, module, body, node)?;
                 }
                 if node.callee == "core::fold" {
                     validate_fold_node(modules, module, body, node)?;
