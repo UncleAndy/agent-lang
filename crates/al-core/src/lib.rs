@@ -29,6 +29,7 @@ pub struct Module {
     pub external: Vec<Signature>,
     pub declared_types: Vec<String>,
     pub records: BTreeMap<String, Vec<(String, String)>>,
+    pub enums: BTreeMap<String, BTreeSet<String>>,
     pub references: Vec<SymbolReference>,
     pub bodies: Vec<FunctionBody>,
 }
@@ -451,6 +452,7 @@ fn parse_module(path: &Path, text: &str) -> Result<Module, String> {
     let mut external = Vec::new();
     let mut declared_types = Vec::new();
     let mut records = BTreeMap::new();
+    let mut enums = BTreeMap::new();
     let mut references = Vec::new();
     let mut bodies = Vec::new();
     for pair in source.into_inner() {
@@ -478,7 +480,30 @@ fn parse_module(path: &Path, text: &str) -> Result<Module, String> {
                 records.insert(record_name, fields);
                 collect_references(pair, &mut references);
             }
-            Rule::enumeration | Rule::opaque => {
+            Rule::enumeration => {
+                let mut ids = pair
+                    .clone()
+                    .into_inner()
+                    .filter(|part| part.as_rule() == Rule::id);
+                let enum_name = ids
+                    .next()
+                    .ok_or("enum is missing its name")?
+                    .as_str()
+                    .to_owned();
+                let mut tags = BTreeSet::new();
+                for tag in ids {
+                    if !tags.insert(tag.as_str().to_owned()) {
+                        return Err(format!(
+                            "duplicate tag {} in enum {enum_name}",
+                            tag.as_str()
+                        ));
+                    }
+                }
+                declared_types.push(enum_name.clone());
+                enums.insert(enum_name, tags);
+                collect_references(pair, &mut references);
+            }
+            Rule::opaque => {
                 if let Some(type_name) = pair
                     .clone()
                     .into_inner()
@@ -499,6 +524,7 @@ fn parse_module(path: &Path, text: &str) -> Result<Module, String> {
         external,
         declared_types,
         records,
+        enums,
         references,
         bodies,
     })
@@ -1212,6 +1238,62 @@ fn validate_checked_arithmetic(
     Ok(())
 }
 
+fn enum_path<'a>(
+    modules: &'a BTreeMap<String, Module>,
+    module: &'a Module,
+    path: &'a str,
+) -> Option<(&'a str, &'a str)> {
+    let (parent, _) = path.rsplit_once("::")?;
+    let (origin, name) = parent.rsplit_once("::").unwrap_or((&module.name, parent));
+    modules
+        .get(origin)?
+        .enums
+        .contains_key(name)
+        .then_some((origin, name))
+}
+
+fn validate_enum_constructor(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    body: &FunctionBody,
+    node: &GraphNode,
+) -> Result<(), Error> {
+    let Some((origin, name)) = enum_path(modules, module, &node.callee) else {
+        return Ok(());
+    };
+    let tag = node
+        .callee
+        .rsplit_once("::")
+        .expect("enum path was resolved")
+        .1;
+    if !modules[origin].enums[name].contains(tag) {
+        return Err(Error::Semantic(format!(
+            "{}:{}: unknown enum tag {} in {}",
+            module.path.display(),
+            node.line,
+            node.callee,
+            body.function
+        )));
+    }
+    if node.argument_count != 0
+        || !node.callbacks.is_empty()
+        || canonical_type(modules, &module.name, &node.result_type) != format!("{origin}::{name}")
+    {
+        return Err(Error::Semantic(format!(
+            "{}:{}: type mismatch for enum constructor {} in {}: expected no arguments and {}::{}, found {} argument(s) -> {}",
+            module.path.display(),
+            node.line,
+            node.callee,
+            body.function,
+            origin,
+            name,
+            node.argument_count,
+            node.result_type
+        )));
+    }
+    Ok(())
+}
+
 fn validate_record_constructor(
     modules: &BTreeMap<String, Module>,
     module: &Module,
@@ -1595,6 +1677,7 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
                     check_callee_effects(modules, module, body, callback, node.line)?;
                 }
                 if !node.callee.starts_with("core::") {
+                    validate_enum_constructor(modules, module, body, node)?;
                     validate_record_constructor(modules, module, body, node)?;
                     validate_direct_call(modules, module, body, node)?;
                 }
@@ -1774,7 +1857,15 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
                 }
                 continue;
             }
-            let resolved = if let Some((target_module, symbol)) = reference.path.rsplit_once("::") {
+            let resolved = if let Some((origin, name)) = enum_path(modules, module, &reference.path)
+            {
+                let tag = reference
+                    .path
+                    .rsplit_once("::")
+                    .expect("enum path was resolved")
+                    .1;
+                modules[origin].enums[name].contains(tag)
+            } else if let Some((target_module, symbol)) = reference.path.rsplit_once("::") {
                 modules.get(target_module).is_some_and(|target| {
                     target.declared_types.iter().any(|name| name == symbol)
                         || target.functions.iter().any(|item| item.name == symbol)

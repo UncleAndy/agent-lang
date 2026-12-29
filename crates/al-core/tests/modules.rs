@@ -1060,3 +1060,29 @@ fn record_constructor_rejects_wrong_result_annotation() {
         "{error}"
     );
 }
+
+#[test]
+fn enum_constructor_resolves_local_tag() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nenum Fault { Broken, Missing }\nfn f() -> Fault !pure { @v: Fault = Fault::Broken(); return @v; }\n").unwrap();
+    load_project(dir.path()).unwrap();
+}
+
+#[test]
+fn enum_constructor_rejects_missing_tag() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nenum Fault { Broken }\nfn f() -> Fault !pure { @v: Fault = Fault::Missing(); return @v; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("unknown enum tag Fault::Missing"), "{error}");
+}
+
+#[test]
+fn enum_constructor_rejects_payload() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nenum Fault { Broken }\nfn f() -> Fault !pure { @v: Fault = Fault::Broken(1u64); return @v; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("enum constructor Fault::Broken"), "{error}");
+}
