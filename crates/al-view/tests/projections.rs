@@ -60,12 +60,12 @@ fn unverified_human_explanation_is_visibly_marked() {
 fn flow_orders_producer_before_consumer_even_when_text_is_reversed() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("a.al");
-    std::fs::write(&source, "agentlang 0.1;\nmodule a;\nfn f() -> Unit !pure { @later: Unit = core::identity(@earlier); @earlier: Unit = core::identity(unit); return @later; }\n").unwrap();
+    std::fs::write(&source, "agentlang 0.1;\nmodule a;\nfn identity(x: Unit) -> Unit !pure { return x; }\nfn f() -> Unit !pure { @later: Unit = identity(@earlier); @earlier: Unit = identity(unit); return @later; }\n").unwrap();
     let project = load_project(&source).unwrap();
     let html = render(&project, &[]);
     let flow = html
         .split("<ol class=\"flow\">")
-        .nth(1)
+        .find(|section| section.contains("data-node=\"a::f::later\""))
         .unwrap()
         .split("</ol>")
         .next()

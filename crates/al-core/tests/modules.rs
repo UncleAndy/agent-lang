@@ -324,7 +324,7 @@ fn duplicate_type_declarations_are_rejected() {
 fn completion_dependency_cycles_are_rejected() {
     let dir = fixture();
     write_manifest(dir.path(), "\"src\"", None);
-    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn f() -> Unit !pure { @first: Unit = core::identity(unit) after @second; @second: Unit = core::identity(unit) after @first; return @first; }\n").unwrap();
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn identity(x: Unit) -> Unit !pure { return x; }\nfn f() -> Unit !pure { @first: Unit = identity(unit) after @second; @second: Unit = identity(unit) after @first; return @first; }\n").unwrap();
     let error = load_project(dir.path()).unwrap_err().to_string();
     assert!(error.contains("completion dependency cycle"), "{error}");
 }
@@ -333,7 +333,7 @@ fn completion_dependency_cycles_are_rejected() {
 fn missing_completion_dependency_is_rejected() {
     let dir = fixture();
     write_manifest(dir.path(), "\"src\"", None);
-    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn f() -> Unit !pure { @first: Unit = core::identity(unit) after @missing; return @first; }\n").unwrap();
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn identity(x: Unit) -> Unit !pure { return x; }\nfn f() -> Unit !pure { @first: Unit = identity(unit) after @missing; return @first; }\n").unwrap();
     let error = load_project(dir.path()).unwrap_err().to_string();
     assert!(error.contains("unknown completion dependency"), "{error}");
 }
@@ -479,7 +479,7 @@ fn direct_call_resolves_forward_function_in_other_module() {
 fn data_dependency_cycles_are_rejected() {
     let dir = fixture();
     write_manifest(dir.path(), "\"src\"", None);
-    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn f() -> Unit !pure { @first: Unit = core::identity(@second); @second: Unit = core::identity(@first); return @first; }\n").unwrap();
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn identity(x: Unit) -> Unit !pure { return x; }\nfn f() -> Unit !pure { @first: Unit = identity(@second); @second: Unit = identity(@first); return @first; }\n").unwrap();
     let error = load_project(dir.path()).unwrap_err().to_string();
     assert!(error.contains("dependency cycle"), "{error}");
 }
@@ -629,5 +629,17 @@ fn impact_includes_transitive_callback_consumers() {
             "alerts::run",
             "filters::high"
         ]
+    );
+}
+
+#[test]
+fn unknown_core_operation_is_rejected() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn f() -> Unit !pure { @fake: Unit = core::invented(unit); return @fake; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("unsupported core operation core::invented"),
+        "{error}"
     );
 }

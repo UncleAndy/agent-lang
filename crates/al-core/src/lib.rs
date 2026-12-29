@@ -1181,9 +1181,45 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
             validate_effect_order(modules, module, body, &outgoing)?;
         }
         for reference in &module.references {
-            if BUILTIN_TYPES.contains(&reference.path.as_str())
-                || reference.path.starts_with("core::")
-            {
+            if BUILTIN_TYPES.contains(&reference.path.as_str()) {
+                continue;
+            }
+            if reference.path.starts_with("core::") {
+                const CORE_OPERATIONS: &[&str] = &[
+                    "core::ok",
+                    "core::err",
+                    "core::eq",
+                    "core::lt",
+                    "core::le",
+                    "core::gt",
+                    "core::ge",
+                    "core::not",
+                    "core::and",
+                    "core::or",
+                    "core::implies",
+                    "core::add",
+                    "core::sub",
+                    "core::mul",
+                    "core::rem",
+                    "core::checked_add",
+                    "core::checked_sub",
+                    "core::checked_mul",
+                    "core::len",
+                    "core::map",
+                    "core::filter",
+                    "core::fold",
+                    "core::choose",
+                    "core::case_result",
+                    "core::iterate_while",
+                ];
+                if !CORE_OPERATIONS.contains(&reference.path.as_str()) {
+                    return Err(Error::Semantic(format!(
+                        "{}:{}: unsupported core operation {}",
+                        module.path.display(),
+                        reference.line,
+                        reference.path
+                    )));
+                }
                 continue;
             }
             let resolved = if let Some((target_module, symbol)) = reference.path.rsplit_once("::") {

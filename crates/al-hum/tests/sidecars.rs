@@ -5,7 +5,7 @@ use std::fs;
 #[test]
 fn attaches_same_stem_note_by_explicit_node_anchor() {
     let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("example.al"), "agentlang 0.1;\nmodule example;\nfn f() -> Unit !pure { @output: Unit = core::identity(unit); return @output; }\n").unwrap();
+    fs::write(dir.path().join("example.al"), "agentlang 0.1;\nmodule example;\nfn identity(x: Unit) -> Unit !pure { return x; }\nfn f() -> Unit !pure { @output: Unit = identity(unit); return @output; }\n").unwrap();
     fs::write(dir.path().join("example.hum"), "version = 1\nmodule = \"example\"\n[[note]]\ntarget = \"f/@output\"\nlocale = \"ru\"\nauthor = \"agent\"\ntitle = \"Сохранить результат\"\nwhy = \"Дальше возвращаем это значение.\"\n").unwrap();
     let project = load_project(&dir.path().join("example.al")).unwrap();
     let notes = load_notes(&project).unwrap();
