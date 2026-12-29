@@ -1,0 +1,295 @@
+# AgentLang Implementation Plan
+
+**Status:** Proposed first implementation, not started. Baseline: `AgentLang` at `3ee55eca4bcd374d5b481ab1cf30ff3aac7e2364`. Paths below are relative to the repository root. Commands and new paths are proposed acceptance targets, not claims about tools that exist today.
+
+**Goal:** Make a multi-module program easy for an agent to change and for a person to inspect. Compile one checked graph through multiple backends. Evaluate these claims with independent proof-of-concept exercises, including an example implementation of an HTTP server with a guestbook.
+
+## Application and infrastructure boundary
+
+| Responsibility | Rule |
+|---|---|
+| Application | All application logic, private modules, validation, routing, application tests and persistence policy belong in `.al`. No handwritten native glue or general-purpose foreign evaluator. |
+| Data access | Schemas, queries, mutations and transactions are typed relational subgraphs in ordinary `.al` modules. No ORM, embedded SQL, handwritten `.sql` query resources or application logic hidden in stored routines. SQL is generated output. |
+| Infrastructure | Nix, Docker, CI, build scripts and deployment commands may coexist in the repository. They may package, provision and deploy, including applying reviewed schema changes. They cannot implement application behavior or inject foreign logic. |
+| Specialized resources | Declared resources such as static HTML, CSS and regular expressions may be integrated through validated interfaces. No business decisions in executable templates. `.hum` is display-only. |
+| Toolchain and ecosystem | Reusable libraries, drivers, the HTTP host and compilers may use other languages. Accept only reviewed bindings. Generated target code is disposable, never hand-maintained source. |
+
+**Architecture:** Resolve all modules into one typed graph. Determine an Execution Domain for each region, then select a compatible backend, providers and typed bridges. The first pair is `compute` through Rust and `relational` through parameterized SQL for SQLite or PostgreSQL. A single pure definition may have both specializations if their semantics agree. No implicit fetch or host fallback. Distinguish domain, compiler target and library implementation.
+
+**Specification:** Use `docs/v0.1/{README,language,text,providers,workflow}.md`, its grammar and four examples as the baseline. Apply `docs/v0.2/{README,relational,text}.md` for domains and SQL. The new notation is a design candidate, not accepted 0.1 syntax. Approve a versioned grammar before using it in applications.
+
+## Starting point and scope
+
+| Existing artifact | Keep | Work still required |
+|---|---|---|
+| `text.md` and `agentlang.lark` | One file per module, `module` declaration, absolute paths, qualified callbacks | Project discovery, cross-file resolution, diagnostics and incremental invalidation |
+| `language.md` | Typed nodes, explicit effects, contracts, iteration, ordering and return barriers | Executable checks, semantic queries and lowering |
+| Four `.al` examples | Compatibility fixtures for parsing, selection, iteration, errors and ordering | Multi-file cases, actual executions and reproducible comparisons |
+| `graphs/index.html` and SVG illustrations | Visual vocabulary, source inspection and worked examples | A viewer driven by arbitrary project graphs, not hand-positioned examples |
+| `providers.md` | Logical interfaces independent of native implementation | First binding format, checked adapters and reproducible selection |
+| `workflow.md` | Human decisions and atomic edits | Change previews, note freshness, actual checks and navigation history |
+
+The first implementation targets an explicit subset of the 0.1 core plus project tooling and the 0.2 domain extensions. Unsupported operations must produce explicit diagnostics. Do not advertise the full language, a working multi-runtime resolver or a verified compiler on the strength of the guestbook.
+
+## Delivery order
+
+| Milestone | Depends on | Reviewable result | Relative effort |
+|---|---|---|---|
+| A. Project graph | Baseline | Split an existing example into modules, resolve it, inspect callers and validate an edit | L |
+| B. Human explanations | A: stable addresses | Optional `.hum` next to each `.al`, with stale-note detection | S–M |
+| C. Interactive viewer | A + B | Open a `.hum`-first overview, switch display modes and return to the exact call site | M–L |
+| D. Rust backend | A: checked graph | Run existing examples, including real provider substitution, through generated Rust | L |
+| E. Relational model and SQL backend | A + C + D | Compile the same typed subgraph for SQLite and PostgreSQL; verify on both engines | L |
+| F. Proof of concept: integration | C + D + E | Example implementation of an HTTP server with a guestbook, built from one graph for both targets | L |
+| G. Proof of concept: evaluation | F | Assess agent changes, human navigation and cross-language provider reuse separately | M |
+
+Effort is a planning judgment, not a time estimate. Start with a small end-to-end path: move one predicate to a second module, attach one explanation, open it from the caller and return. Do not finish a general editor or all language features before this works. Compiler work need not wait for viewer polish. Reuse the guestbook data model as a fixture before HTTP is available.
+
+## Global constraints and review focus
+
+- The semantic snapshot consists of resolved `.al` declarations, not directory names, UI labels or host packages. The build identity additionally includes region boundaries, target per region, dialect capabilities, conversion rules, schema revision, policy, providers and toolchain. Presentation has its own revision.
+- A code change cannot silently weaken a contract, add a permission, change a provider or revise the acceptance criteria. Inspect and approve these as distinct changes.
+- A `.hum` note is plain, non-authoritative display data. It never executes, grants access, controls compilation or counts as an instruction to an agent. Present computed types, contracts and effects independently of commentary.
+- Check these failure modes explicitly: resolving the wrong module after a move (A), matching a stale explanation to a reused ID (B), losing the caller when two sites share a callee (C), executing an untaken effect or dropping an unused write (D), silently changing query meaning across dialects (E), and reporting success when persistence failed (F).
+- For each implementation task, first add the named failing case, confirm the intended failure, implement the smallest change, rerun that case and the affected suites, inspect the diff and commit the verified unit. Preserve all reference fixtures. No ignored tests. Work directly, without delegation.
+
+## Proposed repository map
+
+| Path | Responsibility |
+|---|---|
+| `flake.nix`, `flake.lock`, `Cargo.toml`, `Cargo.lock` | Reproducible dev shell, CLI, checks and demo applications |
+| `docs/project/{modules,human-notes,build-profiles}.md` | Project, annotation and linking conventions, separate from core syntax |
+| `crates/al-core/src/{syntax,project,resolve,ir,check,query,edit}.rs` | Parser, module set, resolved graph, validation and semantic operations |
+| `crates/al-hum/src/lib.rs` | Deserialize, validate and attach human notes to a view snapshot |
+| `crates/al-cli/src/main.rs` | One command surface for people and automation, with structured diagnostics |
+| `crates/al-view/src/{export,projection}.rs`, `viewer/{index.html,graph.js,style.css}` | Graph projection and portable local viewer |
+| `crates/al-rust/src/{lower,emit,sourcemap,link}.rs` | Checked graph to generated Rust, source locations and provider closure |
+| `crates/al-runtime/src/{values,contracts}.rs` | Faithful value representation and runtime checks |
+| `crates/al-core/src/domains.rs` | Domain checking, placement, cross-domain dependencies and bridges |
+| `crates/al-rel/src/{schema,plan,types,import}.rs` | Logical schemas, typed relational plans and read-only catalog import |
+| `crates/al-sql/src/{lower,sqlite,postgres,bind,sourcemap}.rs` | SQL generation, dialect checks, typed parameter and result mapping |
+| `providers/{http-host,sqlite,postgres,text-html}/src/lib.rs` | Reusable host, drivers and serializers, no application-specific policy |
+| `examples/{split-alerts,guestbook}/`, `tests/e2e/` | Multi-module fixtures, complete demo and end-to-end acceptance |
+
+## A. Build the project graph first
+
+### Task 1: Define project membership and addresses
+
+- [ ] Classify inputs by responsibility, not extension alone. In `crates/al-core/tests/application_boundary.rs`, accept a project with an infrastructure flake, deploy script and stylesheet. Reject an application-local native handler, executable code disguised as metadata, a driver API accepting raw application SQL and an application function injected by a build hook. Check declared inputs and actual binding provenance. Record what still requires review.
+
+- [ ] Specify `AgentLang.toml` with source roots, an optional application entry and language profile. Resolve roots relative to the manifest, not the process working directory. For a single example file support a single-module mode. Library projects have no required entry.
+- [ ] Keep the existing rule: one `.al` file declares exactly one module, and its `module` path is its identity. A directory layout matching module paths is a convention, not a second naming system. Moving a file with its sidecar must not change references. Reject duplicate canonical files, duplicate module paths, path escapes and missing roots. Ignore generated artifacts outside source roots.
+- [ ] Use existing qualified paths for calls, types, constructors, resource names and callbacks. A bare name is local. Do not add `include`, wildcard imports or host package lookup. Aliases can follow later if actual projects justify them.
+
+Proposed project manifest for the proof-of-concept example, not AgentLang syntax. Retain the 0.1 profile for existing fixtures:
+
+```toml
+[project]
+language = "0.2"
+sources = ["src"]
+entry = "guestbook::app::handle"
+```
+
+Example of the first compatibility fixture: move `high` into a file declaring `module filters;`. In the existing `count_high` body the only callback change is `@kept: List<U64> = core::filter(xs, &filters::high);`. Keep the original example unchanged. This should require no grammar extension.
+
+**Gate:** `crates/al-core/tests/modules.rs` covers distinct modules with identically named functions, a moved file, a missing target, a qualified callback, a qualified record and a duplicate declaration. Run `nix develop -c cargo test -p al-core --test modules` after introducing the workspace.
+
+### Task 2: Resolve and check before generating or drawing
+
+- [ ] Parse all sources into declarations with file and span information. Collect names and signatures first, then resolve bodies, including forward references. Never concatenate files. Compare syntax acceptance with the published Lark grammar on all baseline examples and negative mutations.
+- [ ] Produce `ProjectSnapshot` with module and symbol indexes, typed ports, explicit completion edges, callback slots, return selectors, contract references and reverse dependencies. A reusable address is `(module path, function, node ID)`; an edit additionally requires a base snapshot. Use separate addresses for types, declarations and ports. Keep call-site identity distinct from callee identity.
+- [ ] Model execution regions in the core from day one. Assign ordinary operations to `compute` by default. Track domain constraints, call-site specialization, plan types, source IDs, transfer points and transitive effects. Keep a module independent of placement. Reject ambiguous placement and hidden materialization. Test parse/print/parse graph equality.
+- [ ] Check type equality, callback signatures, error consumption, effects, resource conflicts and cycles. Distinguish a module dependency cycle from actual recursive calls or recursive types. Reject the latter with a path across files. Do not reject harmless reciprocal module references solely because their files refer to one another.
+- [ ] Emit diagnostics with a stable reason code, source location, full symbol path, node and relevant second location. Invalidate changed definitions and their reverse closure including callback users. A full clean check must agree with an incremental check.
+
+**Gate:** `crates/al-core/tests/{resolution,validation,incremental}.rs`. Check all four baseline examples and `examples/split-alerts/` without installing providers. Rename a referenced function without its caller, introduce a call cycle, remove `after` from the journal example and omit a transitive write effect. Each must fail for the right reason.
+
+### Task 3: Give agents a bounded change workflow
+
+- [ ] Expose `al check`, `al describe`, `al callers`, `al impact` and `al patch --dry-run` with a versioned JSON output option. Return the necessary neighborhood, source locations, affected execution domains, generated dependents and contract summaries without forcing the agent to load the whole project.
+- [ ] Stage a multi-file change against its base snapshot. Check the candidate graph before publication. Report implementation, contract, effect and note changes separately. Require explicit permission for protected changes. For an accepted patch, use a staged snapshot with a recoverable publication record; test interruption instead of assuming multiple file renames are atomic.
+
+**Gate:** `crates/al-cli/tests/edits.rs`. Change a local predicate to a qualified callback across two files. A valid patch must preserve unaffected modules. Reject stale snapshots and broken callers without partial publication. A simulated interruption must recover one consistent revision.
+
+## B. Keep natural-language explanations outside the algorithm
+
+### Task 4: Specify and validate a sidecar
+
+- [ ] Pair `src/rules.al` with `src/rules.hum` by exact basename in the same directory. Allow zero or one sidecar. Prefer UTF-8 TOML inside `.hum` initially: readable multiline text, existing parsers, no new executable grammar. Keep ordinary lexical comments accepted for 0.1 compatibility; generated human explanations go only into `.hum`.
+- [ ] Use module, function and node anchors, optionally a named input or an outgoing branch. The declared module must match its neighbor. Resolve anchors against the graph, never a line number, translated caption or nearest similar name. Keep locale and editorial ownership on each note. Try the requested locale, then the project default. If no current note is available, show a plain-language warning and a factual label from the graph or “Description unavailable”. Never substitute a technical name in explanations-only mode.
+
+Proposed `rules.hum` fragment for review:
+
+```toml
+version = 1
+module = "guestbook::rules"
+
+[[note]]
+target = "validate/@nonempty"
+locale = "ru"
+author = "agent"
+title = "Проверить текст сообщения"
+why = "После удаления пробелов сообщение может оказаться пустым. Такую запись не сохраняем."
+```
+
+- [ ] Record the reviewed semantic revision of the target with each generated note, including relevant referenced contracts. New notes without a revision are unverified. Warn on stale, orphaned or duplicate anchors, mismatched modules, invalid markup or malformed files. Never silently reattach. A rename transaction may propose an explicit mapping. Preserve human edits and show regenerated text as a separate diff.
+- [ ] Put module and major block titles and short purposes from `.hum` directly on the first screen. Provide rationale on selection. Compute guard, type, contract and effect facts separately from the notes. Escape all content, render it as text, and do not load remote content. Human prose must not be required by semantic tools.
+
+**Gate:** `crates/al-hum/tests/sidecars.rs`. Edit only `.hum`, change locale, delete it and break its syntax. The viewer must change or warn; `al check`, the semantic snapshot and the backend input must stay identical. A separate `al notes check --strict` can fail documentation CI. Reuse a node ID for a different comparison and require a stale warning. Verify a human note survives regeneration.
+
+## C. Build the first human-facing tool
+
+### Task 5: Generate two projections with two independent display modes
+
+- [ ] Generate a view model from `ProjectSnapshot` plus validated notes. Accept any checked project, not a fixed list of examples. Start with a local, read-only HTML export via `al view --export`; no server, backend or model access is required for inspection.
+- [ ] Open the project overview in **Explanations only**. Use `.hum` titles and short descriptions as the primary content of collapsed blocks. Show decisions, effects and possible failures in words. Hide raw symbols, source, signatures and backend labels throughout this mode, including the inspector, tooltips and accessible outline.
+- [ ] Offer **Explanations + code and details** as the only other mode. Keep the same descriptions alongside symbols, port types, effects, conditions, contracts and exact `.al` source. Include domain boundaries, materialization, transaction outcomes and target diagnostics. Link read-only generated statements when available; hide secrets.
+- [ ] Let people independently select control flow or dataflow at every depth. Show branch choice, return barriers and explicit ordering in the first projection; ports, fan-out and parameter binding in the second. Distinguish data, invocation and completion edges, illustrative values and recorded traces. Preserve graph identity and selected location across mode changes. Opening a module, function or callback must not reveal code automatically.
+
+**Gate:** `crates/al-view/tests/projections.rs`. Compare exported node and port identities with the resolved graph for all four examples and the split fixture. Check that an untaken callback is not an unconditional call and that `mark` is visible even though its value is not returned.
+
+### Task 6: Drill down and return without losing context
+
+- [ ] Selection opens an inspector in the active display mode. Provide rationale in both modes and technical facts only in the second. Double-click or Enter drills into the selected block. A native external operation ends at its contract and selected provider, not an invented body.
+- [ ] Keep a stack of `(snapshot, call site, projection, selected port, zoom, pan, expanded groups)`. Keep display mode independent of this stack so that Back, Forward, Up and drill-down respect the current choice. Provide breadcrumbs, Up, Back and Forward. Up goes to the containing scope; Back restores the actual route including cross-module jumps. Restore the caller's viewport and selection, not a default overview. A removed target must show a stale location rather than silently selecting a neighbor.
+- [ ] Support keyboard-only operation, a text outline, search by title or symbol, and automatic layout with stable positions for untouched groups. The technical graph remains usable with all `.hum` files removed.
+
+**Gate:** `tests/e2e/viewer.spec.ts`. Assert that the first screen shows actual `.hum` titles and descriptions without a click. Test both modes in both projections. Verify that selecting or opening a block never leaks code in the default mode, that explanations remain beside the correct source in the second mode, and that switching modes preserves selection, expanded groups and viewport. Navigate `run → publish → count_high → filters::high`, switch projections and return to the exact filter port. Repeat from another caller of the same function. Test a missing note, stale note, narrow viewport and keyboard navigation. Open a new module added after viewer development without changing the viewer. Manually confirm the user can explain the failed-read path without opening generated Rust.
+
+## D. Compile compute regions through the Rust backend
+
+### Task 7: Lower the pure subset and run it
+
+- [ ] Define a backend boundary taking a checked region, its typed bridge contracts, selected entry, reachable declarations and a resolved build profile. Lower compute nodes only. Reserve relational plans for the SQL backend, preserving source IDs on both sides. Start with `euclid::gcd`, then `peak::maximum` with its AgentLang provider. Generate a separate Cargo project under `target/agentlang/`; never require manual edits to generated Rust.
+- [ ] Preserve exact `U64` behavior, unbounded `Nat`, record layout at the logical level, enum and result tags, checked arithmetic, preconditions, postconditions, `fold`, `filter`, `len`, `choose`, `case_result` and `iterate_while`. Use explicit checks in release builds. Reject unsupported constructs with a located diagnostic rather than silently changing semantics.
+- [ ] Schedule nodes by dependencies. Evaluate only the selected callback. Preserve reads used by several consumers, completion-only writes and function return barriers. Map generated compiler diagnostics back to `.al` locations. Separate graph errors, provider errors, Rust compiler errors and domain `Err` results.
+
+**Gate:** `crates/al-rust/tests/pure.rs`. Build and execute both debug and release artifacts. Compare GCD against an independent oracle including zero inputs. Test empty lists, equal maxima and the largest `U64`. Confirm `Nat` does not wrap. Capture generated source, executable results and mapped negative diagnostics, not just `cargo check` output.
+
+### Task 8: Link external operations without coupling the source to Rust
+
+- [ ] Generate the native entry point, marshalling, provider wiring and runtime initialization entirely in the backend. Accept native dependencies only from the approved, versioned provider catalog, never from an application path. Record the provenance of every executable input. Review each provider for domain independence: it must work unchanged for an unrelated application. Reject a guestbook-specific Rust adapter even if it is packaged separately.
+
+- [ ] Specify a minimal separate build profile and lock. Match providers by logical contract revision, signature, behavior, effects, resource grants and conversions. Recheck alias conflicts and linked recursion. Pin the implementation, dependencies and toolchain. Reject missing or incompatible choices; no silent fallback.
+- [ ] Run `peak` twice, once with a native unsigned maximum and once with `peak::local_larger`, keeping `.al` identical. Run `alerts` and `order` with deterministic recording adapters. Compare actual ordered external calls as well as return values. No implicit retries.
+- [ ] Verify a `.hum`-only change leaves generated Rust and the semantic build key identical. Do not equate that test with bit-for-bit reproducibility of host binaries.
+
+**Gate:** `crates/al-rust/tests/{providers,effects}.rs`. Cover empty versus unavailable input, rejected and uncertain writes, old journal text after a completed mark, and a provider requesting an extra grant. Use the baseline acceptance cases in `workflow.md` and `providers.md`. A build with missing bindings must fail while graph inspection still works. Check that a build can select providers and backends independently.
+
+## E. Relational model and SQL backend
+
+Tasks 9 and 10 implement the first specialized Execution Domain. The relational model is independent of Rust. Work on it can start after A. The integration gate requires the compute backend from D and the drill-down viewer from C.
+
+### Task 9: Define typed relational subgraphs and schema import
+
+- [ ] Specify the versioned `domain` syntax, schema declarations, ordering keys and transaction boundaries. Use ordinary `.al` modules and `.hum` explanations. Keep application queries as graphs, with no ORM or separate handwritten SQL. Define table identities, key relationships, nullability, constraints, defaults and index intent.
+- [ ] Model `Relation<T>` as an unordered bag, `OrderedRelation<T>` with explicit ordering evidence, and `List<T>` as a materialized host value. Reject unstable pagination, implicit plan-to-list conversions and ambiguous null placement. Define optional values and three-valued predicates, exact numeric encodings, text collation, timestamp precision and domain failures.
+- [ ] Check shared pure functions transitively for SQL compatibility. Include overflow, partial operations, null handling, evaluation order and possible divergence. Reject unsupported specializations with a path to the exact node. Changing one predicate must invalidate both compute and relational artifacts.
+- [ ] Import existing SQLite and PostgreSQL schemas read-only into proposed `schema.al` modules with a reviewable mapping report. Flag unknown trigger effects, unsupported types and ambiguous mappings. Re-import must show a diff, protect notes and detect drift. Generate DDL and review migrations separately from build and import.
+
+**Gate:** `crates/al-rel/tests/{plans,types,introspection}.rs`. Use new and existing fixture databases. Verify no import mutations, correct key and type recovery, explicit unresolved cases, invalidation, stable ties, duplicates, null truth tables and rejection of incomplete mappings. Test acceptance for both local and relational uses of the same predicate.
+
+### Task 10: Generate and execute SQL for two dialects
+
+- [ ] Lower selection, projection, basic inner and left joins, filtering, sorting, limits, insertion, update and deletion to parameterized statements. Bind values separately, resolve identifiers against schema objects, map failures to graph nodes and check driver codecs. Make materialization and all reads and writes explicit. No implicit local filtering or per-row queries.
+- [ ] Execute transaction regions on one connection with declared isolation. Preserve completion and success dependencies. Test commit, rollback, concurrency and unknown outcomes; no blind retries. Reject unsupported isolation levels, dialect features, lossy conversions and cross-database atomic regions at binding time.
+- [ ] Lock each region, backend, dialect version, schema revision, driver, capabilities and bridge mapping. Keep credentials out of locks and traces. Integrate viewer navigation from a compute caller into a query, through its shared predicate and back to the exact caller.
+
+**Gate:** `crates/al-sql/tests/{sqlite,postgres,parity,transactions}.rs`. Execute identical `.al` graphs against real isolated SQLite and PostgreSQL instances. Compare each to independent expectations and to one another: selected rows, deterministic order, nulls, exact boundaries, affected counts, errors and committed state. Check generated parameter bindings and transferred row counts. Capture versions, node maps and outcomes; missing engine coverage is not a pass. Follow the full matrix in `docs/v0.2/relational.md`.
+
+## F. Proof of concept: example implementation of an HTTP server with a guestbook
+
+This exercise tests that the two backends work together on a real application. It is one stage of concept validation, not a standalone language feature or the final product.
+
+### Task 11: Design the application boundary before adding HTTP
+
+The 0.1 core has finite lists and synchronous calls. It does not define a persistent network listener, text formatting primitives or a database driver. Make the server a reusable host that calls `guestbook::app::handle(request)` once per request. The graph chooses routes, validation, store operations, rendering policy, status and redirect. The host owns sockets, lifecycle, request size limits, protocol conversion and shutdown. Host network permissions remain visible in the deployment profile, separate from handler effects. Do not hide a hand-written guestbook behind a single external `serve_guestbook` node.
+
+| Proposed file under `examples/guestbook/src/` | Responsibility |
+|---|---|
+| `model.al` | Form input, submission values and validation errors |
+| `http.al` | Portable request and response values, method and path, form decoding contract |
+| `app.al` | `handle`, route selection, status codes and redirect policy |
+| `rules.al` | Validate input and define the publication predicate shared by compute and relational callers |
+| `schema.al` | Entry row and relation, storage errors, publication flag, identifiers, timestamp, constraints and ordering keys |
+| `queries.al` | A `relational` subgraph filters published rows via a shared predicate, orders by creation time and unique ID, limits and collects the page |
+| `mutations.al` | Typed insertion and explicit commit, rollback and unknown-outcome handling |
+| `page.al` | Render the form, escaped entries, empty state and errors using a generic serializer and optional, validated static resources |
+| `text.al` | Narrow pure interfaces for trimming, string length, joining and safe text conversion |
+
+The database driver binds parameters and decodes results. The SQL backend generates statements from the explicit graph; neither component decides which entries are visible. The HTTP host knows how to deliver a request, not which URL accepts an entry. The page serializer knows how to escape text, not which fields or labels to display. Prefer a plain form submission requiring no browser script. If a typed page or storage operation is missing, add its reusable contract and provider before completing this task.
+
+- [ ] Give every file a sibling `.hum` explaining decisions and failure paths. Declare modules under `guestbook::`. Provide `examples/guestbook/AgentLang.toml` plus separate `build.toml` and `build.lock`. Keep native symbols, handwritten SQL and library names out of the graph. Provide a locked profile for each database with separate target selections for compute and relational regions.
+- [ ] Before code generation, express the routes with existing `choose`, `case_result`, records and named callbacks. Pass needed context explicitly. Use `fold` for a finite page of entries. Define UTF-8, length units, trimming and context-appropriate escaping in the contract catalog. Identify any actual grammar gap with a minimal failing fixture, not an ad hoc Rust escape.
+- [ ] Run the handler without a socket against both SQL profiles. Use controlled fault injection for uncertain responses only; do not count simulated calls as database conformance.
+
+**Gate:** `examples/guestbook/tests/handler.al`, run by a reusable toolchain test runner. Read the graph through the viewer from route to validation, storage and rendering. Verify successful submission writes once, invalid input writes nothing, failed reads do not look like an empty book, and a failed or uncertain append never produces a success redirect or automatic retry.
+
+### Task 12: Run the example and publish a reproducible walkthrough
+
+- [ ] Use a reusable Rust HTTP host such as Axum/Tokio and the generated query and mutation artifacts from E. Keep blocking database work off the async event loop. Use isolated fixtures in tests, a persistent SQLite file by default and an explicit PostgreSQL profile. Bind to loopback by default. No public deployment required.
+- [ ] Serve `GET /` with a form and recent entries in stable newest-first order. Accept `POST /entries` with name and message, reject malformed or invalid bodies, commit a valid entry and return `303` to `/`. Show human-readable errors without exposing internals. Include `404`, `405` with `Allow`, oversized input and unavailable storage. Never render submitted text as markup.
+- [ ] Deliver `examples/guestbook/README.md` as a from-scratch tutorial: create a project, add modules and notes, inspect links, select providers, build, run, submit through a browser, stop, restart, verify persistence and make a small rule change. Include a source-to-graph walkthrough and exact tested commands. Provide a single `nix run .#guestbook` entry from the repository root.
+
+- [ ] Build and run a clean export containing only `.al` sources and tests, optional `.hum`, declared static resources and declarative metadata. Make only the installed toolchain and locked generic provider packages available, with no checkout of the compiler repository or pre-generated application outputs. Change a route, validation rule and displayed field in `.al` only, rebuild and verify the changed site without changing any provider. A required edit outside AgentLang fails acceptance.
+
+**Gate:** `examples/guestbook/tests/{browser,http}.al` using reusable browser and HTTP test operations supplied by the toolchain. Use a real local socket. Run the same suite with a fresh SQLite file and an isolated PostgreSQL database, changing the build profile only. Submit Unicode and markup as text, refresh after redirect, restart the server and confirm the message remains exactly once. Check concurrent independent submissions, blank input, method errors, ordering and storage failure. Run the same acceptance suite after changing providers where persistence is applicable. Verify no hand edits under `target/` and no handwritten Rust routing policy.
+
+## G. Proof of concept: evaluate the three design goals
+
+### Task 13: Run an end-to-end change exercise
+
+- [ ] Start from the accepted example. Ask an agent to change a rule shared by local checks and the relational filter. Check that both targets change without manual edits to either generated artifact. Review its context requests, affected modules, proposed `.hum` refresh, contract changes, unrelated files touched and final behavior. Attempt one forbidden change to confirm rejection leaves the base intact.
+- [ ] Ask a reader to locate the rule and explain why a rejected submission cannot be stored using only explanations. Then have them reveal the same rule in `.al` beside its explanation and return to the original route. Record navigation mistakes, not just successful clicks.
+- [ ] Rebuild with another compatible store without changing the algorithm. Then run a separate interoperability experiment with one provider from a second programming-language ecosystem in the same build, using the same logical contract. Record bridge costs, errors and permissions. Two Rust providers or two SQL dialects alone do not demonstrate cross-language library interoperability.
+- [ ] For comparative claims, fix tasks, baselines, budgets and pass criteria before trials. Compare ordinary Rust with semantic tooling against AgentLang over repeated independent runs using the same model and hidden behavior tests. Record correctness first, then tokens, retries, review time and regressions. A working demo is not evidence of reduced cost.
+
+**Gate:** `docs/evaluation/guestbook.md` records concrete evidence, failures and limits. Report the integration example from F separately from the agent, human and interoperability trials in G. A working site alone does not establish productivity gains.
+
+## Proposed verification commands
+
+These are interface targets to implement and verify in the indicated milestones. They are not available at the baseline revision.
+
+```sh
+nix develop -c cargo test --workspace --locked
+nix develop -c al check examples/split-alerts/AgentLang.toml --json
+nix develop -c cargo test -p al-sql --locked --test parity
+nix develop -c al notes check examples/guestbook/AgentLang.toml --strict
+nix develop -c al view examples/guestbook/AgentLang.toml --export target/guestbook.html
+nix develop -c al build examples/guestbook/AgentLang.toml --profile examples/guestbook/build.toml --target-db sqlite --locked
+nix develop -c al build examples/guestbook/AgentLang.toml --profile examples/guestbook/build.toml --target-db postgres --locked
+nix flake check
+nix run .#guestbook
+```
+
+`nix flake check` should include parser compatibility, graph checks, notes, viewer browser tests, generated execution, isolated SQLite and PostgreSQL conformance, and end-to-end tests for the example. The demo command is for interactive use, not a test that waits forever. Capture logs and the output path for each gate.
+
+## Decisions and remaining scope
+
+**Requirements:** One `.al` per module; cross-module references; separate agent-written human explanations; drill-down and return; multiple execution domains in one graph; Rust for compute; typed relational graphs and SQL for SQLite and PostgreSQL; a proof of concept that includes an example implementation of an HTTP server with a guestbook. No dependency on host libraries in source. No design decision on the binary format is needed.
+
+**Blocks the start:** None for the first multi-file fixture. Agree on the proposed file formats before treating them as stable public interfaces.
+
+**Defaults that can be changed later:**
+
+1. Use qualified names first. Aliases shorten long calls but add another lookup and refactoring rule. Add them only after reviewing the guestbook.
+2. Use TOML for `.hum` with localized records. Markdown sections are easier for long prose but need a separate reliable addressing convention. Decide before B.
+3. Use a local read-only browser export first. A live native editor would add editing, packaging and synchronization work. Decide before C.
+4. Use a reusable HTTP host and SQLite as the default local profile. Both SQLite and PostgreSQL are required for acceptance. A server loop expressed entirely in AgentLang would require stream, cancellation and resource-lifetime semantics before the first page could run. Treat that as a separate language milestone after F.
+
+**Deferred:** Binary interchange, JIT, formal backend equivalence, general asynchronous streams, a public package registry, automatic wrapping of arbitrary libraries and production deployment. None is necessary to verify the first user workflow.
+
+## Coverage check
+
+| Baseline or requested behavior | Accountable tasks |
+|---|---|
+| `text.md` and grammar: modules, references, stable export and diagnostics | 1–3; include parse/print/parse graph equality in Task 2 |
+| `language.md`: graph, types, primitive subset, contracts, effects and rejection cases | 2, 5, 7–8 |
+| `docs/v0.2/`: per-region backends, relational semantics, typed transfers and SQL on both engines | 2–3, 5–10, 11–13 |
+| `providers.md`: obligations, provider swaps, mixed ecosystems and locking | 8–13 |
+| `workflow.md`: proposal, human review, trace interpretation and rollback | 3–6, 13; full trace replay deferred |
+| `.hum` freshness, human authorship and non-interference | 4, 6, 8–9, 11 |
+| Viewer navigation, both display modes and independent projections | 5–6, 10–11, 13 |
+| Application logic in AgentLang, separate infrastructure, clean export and rebuild | 1, 8–12 |
+| Proof of concept: example implementation of an HTTP server with a guestbook, durable storage and tutorial | 11–12 |
+| Wrong module, stale note, wrong caller, unintended effect, dialect mismatch, false write success | 1–2, 4, 6, 7–8, 9–10, 11–12 respectively |
