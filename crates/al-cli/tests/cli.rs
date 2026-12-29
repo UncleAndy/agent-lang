@@ -166,3 +166,52 @@ fn graph_preserves_parameter_and_callback_identity() {
             .any(|edge| edge["from"] == "filters::high")
     );
 }
+
+#[test]
+fn graph_without_target_returns_all_function_bodies() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/split-alerts");
+    let output = al(&["graph", "--json", root]);
+    assert!(output.status.success(), "{:?}", output);
+    let project: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(project["schema"], 1);
+    let graphs = project["graphs"].as_array().unwrap();
+    assert!(
+        graphs
+            .iter()
+            .any(|graph| graph["target"] == "alerts::count_high")
+    );
+    assert!(
+        graphs
+            .iter()
+            .any(|graph| graph["target"] == "filters::high")
+    );
+    assert!(graphs.iter().any(|graph| graph["target"] == "alerts::run"));
+    assert!(
+        graphs
+            .iter()
+            .any(|graph| graph["target"] == "alerts::count_high"
+                && graph["nodes"][0]["callbacks"][0] == "filters::high")
+    );
+}
+
+#[test]
+fn project_graph_includes_external_interfaces() {
+    let source = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/v0.1/examples/alerts.al"
+    );
+    let output = al(&["graph", "--json", source]);
+    assert!(output.status.success(), "{:?}", output);
+    let project: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let interfaces = project["externals"].as_array().unwrap();
+    assert!(
+        interfaces
+            .iter()
+            .any(|item| item["target"] == "alerts::load" && item["effects"][0] == "read(samples)")
+    );
+    assert!(
+        interfaces.iter().any(
+            |item| item["target"] == "alerts::save" && item["returns"] == "Result<Unit, Fault>"
+        )
+    );
+}

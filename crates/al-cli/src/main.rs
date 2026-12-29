@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-const HELP: &str = "AgentLang 0.1 development tool\nUsage: al <command>\nCommands:\n  modules [PATH]  List modules in an AgentLang project\n  check [PATH]    Check an AgentLang project\n  callers [PATH] MODULE::FUNCTION  List direct call sites\n  impact [PATH] MODULE::FUNCTION   List transitive dependents\n  describe [PATH] MODULE::FUNCTION  Show a function and its nodes\n  graph [PATH] MODULE::FUNCTION     Show data, completion and return edges\n  notes check [--strict] [PATH]   Validate human notes\n  view --export PATH OUTPUT       Export a local graph page\nOptions:\n  --json       Print JSON\n";
+const HELP: &str = "AgentLang 0.1 development tool\nUsage: al <command>\nCommands:\n  modules [PATH]  List modules in an AgentLang project\n  check [PATH]    Check an AgentLang project\n  callers [PATH] MODULE::FUNCTION  List direct call sites\n  impact [PATH] MODULE::FUNCTION   List transitive dependents\n  describe [PATH] MODULE::FUNCTION  Show a function and its nodes\n  graph [PATH] [MODULE::FUNCTION]   Show project or function graph edges\n  notes check [--strict] [PATH]   Validate human notes\n  view --export PATH OUTPUT       Export a local graph page\nOptions:\n  --json       Print JSON\n";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -108,11 +108,10 @@ fn run_query(command: &str, args: Vec<String>) -> ExitCode {
             positional.push(arg);
         }
     }
-    if positional.len() != 2 {
-        eprintln!("usage: al {command} [--json] PATH MODULE::FUNCTION");
+    if positional.len() != 2 && !(command == "graph" && positional.len() == 1) {
+        eprintln!("usage: al {command} [--json] PATH [MODULE::FUNCTION]");
         return ExitCode::from(2);
     }
-    let target = &positional[1];
     let project = match al_core::load_project(Path::new(&positional[0])) {
         Ok(project) => project,
         Err(error) => {
@@ -120,6 +119,46 @@ fn run_query(command: &str, args: Vec<String>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if command == "graph" && positional.len() == 1 {
+        let graphs = project
+            .modules
+            .values()
+            .flat_map(|module| {
+                module.bodies.iter().map(move |body| {
+                    let target = format!("{}::{}", module.name, body.function);
+                    graph_json(body, &target)
+                })
+            })
+            .collect::<Vec<_>>();
+        if json {
+            let externals = project
+                .modules
+                .values()
+                .flat_map(|module| {
+                    module.external.iter().map(move |signature| {
+                        serde_json::json!({
+                            "target":format!("{}::{}", module.name, signature.name),
+                            "arg_types":signature.arg_types, "returns":signature.returns,
+                            "effects":signature.effects
+                        })
+                    })
+                })
+                .collect::<Vec<_>>();
+            println!(
+                "{}",
+                serde_json::json!({"schema":1,"graphs":graphs,"externals":externals})
+            );
+        } else {
+            for graph in &graphs {
+                println!(
+                    "{}",
+                    graph["target"].as_str().expect("graph target is text")
+                );
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
+    let target = &positional[1];
     let known = target
         .rsplit_once("::")
         .is_some_and(|(module_name, function)| {
@@ -147,28 +186,7 @@ fn run_query(command: &str, args: Vec<String>) -> ExitCode {
         };
         let edges = al_core::function_edges(body);
         if json {
-            let nodes = body
-                .nodes
-                .iter()
-                .map(|node| {
-                    serde_json::json!({
-                        "id":node.id, "callee":node.callee, "callbacks":node.callbacks,
-                        "arguments":node.argument_values, "type":node.result_type, "line":node.line
-                    })
-                })
-                .collect::<Vec<_>>();
-            let edges = edges
-                .iter()
-                .map(|edge| {
-                    serde_json::json!({
-                        "from":edge.from, "to":edge.to, "kind":edge.kind
-                    })
-                })
-                .collect::<Vec<_>>();
-            println!(
-                "{}",
-                serde_json::json!({"schema":1,"target":target,"nodes":nodes,"edges":edges,"return":body.return_expression})
-            );
+            println!("{}", graph_json(body, target));
         } else {
             println!("{target}:");
             for edge in edges {
@@ -269,6 +287,28 @@ fn run_query(command: &str, args: Vec<String>) -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+fn graph_json(body: &al_core::FunctionBody, target: &str) -> serde_json::Value {
+    let nodes = body
+        .nodes
+        .iter()
+        .map(|node| {
+            serde_json::json!({
+                "id":node.id, "callee":node.callee, "callbacks":node.callbacks,
+                "arguments":node.argument_values, "type":node.result_type, "line":node.line
+            })
+        })
+        .collect::<Vec<_>>();
+    let edges = al_core::function_edges(body)
+        .iter()
+        .map(|edge| {
+            serde_json::json!({
+                "from":edge.from, "to":edge.to, "kind":edge.kind
+            })
+        })
+        .collect::<Vec<_>>();
+    serde_json::json!({"schema":1,"target":target,"nodes":nodes,"edges":edges,"return":body.return_expression})
 }
 
 fn run_notes(args: Vec<String>) -> ExitCode {
