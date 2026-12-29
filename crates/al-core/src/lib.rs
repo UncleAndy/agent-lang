@@ -1483,25 +1483,21 @@ fn validate_boolean_node(
     Ok(())
 }
 
-fn validate_len_node(module: &Module, body: &FunctionBody, node: &GraphNode) -> Result<(), Error> {
-    let input_type = node
-        .arguments
-        .first()
-        .and_then(|value| value_type(body, value));
-    let is_list = input_type
-        .and_then(|ty| ty.strip_prefix("List<"))
-        .and_then(|ty| ty.strip_suffix('>'))
-        .is_some();
-    if node.argument_count != 1
-        || node.arguments.len() != 1
-        || !is_list
-        || node.result_type != "Nat"
-    {
+fn validate_len_node(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    body: &FunctionBody,
+    node: &GraphNode,
+) -> Result<(), Error> {
+    let actual = node_argument_types(modules, module, body, node)?;
+    let is_list = matches!(actual.as_slice(), [Some(ty)] if generic_type_arguments(ty, "List")
+        .is_some_and(|parts| parts.len() == 1));
+    if !is_list || !node.callbacks.is_empty() || node.result_type != "Nat" {
         return Err(Error::Semantic(format!(
             "{}:{}: type mismatch for core::len: expected one List<T> input and Nat result, found {:?} -> {}",
             module.path.display(),
             node.line,
-            input_type,
+            actual,
             node.result_type
         )));
     }
@@ -1874,7 +1870,7 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
                     validate_fold_node(modules, module, body, node)?;
                 }
                 if node.callee == "core::len" {
-                    validate_len_node(module, body, node)?;
+                    validate_len_node(modules, module, body, node)?;
                 }
                 if matches!(
                     node.callee.as_str(),

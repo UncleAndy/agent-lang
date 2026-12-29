@@ -1168,3 +1168,11 @@ fn equality_accepts_same_nominal_type_across_modules() {
     fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nrecord Item { value: Text }\nfn same(x: Item, y: a::Item) -> Bool !pure { @v: Bool = core::eq(x, y); return @v; }\n").unwrap();
     load_project(dir.path()).unwrap();
 }
+
+#[test]
+fn list_length_accepts_projected_record_field() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nrecord Data { values: List<U64> }\nfn count(d: Data) -> Nat !pure { @n: Nat = core::len(d.values); return @n; }\n").unwrap();
+    load_project(dir.path()).unwrap();
+}
