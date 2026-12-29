@@ -802,3 +802,35 @@ fn arithmetic_accepts_u64_record_projection() {
     fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nrecord State { count: U64 }\nfn compute(s: State) -> U64 !pure { @v: U64 = core::sub(s.count, 1u64); return @v; }\n").unwrap();
     load_project(dir.path()).unwrap();
 }
+
+#[test]
+fn checked_arithmetic_rejects_nat_operand() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn compute(a: Nat, b: U64) -> Result<U64, Unit> !pure { @v: Result<U64, Unit> = core::checked_add(a, b); return @v; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("type mismatch for core::checked_add"),
+        "{error}"
+    );
+}
+
+#[test]
+fn checked_arithmetic_rejects_plain_result() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn compute(a: U64, b: U64) -> U64 !pure { @v: U64 = core::checked_mul(a, b); return @v; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("type mismatch for core::checked_mul"),
+        "{error}"
+    );
+}
+
+#[test]
+fn checked_arithmetic_accepts_u64_inputs() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn compute(a: U64, b: U64) -> Result<U64, Unit> !pure { @v: Result<U64, Unit> = core::checked_sub(a, b); return @v; }\n").unwrap();
+    load_project(dir.path()).unwrap();
+}

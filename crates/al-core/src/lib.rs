@@ -897,6 +897,30 @@ fn validate_numeric_node(
     Ok(())
 }
 
+fn validate_checked_arithmetic(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    body: &FunctionBody,
+    node: &GraphNode,
+) -> Result<(), Error> {
+    let actual = node_argument_types(modules, module, body, node)?;
+    if !matches!(actual.as_slice(), [Some(left), Some(right)] if left == "U64" && right == "U64")
+        || !node.callbacks.is_empty()
+        || node.result_type != "Result<U64, Unit>"
+    {
+        return Err(Error::Semantic(format!(
+            "{}:{}: type mismatch for {} in {}: expected U64, U64 -> Result<U64, Unit>, found {:?} -> {}",
+            module.path.display(),
+            node.line,
+            node.callee,
+            body.function,
+            actual,
+            node.result_type
+        )));
+    }
+    Ok(())
+}
+
 fn validate_direct_call(
     modules: &BTreeMap<String, Module>,
     module: &Module,
@@ -1239,6 +1263,12 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
                     "core::add" | "core::sub" | "core::mul" | "core::rem"
                 ) {
                     validate_numeric_node(modules, module, body, node, false)?;
+                }
+                if matches!(
+                    node.callee.as_str(),
+                    "core::checked_add" | "core::checked_sub" | "core::checked_mul"
+                ) {
+                    validate_checked_arithmetic(modules, module, body, node)?;
                 }
                 if node.callee == "core::len" {
                     validate_len_node(module, body, node)?;
