@@ -834,3 +834,40 @@ fn checked_arithmetic_accepts_u64_inputs() {
     fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn compute(a: U64, b: U64) -> Result<U64, Unit> !pure { @v: Result<U64, Unit> = core::checked_sub(a, b); return @v; }\n").unwrap();
     load_project(dir.path()).unwrap();
 }
+
+#[test]
+fn fold_rejects_incompatible_step_signature() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn bad(acc: Nat, item: Nat) -> Nat !pure { return acc; }\nfn fold(xs: List<U64>) -> Nat !pure { @v: Nat = core::fold(xs, 0n, &bad); return @v; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("callback signature mismatch for core::fold"),
+        "{error}"
+    );
+}
+
+#[test]
+fn fold_rejects_wrong_output_annotation() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn step(acc: Nat, item: U64) -> Nat !pure { return acc; }\nfn fold(xs: List<U64>) -> U64 !pure { @v: U64 = core::fold(xs, 0n, &step); return @v; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("callback signature mismatch for core::fold"),
+        "{error}"
+    );
+}
+
+#[test]
+fn fold_accepts_qualified_step_callback() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn fold(xs: List<U64>) -> Nat !pure { @v: Nat = core::fold(xs, 0n, &b::step); return @v; }\n").unwrap();
+    fs::write(
+        dir.path().join("src/b.al"),
+        "agentlang 0.1;\nmodule b;\nfn step(acc: Nat, item: U64) -> Nat !pure { return acc; }\n",
+    )
+    .unwrap();
+    load_project(dir.path()).unwrap();
+}

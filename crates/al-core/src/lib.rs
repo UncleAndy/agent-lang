@@ -779,6 +779,49 @@ fn find_callback<'a>(
     }
 }
 
+fn validate_fold_node(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    body: &FunctionBody,
+    node: &GraphNode,
+) -> Result<(), Error> {
+    let actual = node_argument_types(modules, module, body, node)?;
+    let element = actual
+        .first()
+        .and_then(Option::as_deref)
+        .and_then(|ty| ty.strip_prefix("List<"))
+        .and_then(|ty| ty.strip_suffix('>'));
+    let seed = actual.get(1).and_then(Option::as_deref);
+    let callback = node
+        .callbacks
+        .first()
+        .and_then(|name| find_callback(modules, module, name));
+    let valid = node.argument_count == 3
+        && node.callbacks.len() == 1
+        && element.is_some()
+        && seed.is_some()
+        && callback.is_some_and(|step| {
+            step.arg_types.len() == 2
+                && step.arg_types[0] == seed.unwrap_or_default()
+                && step.arg_types[1] == element.unwrap_or_default()
+                && step.returns == seed.unwrap_or_default()
+        })
+        && Some(node.result_type.as_str()) == seed;
+    if !valid {
+        return Err(Error::Semantic(format!(
+            "{}:{}: callback signature mismatch for core::fold in {}: list element {:?}, seed {:?}, callback {:?}, result {}",
+            module.path.display(),
+            node.line,
+            body.function,
+            element,
+            seed,
+            node.callbacks,
+            node.result_type
+        )));
+    }
+    Ok(())
+}
+
 fn validate_list_callback_node(
     modules: &BTreeMap<String, Module>,
     module: &Module,
@@ -1269,6 +1312,9 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
                     "core::checked_add" | "core::checked_sub" | "core::checked_mul"
                 ) {
                     validate_checked_arithmetic(modules, module, body, node)?;
+                }
+                if node.callee == "core::fold" {
+                    validate_fold_node(modules, module, body, node)?;
                 }
                 if node.callee == "core::len" {
                     validate_len_node(module, body, node)?;
