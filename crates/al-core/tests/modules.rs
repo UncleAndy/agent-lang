@@ -904,3 +904,40 @@ fn iterate_while_accepts_qualified_callbacks() {
     fs::write(dir.path().join("src/b.al"), "agentlang 0.1;\nmodule b;\nfn pred(s: Nat) -> Bool !pure { return true; }\nfn step(s: Nat) -> Nat !pure { return s; }\n").unwrap();
     load_project(dir.path()).unwrap();
 }
+
+#[test]
+fn choose_rejects_wrong_branch_input_type() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn yes(x: Nat) -> Nat !pure { return x; }\nfn no(x: U64) -> Nat !pure { return 0n; }\nfn pick(x: Nat) -> Nat !pure { @v: Nat = core::choose(true, x, &yes, &no); return @v; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("callback signature mismatch for core::choose"),
+        "{error}"
+    );
+}
+
+#[test]
+fn choose_rejects_non_boolean_condition() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn yes(x: Nat) -> Nat !pure { return x; }\nfn pick(x: Nat) -> Nat !pure { @v: Nat = core::choose(x, x, &yes, &yes); return @v; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("callback signature mismatch for core::choose"),
+        "{error}"
+    );
+}
+
+#[test]
+fn choose_accepts_qualified_branches() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn pick(x: Nat) -> Nat !pure { @v: Nat = core::choose(true, x, &b::yes, &b::yes); return @v; }\n").unwrap();
+    fs::write(
+        dir.path().join("src/b.al"),
+        "agentlang 0.1;\nmodule b;\nfn yes(x: Nat) -> Nat !pure { return x; }\n",
+    )
+    .unwrap();
+    load_project(dir.path()).unwrap();
+}

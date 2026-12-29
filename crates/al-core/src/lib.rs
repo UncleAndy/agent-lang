@@ -779,6 +779,38 @@ fn find_callback<'a>(
     }
 }
 
+fn validate_choose_node(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    body: &FunctionBody,
+    node: &GraphNode,
+) -> Result<(), Error> {
+    let actual = node_argument_types(modules, module, body, node)?;
+    let payload = actual.get(1).and_then(Option::as_deref);
+    let branches_match = node.callbacks.iter().all(|name| {
+        find_callback(modules, module, name).is_some_and(|branch| {
+            payload.is_some_and(|ty| branch.arg_types.as_slice() == [ty])
+                && branch.returns == node.result_type
+        })
+    });
+    if node.argument_count != 4
+        || node.callbacks.len() != 2
+        || actual.first().and_then(Option::as_deref) != Some("Bool")
+        || !branches_match
+    {
+        return Err(Error::Semantic(format!(
+            "{}:{}: callback signature mismatch for core::choose in {}: arguments {:?}, branches {:?}, result {}",
+            module.path.display(),
+            node.line,
+            body.function,
+            actual,
+            node.callbacks,
+            node.result_type
+        )));
+    }
+    Ok(())
+}
+
 fn validate_iterate_while_node(
     modules: &BTreeMap<String, Module>,
     module: &Module,
@@ -1357,6 +1389,9 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
                 }
                 if node.callee == "core::iterate_while" {
                     validate_iterate_while_node(modules, module, body, node)?;
+                }
+                if node.callee == "core::choose" {
+                    validate_choose_node(modules, module, body, node)?;
                 }
                 if node.callee == "core::fold" {
                     validate_fold_node(modules, module, body, node)?;
