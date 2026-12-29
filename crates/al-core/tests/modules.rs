@@ -1176,3 +1176,23 @@ fn list_length_accepts_projected_record_field() {
     fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nrecord Data { values: List<U64> }\nfn count(d: Data) -> Nat !pure { @n: Nat = core::len(d.values); return @n; }\n").unwrap();
     load_project(dir.path()).unwrap();
 }
+
+#[test]
+fn binary_numeric_accepts_projected_record_field() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nrecord Point { x: Nat, y: Nat }\nfn sum(p: Point) -> Nat !pure { @v: Nat = core::add(p.x, p.y); return @v; }\n").unwrap();
+    load_project(dir.path()).unwrap();
+}
+
+#[test]
+fn binary_numeric_rejects_callback() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn run(n: Nat) -> Nat !pure { @v: Nat = core::add(n, n) with keep; return @v; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("callback") || error.contains("type mismatch"),
+        "{error}"
+    );
+}
