@@ -7,6 +7,7 @@ name = "al-cli"
 version = "0.1.0"
 dependencies = [
  "al-core",
+ "al-hum",
  "serde_json",
  "tempfile",
 ]
@@ -17,6 +18,16 @@ version = "0.1.0"
 dependencies = [
  "pest",
  "pest_derive",
+ "serde",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
+name = "al-hum"
+version = "0.1.0"
+dependencies = [
+ "al-core",
  "serde",
  "tempfile",
  "toml",

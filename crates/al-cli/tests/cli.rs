@@ -87,3 +87,20 @@ fn describe_reports_signature_and_graph_node() {
     assert_eq!(response["nodes"][0]["id"], "kept");
     assert_eq!(response["nodes"][0]["callbacks"][0], "filters::high");
 }
+
+#[test]
+fn strict_notes_check_rejects_orphan_without_changing_semantic_check() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("a.al"),
+        "agentlang 0.1;\nmodule a;\nfn f() -> Unit !pure { return unit; }\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("a.hum"), "version = 1\nmodule = \"a\"\n[[note]]\ntarget = \"f/@missing\"\nlocale = \"en\"\nauthor = \"agent\"\ntitle = \"Old\"\nwhy = \"Stale\"\n").unwrap();
+    let source = dir.path().join("a.al");
+    let path = source.to_str().unwrap();
+    assert!(al(&["check", path]).status.success());
+    let notes = al(&["notes", "check", "--strict", path]);
+    assert!(!notes.status.success());
+    assert!(String::from_utf8_lossy(&notes.stderr).contains("orphan"));
+}

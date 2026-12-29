@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-const HELP: &str = "AgentLang 0.1 development tool\nUsage: al <command>\nCommands:\n  modules [PATH]  List modules in an AgentLang project\n  check [PATH]    Check an AgentLang project\n  callers [PATH] MODULE::FUNCTION  List direct call sites\n  impact [PATH] MODULE::FUNCTION   List transitive dependents\n  describe [PATH] MODULE::FUNCTION  Show a function and its nodes\nOptions:\n  --json       Print JSON\n";
+const HELP: &str = "AgentLang 0.1 development tool\nUsage: al <command>\nCommands:\n  modules [PATH]  List modules in an AgentLang project\n  check [PATH]    Check an AgentLang project\n  callers [PATH] MODULE::FUNCTION  List direct call sites\n  impact [PATH] MODULE::FUNCTION   List transitive dependents\n  describe [PATH] MODULE::FUNCTION  Show a function and its nodes\n  notes check [--strict] [PATH]   Validate human notes\nOptions:\n  --json       Print JSON\n";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -15,6 +15,8 @@ fn main() -> ExitCode {
     } else if command == "--version" || command == "-V" {
         println!("al {}", env!("CARGO_PKG_VERSION"));
         ExitCode::SUCCESS
+    } else if command == "notes" {
+        run_notes(args.collect())
     } else if matches!(command.as_str(), "callers" | "impact" | "describe") {
         run_query(&command, args.collect())
     } else if command == "modules" || command == "check" {
@@ -220,4 +222,61 @@ fn run_query(command: &str, args: Vec<String>) -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+fn run_notes(args: Vec<String>) -> ExitCode {
+    if args.first().is_none_or(|subcommand| subcommand != "check") {
+        eprintln!("usage: al notes check [--strict] [--json] [PATH]");
+        return ExitCode::from(2);
+    }
+    let mut strict = false;
+    let mut json = false;
+    let mut path = None;
+    for arg in args.into_iter().skip(1) {
+        match arg.as_str() {
+            "--strict" => strict = true,
+            "--json" => json = true,
+            _ if !arg.starts_with('-') && path.is_none() => path = Some(arg),
+            _ => {
+                eprintln!("unknown or duplicate notes argument {arg:?}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let source = path.unwrap_or_else(|| ".".to_owned());
+    let project = match al_core::load_project(Path::new(&source)) {
+        Ok(project) => project,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let notes = match al_hum::load_notes(&project) {
+        Ok(notes) => notes,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let warnings = al_hum::validate_notes(&project, &notes);
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({"schema":1,"notes":notes.len(),"warnings":warnings})
+        );
+    } else {
+        for warning in &warnings {
+            eprintln!("{warning}");
+        }
+        println!(
+            "checked {} note(s), {} warning(s)",
+            notes.len(),
+            warnings.len()
+        );
+    }
+    if strict && !warnings.is_empty() {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
 }

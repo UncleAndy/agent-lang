@@ -1,0 +1,16 @@
+version = 1
+module = "filters"
+
+[[note]]
+target = "module"
+locale = "ru"
+author = "agent"
+title = "Порог отбора"
+why = "Отдельный модуль содержит правило отбора элементов."
+
+[[note]]
+target = "high"
+locale = "ru"
+author = "agent"
+title = "Проверить превышение порога"
+why = "Элемент проходит дальше, если он больше десяти."

@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 al-core = { path = "../al-core" }
+al-hum = { path = "../al-hum" }
 serde_json = "1"
 [dev-dependencies]
 tempfile = "3"

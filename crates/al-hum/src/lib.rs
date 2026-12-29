@@ -1,0 +1,110 @@
+use al_core::Project;
+use serde::Deserialize;
+use std::collections::HashSet;
+use std::fs;
+use std::io;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Note {
+    #[serde(skip)]
+    pub module: String,
+    pub target: String,
+    pub locale: String,
+    pub author: String,
+    pub title: String,
+    pub why: String,
+    pub revision: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sidecar {
+    version: u32,
+    module: String,
+    #[serde(default)]
+    note: Vec<Note>,
+}
+
+#[derive(Debug)]
+pub enum NoteError {
+    Io(io::Error),
+    Invalid(String),
+}
+
+impl std::fmt::Display for NoteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NoteError::Io(error) => write!(f, "note I/O: {error}"),
+            NoteError::Invalid(reason) => write!(f, "invalid note: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for NoteError {}
+
+pub fn load_notes(project: &Project) -> Result<Vec<Note>, NoteError> {
+    let mut notes = Vec::new();
+    for module in project.modules.values() {
+        let path = module.path.with_extension("hum");
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(NoteError::Io(error)),
+        };
+        let sidecar: Sidecar = toml::from_str(&text)
+            .map_err(|error| NoteError::Invalid(format!("{}: {error}", path.display())))?;
+        if sidecar.version != 1 || sidecar.module != module.name {
+            return Err(NoteError::Invalid(format!(
+                "{}: version or module does not match the neighboring .al file",
+                path.display()
+            )));
+        }
+        notes.extend(sidecar.note.into_iter().map(|mut note| {
+            note.module.clone_from(&module.name);
+            note
+        }));
+    }
+    Ok(notes)
+}
+
+pub fn validate_notes(project: &Project, notes: &[Note]) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let mut seen = HashSet::new();
+    for note in notes {
+        let address = (&note.module, &note.target, &note.locale);
+        if !seen.insert(address) {
+            warnings.push(format!(
+                "duplicate note {}:{} ({})",
+                note.module, note.target, note.locale
+            ));
+        }
+        let found = project.modules.get(&note.module).is_some_and(|module| {
+            if note.target == "module" {
+                true
+            } else if let Some((function, node)) = note.target.split_once("/@") {
+                module.bodies.iter().any(|body| {
+                    body.function == function && body.nodes.iter().any(|entry| entry.id == node)
+                })
+            } else {
+                module
+                    .functions
+                    .iter()
+                    .chain(&module.external)
+                    .any(|signature| signature.name == note.target)
+            }
+        });
+        if !found {
+            warnings.push(format!("orphan note {}:{}", note.module, note.target));
+        }
+        if note.revision.is_some() {
+            warnings.push(format!(
+                "unverified revision {}:{} (semantic revision comparison is not implemented)",
+                note.module, note.target
+            ));
+        } else {
+            warnings.push(format!("unverified note {}:{}", note.module, note.target));
+        }
+    }
+    warnings
+}
