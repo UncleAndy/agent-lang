@@ -1,5 +1,7 @@
 # AgentLang Text Format
 
+> [0.2 extension: Textual representation of a relational subgraph](../v0.2/text.md). This document remains the 0.1 baseline.
+
 **Draft 0.1 | Normative textual interchange**
 
 An `.al` file describes one module. A program is a set of such files. Names come from module declarations, not filenames or directories. The interchange unit contains the complete logical graph of that module. A provider catalog, a resolved build, an edit history, a trace and a canvas layout are separate artifacts. No binary representation is defined here.

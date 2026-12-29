@@ -1,5 +1,7 @@
 # AgentLang 0.1
 
+> [0.2 extension: Execution domains and multiple backends per program](../v0.2/README.md). This document remains the 0.1 baseline.
+
 **Language design draft for review.** This package specifies a portable graph language, its first textual notation and the human decisions around a change. It does not claim a compiler, editor or library distribution exists.
 
 The design has one source of meaning: the typed algorithm graph. A human can follow decisions as a flowchart, inspect values as a dataflow diagram or review the text. An agent can change a small subgraph. A build can replace an entire library without modifying that subgraph.

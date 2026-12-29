@@ -1,5 +1,7 @@
 # AgentLang Language Reference
 
+> [0.2 extension: Domain assignment, shared functions and typed boundaries](../v0.2/README.md). This document remains the 0.1 baseline.
+
 **Draft 0.1 | Normative core proposal**
 
 AgentLang describes an algorithm as a typed graph. A program specifies which values a computation needs, which operations may affect the world, and which decisions control execution. It never specifies a host library, calling convention, runtime or instruction set. A text file and a diagram describe the same graph. Neither the order of statements on a page nor the position of a block on a canvas schedules work.

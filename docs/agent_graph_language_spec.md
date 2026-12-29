@@ -1,3 +1,5 @@
+> Historical design notes, not the current specification or delivery plan. See the [0.1 core](v0.1/README.md) and [0.2 execution domains](v0.2/README.md). Rust is one backend. Native signatures alone cannot establish purity.
+
 # Концепция графового языка программирования для ИИ-агентов (Graph-SSA + Rust + Lean 4)
 
 ## 1. Введение и мотивация

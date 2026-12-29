@@ -1,5 +1,7 @@
 # External Operations and Provider Selection
 
+> [0.2 extension: Per-region targets, provider selection and deployment policy](../v0.2/README.md). This document remains the 0.1 baseline.
+
 **Draft 0.1 | Normative linking model, illustrative build records**
 
 An external declaration is a promise to supply behavior. It is not a foreign import. The [core](language.md) defines what callers may observe. An implementation of the compiler, a code generation target and an implementation of a library operation are three independent choices. Rust is a candidate for the first two and for some providers. None is a language requirement.

@@ -1,5 +1,7 @@
 # Working with AgentLang
 
+> [0.2 extension: Inspect a query, its execution boundary and its caller](../v0.2/text.md). This document remains the 0.1 baseline.
+
 **Draft 0.1 | Human workflow and review guide**
 
 Start with a concrete outcome and a boundary the agent may not cross. Review the algorithm as a flowchart, follow an individual value when something looks wrong, and approve one exact change. The same work can be done from a text view. This describes the intended workspace, not commands or features of a released editor.

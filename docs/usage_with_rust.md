@@ -1,3 +1,5 @@
+> Historical design notes, not the current specification or delivery plan. See the [0.1 core](v0.1/README.md) and [0.2 execution domains](v0.2/README.md). Rust is one backend. Native signatures alone cannot establish purity.
+
 Весь смысл этой связки в том, чтобы использовать компилятор rustc как строгий верификатор архитектуры и эффектов, не меняя в нём ни строчки кода.
 Вся интеграция делится на три понятных механизма: как обычные функции из крейтов попадают в словарь агента, как граф разворачивается в Rust-код и как система типов Rust физически запрещает нелегальные эффекты.
 
