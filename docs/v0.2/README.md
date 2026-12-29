@@ -51,7 +51,11 @@ An agent may rank feasible target sets. It cannot resolve a capability failure b
 
 This is a boundary on **responsibility**, not a ban on file extensions in a repository. A deployment script can apply a reviewed migration, but it cannot decide which guestbook entries a reader sees. A tool may inspect an existing database, but application queries are authored as AgentLang graphs, not embedded SQL, mandatory `.sql` files or application-specific stored procedures. Infrastructure approval and live database access are independent of permission to inspect a graph.
 
-## 4. Proof of concept
+## 4. How the graph opens
+
+The viewer opens the top-level graph in **Explanations only** mode. The main content of each block is its human-readable title and purpose from the matching `.hum` file. **Explanations + code and details** adds the source and technical facts without replacing that explanation. The two modes are independent of control flow versus dataflow and of navigation depth. See [display rules and a worked example](text.md#what-a-person-sees).
+
+## 5. Proof of concept
 
 The **example implementation of an HTTP server with a guestbook** is one proof-of-concept exercise, not the product or an HTTP feature of the language. It comes after both backends and is followed by separate evaluation of agent editing, human review and ecosystem reuse.
 

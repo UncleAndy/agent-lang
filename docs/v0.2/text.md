@@ -52,11 +52,25 @@ When the publication rule changes, start at `guestbook::rules::is_published`. As
 
 ## What a person sees
 
-1. Open a route in the control view and find the call to `recent`. Its collapsed block shows `relational`, the resource read, parameter bound, possible failure and the returned list type. A backend label appears only when a build profile is selected.
-2. Enter the block to follow `source → visible → ordered → page → rows`. The first four are plans. The final edge crosses to a materialized result. Show the amount of data requested separately from any measured result size.
-3. Enter the filter to inspect `is_published` and its `.hum` rationale. Use Back to return to this particular filter port, not to another caller of the same function. Retain the current view, zoom and position. Up navigates to the containing scope.
-4. Inspect the target statement and parameter types as read-only build output, with links from emitted clauses to the source nodes. Hide sensitive values. If the selected target cannot lower an operator, mark the exact node and show why. The logical graph remains inspectable without a database connection.
-5. Follow the result back to the handler. Confirm that zero messages and a failed query take different paths. On submission, inspect validation, the transaction boundary, the commit decision and handling of an unknown outcome. No success response may depend solely on `after`.
+Open the project at its highest level. A person should see “Read the latest messages” and “Show the guestbook”, not a list of module paths. Use the titles and short descriptions from the matching `.hum` files directly on the blocks. A reader should not have to click each block to discover its purpose. Keep longer explanations of why a decision matters available on selection.
+
+The viewer has exactly two display modes:
+
+| Mode | On the graph | When a block is selected |
+|---|---|---|
+| **Explanations only** (default) | Plain-language descriptions, questions, branch labels and outcomes. Preserve the actual connections and distinguish failures from empty results. | Show the rationale and consequences in words. Do not reveal code, node IDs, raw signatures or backend details, even on hover. |
+| **Explanations + code and details** | Keep the same descriptions. Add symbols, types, effects and domain information alongside them. | Show the corresponding `.al` source, exact conditions, contracts, ports and source location. If a build exists, offer read-only generated statements and parameter types with sensitive values hidden. |
+
+A **projection** selects the question: control flow shows which action follows a decision; dataflow shows the origin and destination of a value. **Depth** selects how much of the graph is expanded. Neither changes the display mode. Switching modes preserves the current projection, call site, selection, expanded blocks and viewport. Drilling down, going back and moving up keep the chosen mode. Apply the same rules to the keyboard-accessible outline.
+
+Explanations are not executable specifications. If a note is missing or stale, mark it in plain language. Use a neutral label such as “Read records” when the graph establishes that fact, or “Description unavailable” otherwise. Do not invent an intention, present an outdated note as current or switch to code automatically. The graph determines the branches, dependencies and effects in both modes.
+
+### Walkthrough: one block in both modes
+
+1. In **Explanations only**, open “Read the latest messages”. Follow “Keep published messages” → “Put the newest first” → “Take the requested number”. Back in the handler, check that “No messages yet” and “Could not load messages” are distinct outcomes.
+2. Select “Keep published messages” and switch to **Explanations + code and details**. Keep that title visible. Show `guestbook::queries::recent/@visible`, the filter expression and its callback `guestbook::rules::is_published`. Enter the callback to inspect its condition. Back returns to this particular filter input. Up goes to the containing scope.
+3. Follow `@source → @visible → @ordered → @page → @rows`. The first four describe plans. `collect` executes the read. Show the requested limit separately from the measured result size. With a build selected, link the generated SQL clauses to their source nodes. Without a build or database connection, keep the logical graph available.
+4. Switch back to **Explanations only** without losing the selected block. Follow a submission from validation to saving the message. The diagram should make it clear that only a confirmed save leads to success, even without exposing the transaction syntax.
 
 ## What counts as evidence
 

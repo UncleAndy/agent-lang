@@ -16,7 +16,9 @@ An agent should be able to ask what produces a value, which functions use it and
 
 ### Make algorithms easy for people to inspect
 
-A flowchart answers **what happens next?** A dataflow diagram answers **where did this value come from?** The reader can switch between those questions, follow a branch and inspect the exact operation and its contract. The goal is to review the algorithm without having to read the code generated for a particular platform.
+The planned viewer opens in **Explanations only** mode. At the top level, blocks use titles and short explanations from `.hum` files, such as “Show the latest published messages”. Choose **Explanations + code and details** to keep those descriptions alongside the AgentLang source, types and contracts.
+
+Both modes work in either projection. The flowchart shows what happens next. The dataflow diagram shows where a value came from. Opening a block does not switch modes.
 
 ### Reuse libraries across language ecosystems
 
