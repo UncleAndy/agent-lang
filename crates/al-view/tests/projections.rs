@@ -1,13 +1,13 @@
-use al_core::load_project;
+use al_core::{load_project, project_snapshot};
 use al_hum::load_notes;
-use al_view::render;
+use al_view::{port_identity, render};
 use std::path::Path;
 
 #[test]
 fn both_projections_identify_the_same_nodes() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
     let project = load_project(&root).unwrap();
-    let html = render(&project, &load_notes(&project).unwrap());
+    let html = render_project(&project, &load_notes(&project).unwrap());
     assert_eq!(
         html.matches("data-node=\"alerts::count_high::kept\"")
             .count(),
@@ -20,7 +20,7 @@ fn both_projections_identify_the_same_nodes() {
 fn completion_only_write_is_visible_in_both_views() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1/examples/order.al");
     let project = load_project(&source).unwrap();
-    let html = render(&project, &[]);
+    let html = render_project(&project, &[]);
     assert_eq!(
         html.matches("data-node=\"order::snapshot::marked\"")
             .count(),
@@ -42,7 +42,7 @@ fn note_text_is_html_escaped_without_executing_markup() {
         why: "Less than <script>code</script>".into(),
         revision: None,
     }];
-    let html = render(&project, &notes);
+    let html = render_project(&project, &notes);
     assert!(html.contains("&lt;img src=x onerror=alert(1)&gt;"));
     assert!(!html.contains("<img src=x onerror=alert(1)>"));
     assert!(!html.contains("<script>code</script>"));
@@ -52,7 +52,7 @@ fn note_text_is_html_escaped_without_executing_markup() {
 fn unverified_human_explanation_is_visibly_marked() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
     let project = load_project(&root).unwrap();
-    let html = render(&project, &load_notes(&project).unwrap());
+    let html = render_project(&project, &load_notes(&project).unwrap());
     assert!(html.contains("Unverified explanation"), "{html}");
 }
 
@@ -62,7 +62,7 @@ fn flow_orders_producer_before_consumer_even_when_text_is_reversed() {
     let source = dir.path().join("a.al");
     std::fs::write(&source, "agentlang 0.1;\nmodule a;\nfn identity(x: Unit) -> Unit !pure { return x; }\nfn f() -> Unit !pure { @later: Unit = identity(@earlier); @earlier: Unit = identity(unit); return @later; }\n").unwrap();
     let project = load_project(&source).unwrap();
-    let html = render(&project, &[]);
+    let html = render_project(&project, &[]);
     let flow = html
         .split("<ol class=\"flow\">")
         .find(|section| section.contains("data-node=\"a::f::later\""))
@@ -77,6 +77,28 @@ fn flow_orders_producer_before_consumer_even_when_text_is_reversed() {
 }
 
 #[test]
+fn callback_slots_are_not_rendered_as_direct_calls() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let snapshot = project_snapshot(&project).unwrap();
+    let html = render(&project, &snapshot, &load_notes(&project).unwrap());
+
+    let callback = snapshot
+        .callback_slots
+        .iter()
+        .find(|callback| callback.target == "filters::high")
+        .expect("split fixture has a resolved filters::high callback");
+    assert_eq!(callback.call_site.node_id, "kept");
+    assert_eq!(
+        html.matches("data-callback-target=\"filters::high\"")
+            .count(),
+        1
+    );
+    assert!(html.contains("data-edge-kind=\"callback\""));
+    assert!(html.contains("data-call-site=\"alerts::count_high::kept\""));
+}
+
+#[test]
 fn exports_stable_node_identity_for_every_published_example() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1/examples");
     for name in ["alerts.al", "euclid.al", "order.al", "peak.al"] {
@@ -87,9 +109,60 @@ fn exports_stable_node_identity_for_every_published_example() {
     );
 }
 
+#[test]
+fn exports_stable_typed_port_identity_for_every_published_example() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1/examples");
+    for name in ["alerts.al", "euclid.al", "order.al", "peak.al"] {
+        assert_project_port_identities(&examples.join(name));
+    }
+    assert_project_port_identities(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts"),
+    );
+}
+
+fn assert_project_port_identities(path: &Path) {
+    let project = load_project(path).unwrap();
+    let snapshot = project_snapshot(&project).unwrap();
+    let html = render(&project, &snapshot, &load_notes(&project).unwrap());
+    for port in snapshot.ports.values() {
+        assert_port_exported(&html, port);
+    }
+}
+
+fn assert_port_exported(html: &str, port: &al_core::TypedPort) {
+    let identity = port_identity(&port.address);
+    let marker = format!(
+        r#"<li class="port" data-port="{}" data-port-type=""#,
+        escaped_for_test(&identity)
+    );
+    let element = html
+        .split(&marker)
+        .nth(1)
+        .and_then(|rest| rest.split("</li>").next())
+        .unwrap_or_else(|| panic!("missing port {identity}"));
+    let expected_type = escaped_for_test(port.type_name.as_deref().unwrap_or("unknown"));
+    assert!(
+        element.starts_with(&format!(r#"{expected_type}">"#)),
+        "{identity}"
+    );
+    assert_eq!(html.matches(&marker).count(), 1, "{identity}");
+}
+
+fn escaped_for_test(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn render_project(project: &al_core::Project, notes: &[al_hum::Note]) -> String {
+    let snapshot = project_snapshot(project).unwrap();
+    render(project, &snapshot, notes)
+}
+
 fn assert_project_node_identities(path: &Path) {
     let project = load_project(path).unwrap();
-    let html = render(&project, &[]);
+    let html = render_project(&project, &[]);
     for module in project.modules.values() {
         for body in &module.bodies {
             for node in &body.nodes {

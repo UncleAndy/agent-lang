@@ -467,7 +467,14 @@ fn run_view(args: Vec<String>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let page = al_view::render(&project, &notes);
+    let snapshot = match al_core::project_snapshot(&project) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            eprintln!("cannot build view snapshot: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let page = al_view::render(&project, &snapshot, &notes);
     if let Err(error) = std::fs::write(&args[2], page) {
         eprintln!("cannot export view: {error}");
         return ExitCode::FAILURE;

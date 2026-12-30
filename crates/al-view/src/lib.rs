@@ -1,4 +1,7 @@
-use al_core::{FunctionBody, GraphNode, Module, Project};
+use al_core::{
+    FunctionAddress, FunctionBody, GraphNode, Module, PortAddress, PortKind, PortOwner, Project,
+    ProjectSnapshot,
+};
 use al_hum::Note;
 use std::collections::HashSet;
 use std::fmt::Write;
@@ -88,7 +91,84 @@ fn node_html(html: &mut String, module: &Module, body: &FunctionBody, notes: &[N
     }
 }
 
-fn function_html(html: &mut String, module: &Module, notes: &[Note]) {
+pub fn port_identity(address: &PortAddress) -> String {
+    let owner = match &address.owner {
+        PortOwner::Function(function) => {
+            format!("{}::{}", function.module_path, function.function)
+        }
+        PortOwner::Node(node) => format!(
+            "{}::{}::@{}",
+            node.function.module_path, node.function.function, node.node_id
+        ),
+    };
+    let kind = match &address.kind {
+        PortKind::Parameter(index) => format!("parameter:{index}"),
+        PortKind::Input(index) => format!("input:{index}"),
+        PortKind::Output => "output".to_owned(),
+        PortKind::Return => "return".to_owned(),
+    };
+    format!("{owner}::{kind}")
+}
+
+fn port_function(owner: &PortOwner) -> &FunctionAddress {
+    match owner {
+        PortOwner::Function(function) => function,
+        PortOwner::Node(node) => &node.function,
+    }
+}
+
+fn function_ports_html(html: &mut String, snapshot: &ProjectSnapshot, function: &FunctionAddress) {
+    html.push_str("<ul class=\"ports technical\" aria-label=\"Typed ports\">");
+    for port in snapshot
+        .ports
+        .values()
+        .filter(|port| port_function(&port.address.owner) == function)
+    {
+        let identity = port_identity(&port.address);
+        let type_name = port.type_name.as_deref().unwrap_or("unknown");
+        let _ = write!(
+            html,
+            "<li class=\"port\" data-port=\"{}\" data-port-type=\"{}\">{}: {}</li>",
+            escaped(&identity),
+            escaped(type_name),
+            escaped(&identity),
+            escaped(type_name)
+        );
+    }
+    html.push_str("</ul>");
+}
+
+fn callback_slots_html(html: &mut String, snapshot: &ProjectSnapshot, function: &FunctionAddress) {
+    for slot in snapshot
+        .callback_slots
+        .iter()
+        .filter(|slot| &slot.call_site.function == function)
+    {
+        callback_slot_html(html, slot);
+    }
+}
+
+fn callback_slot_html(html: &mut String, slot: &al_core::CallbackSlot) {
+    let call_site = format!(
+        "{}::{}::{}",
+        slot.call_site.function.module_path,
+        slot.call_site.function.function,
+        slot.call_site.node_id
+    );
+    let _ = write!(
+        html,
+        "<span class=\"technical callback-slot\" data-edge-kind=\"callback\" data-call-site=\"{}\" data-callback-index=\"{}\" data-callback-target=\"{}\">callback slot {}: {} ({}) → {}</span>",
+        escaped(&call_site),
+        slot.index,
+        escaped(&slot.target),
+        slot.index,
+        escaped(&slot.target),
+        escaped(&slot.parameter_types.join(", ")),
+        escaped(&slot.return_type)
+    );
+}
+
+fn function_html(html: &mut String, module: &Module, snapshot: &ProjectSnapshot, notes: &[Note]) {
     for signature in module.functions.iter().chain(&module.external) {
         let name = &signature.name;
         let _ = write!(
@@ -120,11 +200,17 @@ fn function_html(html: &mut String, module: &Module, notes: &[Note]) {
             }
             html.push_str("</ol></div>");
         }
+        let address = FunctionAddress {
+            module_path: module.name.clone(),
+            function: name.clone(),
+        };
+        callback_slots_html(html, snapshot, &address);
+        function_ports_html(html, snapshot, &address);
         html.push_str("</details>");
     }
 }
 
-pub fn render(project: &Project, notes: &[Note]) -> String {
+pub fn render(project: &Project, snapshot: &ProjectSnapshot, notes: &[Note]) -> String {
     let mut html = String::from(
         r#"<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>AgentLang graph</title>
@@ -152,7 +238,7 @@ code{font:14px/1.5 ui-monospace,monospace}ol{padding-left:1.5rem}
             escaped(&module.name),
             rationale(notes, &module.name, "module")
         );
-        function_html(&mut html, module, notes);
+        function_html(&mut html, module, snapshot, notes);
         html.push_str("</details>");
     }
     html.push_str(
