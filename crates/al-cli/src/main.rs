@@ -1037,6 +1037,16 @@ fn print_patch_error(json: bool, error: String) -> ExitCode {
     ExitCode::FAILURE
 }
 
+struct PatchRequest {
+    path: String,
+    old: String,
+    new: String,
+    base_revision: Option<String>,
+    dry_run: bool,
+    stage_requested: bool,
+    json: bool,
+}
+
 fn run_patch(args: Vec<String>) -> ExitCode {
     let mut old = None;
     let mut new = None;
@@ -1096,7 +1106,27 @@ fn run_patch(args: Vec<String>) -> ExitCode {
         );
         return ExitCode::from(2);
     }
-    let (old, new) = (old.unwrap(), new.unwrap());
+    run_patch_request(PatchRequest {
+        path,
+        old: old.unwrap(),
+        new: new.unwrap(),
+        base_revision,
+        dry_run,
+        stage_requested,
+        json,
+    })
+}
+
+fn run_patch_request(request: PatchRequest) -> ExitCode {
+    let PatchRequest {
+        path,
+        old,
+        new,
+        base_revision,
+        dry_run,
+        stage_requested,
+        json,
+    } = request;
     let project = match al_core::load_project(Path::new(&path)) {
         Ok(project) => project,
         Err(error) => {
