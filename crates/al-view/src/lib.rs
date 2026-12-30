@@ -485,9 +485,10 @@ fn function_html(
         let name = &signature.name;
         let _ = write!(
             html,
-            "<details class=\"function\"><summary><span class=\"prose\">{}</span><small class=\"prose\">{}</small>\
+            "<details class=\"function\" data-scope-anchor=\"{}\"><summary><span class=\"prose\">{}</span><small class=\"prose\">{}</small>\
             <code class=\"technical\">{}::{}</code></summary>\
             <p class=\"technical\">({:?}) → {} effects={:?}</p>",
+            escaped(&function_dom_id(&module.name, name)),
             label(context, &module.name, name),
             rationale(context, &module.name, name),
             escaped(&module.name),
@@ -578,8 +579,9 @@ code{font:14px/1.5 ui-monospace,monospace}ol{padding-left:1.5rem}#graph-breadcru
     for module in project.modules.values() {
         let _ = write!(
             html,
-            "<details class=\"module\"><summary><span class=\"prose\">{}</span><small class=\"prose\">{}</small>\
+            "<details class=\"module\" data-scope-anchor=\"{}\"><summary><span class=\"prose\">{}</span><small class=\"prose\">{}</small>\\
             <code class=\"technical\">{}</code></summary>",
+            escaped(&module_dom_id(&module.name)),
             label(&context, &module.name, "module"),
             rationale(&context, &module.name, "module"),
             escaped(&module.name)
@@ -600,20 +602,33 @@ for(const button of document.querySelectorAll('button[data-set-mode],button[data
   for(const peer of document.querySelectorAll('button[data-set-'+group+']'))
    peer.setAttribute('aria-pressed',String(peer===button));
   if(group==='mode') updateInspector();
-  else if(routeIndex>=0){
-   routeProjections[routeIndex]=document.body.dataset.projection;
-   history.replaceState({...history.state,anchor:routeAnchors[routeIndex],routeIndex,
-    projection:routeProjections[routeIndex]},'',location.hash);
-  }
+  else saveCurrentRouteView();
  });
 }
 const upButton=document.getElementById('graph-up');
 const backButton=document.getElementById('graph-back');
 const forwardButton=document.getElementById('graph-forward');
 const breadcrumbs=document.querySelector('#graph-breadcrumbs ol');
+history.scrollRestoration='manual';
 let routeAnchors=[];
 let routeProjections=[];
+let routeViews=[];
 let routeIndex=-1;
+function captureRouteView(){
+ return {
+  projection:document.body.dataset.projection,
+  expanded:[...document.querySelectorAll('details[open][data-scope-anchor]')].map(scope=>scope.dataset.scopeAnchor),
+  scrollX:window.scrollX,
+  scrollY:window.scrollY
+ };
+}
+function saveCurrentRouteView(){
+ if(routeIndex<0)return;
+ const view=captureRouteView();
+ routeViews[routeIndex]=view;
+ routeProjections[routeIndex]=view.projection;
+ history.replaceState({...history.state,...view,anchor:routeAnchors[routeIndex],routeIndex},'',location.hash);
+}
 function restoreProjection(projection){
  if(projection!=='flow'&&projection!=='data')return;
  document.body.dataset.projection=projection;
@@ -641,13 +656,22 @@ function updateBreadcrumbs(){
   breadcrumbs.append(item);
  });
 }
-function restoreLocation(anchor){
+function restoreLocation(anchor,scroll=true){
  const target=document.getElementById(anchor);
  if(!target){showStaleLocation(anchor);return;}
  for(let parent=target.parentElement;parent;parent=parent.parentElement)
   if(parent instanceof HTMLDetailsElement) parent.open=true;
  selectInspectorFromAnchor(anchor);
- target.scrollIntoView({block:'center'});
+ if(scroll)target.scrollIntoView({block:'center'});
+}
+function restoreRouteView(state,anchor){
+ const view=state??routeViews[routeIndex]??{};
+ restoreProjection(view.projection??routeProjections[routeIndex]);
+ const expanded=new Set(view.expanded??[]);
+ for(const scope of document.querySelectorAll('details[data-scope-anchor]'))
+  scope.open=expanded.has(scope.dataset.scopeAnchor);
+ restoreLocation(anchor,false);
+ window.scrollTo(view.scrollX??0,view.scrollY??0);
 }
 function updateNavigationControls(){
  backButton.disabled=routeIndex<=0;
@@ -663,25 +687,35 @@ function updateNavigationControls(){
  updateBreadcrumbs();
 }
 function replaceCurrentRoute(anchor){
- if(routeIndex<0){routeAnchors=[anchor];routeProjections=[document.body.dataset.projection];routeIndex=0;}
- else{
+ if(routeIndex<0){
+  routeAnchors=[anchor];
+  routeProjections=[document.body.dataset.projection];
+  routeViews=[captureRouteView()];
+  routeIndex=0;
+ }else{
+  saveCurrentRouteView();
   routeAnchors[routeIndex]=anchor;
   routeProjections[routeIndex]=document.body.dataset.projection;
  }
  routeAnchors=routeAnchors.slice(0,routeIndex+1);
  routeProjections=routeProjections.slice(0,routeIndex+1);
- history.replaceState({anchor,routeIndex,projection:routeProjections[routeIndex]},'', '#'+anchor);
+ routeViews=routeViews.slice(0,routeIndex+1);
+ history.replaceState({anchor,routeIndex,...routeViews[routeIndex]},'', '#'+anchor);
  updateNavigationControls();
 }
 function navigateTo(anchor){
  if(!anchor)return;
+ saveCurrentRouteView();
  routeAnchors=routeAnchors.slice(0,routeIndex+1);
  routeProjections=routeProjections.slice(0,routeIndex+1);
+ routeViews=routeViews.slice(0,routeIndex+1);
  routeAnchors.push(anchor);
  routeProjections.push(document.body.dataset.projection);
  routeIndex=routeAnchors.length-1;
- history.pushState({anchor,routeIndex,projection:routeProjections[routeIndex]},'', '#'+anchor);
+ routeViews.push({projection:routeProjections[routeIndex],expanded:[],scrollX:window.scrollX,scrollY:window.scrollY});
+ history.pushState({anchor,routeIndex,...routeViews[routeIndex]},'', '#'+anchor);
  restoreLocation(anchor);
+ saveCurrentRouteView();
  updateNavigationControls();
 }
 for(const link of document.querySelectorAll('a[data-callback-link],a[data-call-link]')){
@@ -696,23 +730,25 @@ for(const link of document.querySelectorAll('a[data-callback-link],a[data-call-l
  });
 }
 upButton.addEventListener('click',()=>navigateTo(upButton.dataset.target));
-backButton.addEventListener('click',()=>history.back());
+backButton.addEventListener('click',()=>{saveCurrentRouteView();history.back();});
 forwardButton.addEventListener('click',()=>history.forward());
 window.addEventListener('popstate',event=>{
+ if(routeIndex>=0)routeViews[routeIndex]=captureRouteView();
  if(Number.isInteger(event.state?.routeIndex)){
   routeIndex=event.state.routeIndex;
+  routeViews[routeIndex]=event.state;
   routeProjections[routeIndex]=event.state.projection??routeProjections[routeIndex]??document.body.dataset.projection;
-  restoreProjection(routeProjections[routeIndex]);
-  restoreLocation(event.state.anchor);
+  restoreRouteView(event.state,event.state.anchor);
  }else if(location.hash){
   routeAnchors=[location.hash.slice(1)];
   routeProjections=[event.state?.projection??(routeAnchors[0].startsWith('node-data-')?'data':'flow')];
+  routeViews=[event.state??{projection:routeProjections[0],expanded:[],scrollX:window.scrollX,scrollY:window.scrollY}];
   routeIndex=0;
-  restoreProjection(routeProjections[0]);
-  restoreLocation(routeAnchors[0]);
+  restoreRouteView(routeViews[0],routeAnchors[0]);
  }else{
   routeAnchors=[];
   routeProjections=[];
+  routeViews=[];
   routeIndex=-1;
  }
  updateNavigationControls();
@@ -809,13 +845,23 @@ for(const scope of document.querySelectorAll('details.module,details.function'))
   else selectModule(scope);
  });
 }
+for(const scope of document.querySelectorAll('details[data-scope-anchor]'))
+ scope.addEventListener('toggle',saveCurrentRouteView);
+let routeSavePending=false;
+window.addEventListener('scroll',()=>{
+ if(routeSavePending||routeIndex<0)return;
+ routeSavePending=true;
+ requestAnimationFrame(()=>{routeSavePending=false;saveCurrentRouteView();});
+},{passive:true});
 if(location.hash){
  routeAnchors=[location.hash.slice(1)];
  routeProjections=[routeAnchors[0].startsWith('node-data-')?'data':'flow'];
  routeIndex=0;
- history.replaceState({anchor:routeAnchors[0],routeIndex,projection:routeProjections[0]},'',location.hash);
+ routeViews=[{projection:routeProjections[0],expanded:[],scrollX:window.scrollX,scrollY:window.scrollY}];
+ history.replaceState({anchor:routeAnchors[0],routeIndex,...routeViews[0]},'',location.hash);
  restoreProjection(routeProjections[0]);
  restoreLocation(routeAnchors[0]);
+ saveCurrentRouteView();
 }
 updateNavigationControls();
 const search=document.getElementById('graph-search');

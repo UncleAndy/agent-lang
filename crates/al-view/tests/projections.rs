@@ -294,7 +294,7 @@ fn collapsed_summaries_show_human_titles_and_purposes() {
     let html = render_project(&project, &load_notes(&project).unwrap());
 
     let module_summary = html
-        .split("<details class=\"module\">")
+        .split("<details class=\"module\"")
         .nth(1)
         .unwrap()
         .split("</summary>")
@@ -304,7 +304,7 @@ fn collapsed_summaries_show_human_titles_and_purposes() {
     assert!(module_summary.contains("Сначала читаем данные"));
 
     let function_summary = html
-        .split("<details class=\"function\">")
+        .split("<details class=\"function\"")
         .find(|section| section.contains("Подсчитать значения выше порога"))
         .unwrap()
         .split("</summary>")
@@ -441,7 +441,21 @@ fn browser_history_restores_the_projection_saved_for_each_route_entry() {
     assert!(html.contains("let routeProjections=[]"));
     assert!(html.contains("routeProjections.push(document.body.dataset.projection)"));
     assert!(html.contains("routeProjections[routeIndex]=event.state.projection"));
-    assert!(html.contains("restoreProjection(routeProjections[routeIndex])"));
+    assert!(html.contains("restoreProjection(view.projection??routeProjections[routeIndex])"));
+}
+
+#[test]
+fn route_history_restores_scroll_and_expanded_scopes() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let html = render_project(&project, &load_notes(&project).unwrap());
+
+    assert!(html.contains("history.scrollRestoration='manual'"));
+    assert!(html.contains("function saveCurrentRouteView()"));
+    assert!(html.contains("function restoreRouteView(state,anchor)"));
+    assert!(html.contains("window.scrollTo(view.scrollX??0,view.scrollY??0)"));
+    assert!(html.contains("data-scope-anchor=\""));
+    assert!(html.contains("view.expanded??[]"));
 }
 
 #[test]
