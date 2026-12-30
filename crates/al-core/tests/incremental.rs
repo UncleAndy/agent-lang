@@ -60,6 +60,7 @@ fn nested_return_callback_is_indexed_as_a_dependency() {
         function: "count".into(),
     });
     assert!(snapshot.reverse_dependencies[&target].contains(&caller));
+    assert!(affected_declarations(&snapshot, &BTreeSet::from([target.clone()])).contains(&caller));
     assert!(snapshot.callback_slots.iter().any(|slot| {
         slot.target == "b::positive"
             && slot.call_site.function

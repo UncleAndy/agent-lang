@@ -43,6 +43,19 @@ def main() -> int:
 
     nested_v02 = nested_source.replace("agentlang 0.1;", "agentlang 0.2;", 1)
     parser_02.parse(nested_v02)
+    nested_callback_source = (
+        "agentlang 0.1;\n"
+        "module nested_callback;\n"
+        "fn positive(value: U64) -> Bool !pure { return true; }\n"
+        "fn count(values: List<U64>) -> Nat !pure { return core::len(core::filter(values, &positive)); }\n"
+    )
+    parser.parse(nested_callback_source)
+    with tempfile.TemporaryDirectory(prefix="agentlang-nested-callback-expression-") as directory:
+        path = Path(directory) / "nested-callback.al"
+        path.write_text(nested_callback_source, encoding="utf-8")
+        check_cli(options.al, path, accepted=True)
+    parser_02.parse(nested_callback_source.replace("agentlang 0.1;", "agentlang 0.2;", 1))
+
     constructor_source = (
         "agentlang 0.1;\n"
         "module constructors;\n"
@@ -97,7 +110,8 @@ def main() -> int:
                     f"Lark rejected={lark_rejected}, executable rejected={cli_rejected}"
                 )
     print(
-        f"grammar parity: {len(baseline)} v0.1 baseline modules + 1 nested expression + 1 constructor expression + "
+        f"grammar parity: {len(baseline)} v0.1 baseline modules + 1 nested expression + "
+        f"1 nested callback expression + 1 constructor expression + "
         f"{len(split_sources)} split modules + {len(v02_examples)} v0.2 module accepted; "
         f"{len(mutations)} negative mutations rejected by both; "
         "v0.1 rejects the v0.2 domain clause"
