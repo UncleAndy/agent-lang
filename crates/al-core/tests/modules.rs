@@ -1802,3 +1802,29 @@ fn project_snapshot_indexes_calls_ports_contracts_and_execution_regions() {
     assert!(count_region.plan_types.values().any(|ty| ty == "Nat"));
     assert_eq!(count_region.source_ids.len(), count_region.plan_types.len());
 }
+
+#[test]
+fn relational_region_rejects_compute_calls_without_a_bridge() {
+    for domain_clause in ["domain compute ", ""] {
+        let dir = fixture();
+        fs::write(
+            dir.path().join("AgentLang.toml"),
+            "[project]\nlanguage = \"0.2\"\nsources = [\"src\"]\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("src/a.al"),
+            format!(
+                "agentlang 0.2;\nmodule a;\nfn compute_value(value: U64) -> U64 !pure {domain_clause}{{ return value; }}\nfn query(value: U64) -> U64 !pure domain relational {{ @result: U64 = compute_value(value); return @result; }}\n"
+            ),
+        )
+        .unwrap();
+
+        let error = load_project(dir.path()).unwrap_err();
+        let diagnostic = error.diagnostic().expect("structured domain diagnostic");
+        assert_eq!(diagnostic.reason_code, "AL4003");
+        assert_eq!(diagnostic.symbol_path.as_deref(), Some("a::query"));
+        assert_eq!(diagnostic.node_id.as_deref(), Some("result"));
+        assert_eq!(diagnostic.related.len(), 1);
+    }
+}

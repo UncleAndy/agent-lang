@@ -3367,16 +3367,37 @@ fn body_call_nodes(body: &FunctionBody) -> Vec<&GraphNode> {
 fn validate_cross_domain_boundaries(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
     for module in modules.values() {
         for body in &module.bodies {
-            if body_execution_domain(module, body) != ExecutionDomain::Compute {
-                continue;
-            }
+            let caller_domain = body_execution_domain(module, body);
             for node in body_call_nodes(body) {
                 let Some((target_module, signature, target_body)) =
                     function_body_for(modules, module, &node.callee)
                 else {
                     continue;
                 };
-                if body_execution_domain(target_module, target_body) != ExecutionDomain::Relational
+                let target_domain = body_execution_domain(target_module, target_body);
+                if caller_domain == ExecutionDomain::Relational
+                    && target_domain == ExecutionDomain::Compute
+                {
+                    return Err(Error::Diagnostic(Box::new(Diagnostic {
+                        reason_code: "AL4003".into(),
+                        message: format!(
+                            "compute function {}::{} has no supported relational specialization; explicit cross-domain bridges are required",
+                            target_module.name, target_body.function
+                        ),
+                        primary: DiagnosticLocation {
+                            path: module.path.clone(),
+                            span: node.source_span.clone(),
+                        },
+                        symbol_path: Some(format!("{}::{}", module.name, body.function)),
+                        node_id: Some(node.id.clone()),
+                        related: vec![DiagnosticLocation {
+                            path: target_module.path.clone(),
+                            span: target_body.source_span.clone(),
+                        }],
+                    })));
+                }
+                if caller_domain != ExecutionDomain::Compute
+                    || target_domain != ExecutionDomain::Relational
                 {
                     continue;
                 }
