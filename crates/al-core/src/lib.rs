@@ -3813,18 +3813,32 @@ fn type_contains_constructor(type_name: &str, constructors: &[&str]) -> bool {
         })
 }
 
-fn returned_collect(body: &FunctionBody) -> Option<&GraphNode> {
-    if let Some(call) = &body.return_call
-        && call.callee == "rel::collect"
-    {
+fn returned_call(body: &FunctionBody) -> Option<&GraphNode> {
+    if let Some(call) = &body.return_call {
         return Some(call);
     }
     let expression = body.return_expression.trim().trim_matches(['(', ')']);
     let reference = expression.strip_prefix('@')?;
     let node_id = reference.split('.').next()?;
-    body.nodes
-        .iter()
-        .find(|node| node.id == node_id && node.callee == "rel::collect")
+    body.nodes.iter().find(|node| node.id == node_id)
+}
+
+fn returned_collect<'a>(
+    modules: &'a BTreeMap<String, Module>,
+    module: &'a Module,
+    body: &'a FunctionBody,
+    visiting: &mut BTreeSet<String>,
+) -> Option<(&'a Module, &'a FunctionBody, &'a GraphNode)> {
+    let call = returned_call(body)?;
+    if call.callee == "rel::collect" {
+        return Some((module, body, call));
+    }
+    let qualified = qualify_callee(&module.name, &call.callee);
+    if !visiting.insert(qualified) {
+        return None;
+    }
+    let (target_module, _, target_body) = function_body_for(modules, module, &call.callee)?;
+    returned_collect(modules, target_module, target_body, visiting)
 }
 
 fn function_body_for<'a>(
@@ -4012,7 +4026,9 @@ fn validate_cross_domain_boundaries(modules: &BTreeMap<String, Module>) -> Resul
                         &["Relation", "OrderedRelation"],
                     );
                     let returned_list = type_contains_constructor(&signature.returns, &["List"]);
-                    let collected = returned_collect(target_body).is_some();
+                    let collected =
+                        returned_collect(modules, target_module, target_body, &mut BTreeSet::new())
+                            .is_some();
                     let reason = if returned_relation {
                         Some(
                             "a relational plan cannot cross into compute; materialize it with rel::collect",
@@ -4130,15 +4146,30 @@ fn index_domain_transfers(project: &Project, snapshot: &mut ProjectSnapshot) {
         else {
             continue;
         };
-        let Some(materialization) = returned_collect(target_body) else {
+        let Some((materialization_module, materialization_body, materialization)) =
+            returned_collect(
+                &project.modules,
+                target_module,
+                target_body,
+                &mut BTreeSet::new(),
+            )
+        else {
             continue;
         };
         transfers.push(TransferPoint {
             source: NodeAddress {
-                function: from.function.clone(),
+                function: FunctionAddress {
+                    module_path: materialization_module.name.clone(),
+                    function: materialization_body.function.clone(),
+                },
                 node_id: materialization.id.clone(),
             },
-            from: from.clone(),
+            from: RegionAddress {
+                function: FunctionAddress {
+                    module_path: materialization_module.name.clone(),
+                    function: materialization_body.function.clone(),
+                },
+            },
             to: RegionAddress {
                 function: call_site.call_site.function.clone(),
             },

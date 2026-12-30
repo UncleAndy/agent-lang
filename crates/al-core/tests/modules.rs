@@ -396,6 +396,63 @@ fn explicit_relational_materialization_creates_a_transfer_point() {
 }
 
 #[test]
+fn relational_materialization_can_be_forwarded_through_a_helper() {
+    let dir = fixture();
+    fs::write(
+        dir.path().join("AgentLang.toml"),
+        r#"[project]
+language = "0.2"
+sources = ["src"]
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/rel.al"),
+        r#"agentlang 0.2;
+module rel;
+external collect() -> Result<List<U64>, Unit> !{read(rows)} stable once;
+fn materialize() -> Result<List<U64>, Unit> !{read(rows)} domain relational { @rows: Result<List<U64>, Unit> = rel::collect(); return @rows; }
+fn forward() -> Result<List<U64>, Unit> !{read(rows)} domain relational { @rows: Result<List<U64>, Unit> = materialize(); return @rows; }
+fn query() -> Result<List<U64>, Unit> !{read(rows)} domain relational { @rows: Result<List<U64>, Unit> = forward(); return @rows; }
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/app.al"),
+        r#"agentlang 0.2;
+module app;
+fn run() -> Result<List<U64>, Unit> !{read(rel::rows)} { @rows: Result<List<U64>, Unit> = rel::query(); return @rows; }
+"#,
+    )
+    .unwrap();
+
+    let project = load_project(dir.path()).unwrap();
+    let snapshot = project_snapshot(&project).unwrap();
+    assert_eq!(snapshot.execution.transfer_points.len(), 1);
+    assert_eq!(
+        snapshot.execution.transfer_points[0].from.function.function,
+        "materialize"
+    );
+    assert_eq!(
+        snapshot.execution.transfer_points[0]
+            .source
+            .function
+            .function,
+        "materialize"
+    );
+    assert!(
+        snapshot
+            .nodes
+            .contains_key(&snapshot.execution.transfer_points[0].source)
+    );
+    assert!(
+        snapshot.execution.transfer_points[0]
+            .value_type
+            .contains("List<U64>")
+    );
+}
+
+#[test]
 fn compute_call_rejects_unbridged_relational_scalar_result() {
     let dir = fixture();
     fs::write(
