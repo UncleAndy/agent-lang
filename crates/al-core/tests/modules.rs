@@ -420,7 +420,7 @@ external collect() -> Result<List<U64>, Unit> !{read(rows)} stable once;
 module helpers;
 fn materialize() -> Result<List<U64>, Unit> !{read(rel::rows)} domain relational { return rel::collect(); }
 fn forward() -> Result<List<U64>, Unit> !{read(rel::rows)} domain relational { @rows: Result<List<U64>, Unit> = materialize(); return @rows; }
-fn query() -> Result<List<U64>, Unit> !{read(rel::rows)} domain relational { @rows: Result<List<U64>, Unit> = forward(); return @rows; }
+fn query() -> Result<Result<List<U64>, Unit>, Unit> !{read(rel::rows)} domain relational { return core::ok(forward()); }
 "#,
     )
     .unwrap();
@@ -428,7 +428,7 @@ fn query() -> Result<List<U64>, Unit> !{read(rel::rows)} domain relational { @ro
         dir.path().join("src/app.al"),
         r#"agentlang 0.2;
 module app;
-fn run() -> Result<List<U64>, Unit> !{read(rel::rows)} { @rows: Result<List<U64>, Unit> = helpers::query(); return @rows; }
+fn run() -> Result<Result<List<U64>, Unit>, Unit> !{read(rel::rows)} { @rows: Result<Result<List<U64>, Unit>, Unit> = helpers::query(); return @rows; }
 "#,
     )
     .unwrap();

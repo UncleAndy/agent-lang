@@ -3830,15 +3830,33 @@ fn returned_collect<'a>(
     visiting: &mut BTreeSet<String>,
 ) -> Option<(&'a Module, &'a FunctionBody, &'a GraphNode)> {
     let call = returned_call(body)?;
-    if call.callee == "rel::collect" {
-        return Some((module, body, call));
+    collect_in_expression(modules, module, body, call, visiting)
+}
+
+fn collect_in_expression<'a>(
+    modules: &'a BTreeMap<String, Module>,
+    module: &'a Module,
+    body: &'a FunctionBody,
+    expression: &'a GraphNode,
+    visiting: &mut BTreeSet<String>,
+) -> Option<(&'a Module, &'a FunctionBody, &'a GraphNode)> {
+    if expression.callee == "rel::collect" {
+        return Some((module, body, expression));
     }
-    let qualified = qualify_callee(&module.name, &call.callee);
-    if !visiting.insert(qualified) {
-        return None;
+    let qualified = qualify_callee(&module.name, &expression.callee);
+    if visiting.insert(qualified)
+        && let Some((target_module, _, target_body)) =
+            function_body_for(modules, module, &expression.callee)
+        && let Some(materialization) =
+            returned_collect(modules, target_module, target_body, visiting)
+    {
+        return Some(materialization);
     }
-    let (target_module, _, target_body) = function_body_for(modules, module, &call.callee)?;
-    returned_collect(modules, target_module, target_body, visiting)
+    expression
+        .argument_calls
+        .iter()
+        .flatten()
+        .find_map(|nested| collect_in_expression(modules, module, body, nested, visiting))
 }
 
 fn function_body_for<'a>(
