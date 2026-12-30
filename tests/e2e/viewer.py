@@ -207,10 +207,36 @@ def main():
                 )
                 == target_anchor,
             )
+            driver.execute_script(
+                "document.getElementById(arguments[0]).remove()", target_anchor
+            )
+            driver.find_element(By.ID, "graph-back").click()
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script(
+                    "return location.hash.slice(1)"
+                )
+                == caller_anchor,
+            )
+            driver.find_element(By.ID, "graph-forward").click()
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script(
+                    "return document.getElementById('inspector-title').textContent"
+                )
+                == "Stale graph location",
+            )
+            driver.set_window_size(390, 844)
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script(
+                    "return document.documentElement.scrollWidth <= window.innerWidth + 1"
+                ),
+            )
             print(
                 "viewer e2e: mode visibility and selection across projection switch; "
                 "typed-port search/disclosure restoration, direct hash, keyboard drill-down, "
-                "viewport restoration, reload, and Back/Forward passed"
+                "viewport restoration, stale-route handling, narrow-layout overflow, reload, and Back/Forward passed"
             )
         finally:
             driver.quit()
