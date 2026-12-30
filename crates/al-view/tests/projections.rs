@@ -4,6 +4,28 @@ use al_view::{port_identity, render};
 use std::path::Path;
 
 #[test]
+fn details_mode_contains_exact_source_for_every_declaration() {
+    let source_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1/examples/order.al");
+    let project = load_project(&source_path).unwrap();
+    let module = &project.modules["order"];
+    let html = render_project(&project, &[]);
+    for signature in module.functions.iter().chain(&module.external) {
+        let exact_source =
+            &module.source_text[signature.source_span.byte_start..signature.source_span.byte_end];
+        let expected = format!(
+            "<pre class=\"technical source\"><code>{}</code></pre>",
+            escaped_for_test(exact_source)
+        );
+        assert!(
+            html.contains(&expected),
+            "missing source for {}",
+            signature.name
+        );
+    }
+}
+
+#[test]
 fn both_projections_identify_the_same_nodes() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
     let project = load_project(&root).unwrap();

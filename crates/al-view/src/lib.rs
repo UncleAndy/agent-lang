@@ -217,6 +217,18 @@ fn return_barrier_html(html: &mut String, snapshot: &ProjectSnapshot, function: 
     );
 }
 
+fn declaration_source_html(html: &mut String, module: &Module, signature: &al_core::Signature) {
+    let source = module
+        .source_text
+        .get(signature.source_span.byte_start..signature.source_span.byte_end)
+        .expect("parsed declaration spans must reference the retained module source");
+    let _ = write!(
+        html,
+        "<pre class=\"technical source\"><code>{}</code></pre>",
+        escaped(source)
+    );
+}
+
 fn function_html(html: &mut String, module: &Module, snapshot: &ProjectSnapshot, notes: &[Note]) {
     for signature in module.functions.iter().chain(&module.external) {
         let name = &signature.name;
@@ -233,6 +245,7 @@ fn function_html(html: &mut String, module: &Module, snapshot: &ProjectSnapshot,
             escaped(&signature.returns),
             escaped(&signature.effects.join(", "))
         );
+        declaration_source_html(html, module, signature);
         let address = FunctionAddress {
             module_path: module.name.clone(),
             function: name.clone(),
