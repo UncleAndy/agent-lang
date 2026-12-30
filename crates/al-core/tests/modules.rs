@@ -1418,6 +1418,40 @@ fn case_result_infers_nested_result_input_from_callback_types() {
 }
 
 #[test]
+fn case_result_infers_nested_payload_from_qualified_callbacks() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn decide() -> U64 !pure { @value: U64 = core::case_result(core::ok(7u64), &b::yes, &b::no); return @value; }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/b.al"),
+        "agentlang 0.1;\nmodule b;\nfn yes(value: U64) -> U64 !pure { return value; }\nfn no(reason: Text) -> U64 !pure { return 0u64; }\n",
+    )
+    .unwrap();
+    load_project(dir.path()).unwrap();
+}
+
+#[test]
+fn case_result_infers_qualified_nominal_payloads() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn decide() -> U64 !pure { @value: U64 = core::case_result(core::ok(b::Value(7u64)), &b::yes, &b::no); return @value; }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/b.al"),
+        "agentlang 0.1;\nmodule b;\nrecord Value { value: U64 }\nrecord Problem { code: U64 }\nfn yes(value: Value) -> U64 !pure { return value.value; }\nfn no(reason: Problem) -> U64 !pure { return reason.code; }\n",
+    )
+    .unwrap();
+    load_project(dir.path()).unwrap();
+}
+
+#[test]
 fn case_result_rejects_nested_result_payload_mismatch() {
     let dir = fixture();
     write_manifest(dir.path(), "\"src\"", None);
@@ -1578,6 +1612,23 @@ fn choose_infers_nested_result_argument_from_callback_types() {
     fs::write(
         dir.path().join("src/a.al"),
         "agentlang 0.1;\nmodule a;\nexternal yes(value: Result<U64, Text>) -> U64 !pure stable once;\nfn run() -> U64 !pure { @value: U64 = core::choose(true, core::ok(core::add(3u64, 4u64)), &yes, &yes); return @value; }\n",
+    )
+    .unwrap();
+    load_project(dir.path()).unwrap();
+}
+
+#[test]
+fn choose_infers_qualified_nominal_payload_from_branches() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn run() -> U64 !pure { @value: U64 = core::choose(true, b::Value(7u64), &b::yes, &b::yes); return @value; }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/b.al"),
+        "agentlang 0.1;\nmodule b;\nrecord Value { value: U64 }\nfn yes(value: Value) -> U64 !pure { return value.value; }\n",
     )
     .unwrap();
     load_project(dir.path()).unwrap();
