@@ -1239,7 +1239,7 @@ fn fold_infers_nested_seed_from_step_callback_type() {
     write_manifest(dir.path(), "\"src\"", None);
     fs::write(
         dir.path().join("src/a.al"),
-        "agentlang 0.1;\nmodule a;\nexternal step(acc: Result<U64, Text>, item: U64) -> Result<U64, Text> !pure stable once;\nfn run(xs: List<U64>) -> Result<U64, Text> !pure { @value: Result<U64, Text> = core::fold(xs, core::ok(7u64), &step); return @value; }\n",
+        "agentlang 0.1;\nmodule a;\nexternal step(acc: Result<U64, Text>, item: U64) -> Result<U64, Text> !pure stable once;\nfn run(xs: List<U64>) -> Result<U64, Text> !pure { @value: Result<U64, Text> = core::fold(xs, core::ok(core::add(3u64, 4u64)), &step); return @value; }\n",
     )
     .unwrap();
     load_project(dir.path()).unwrap();
