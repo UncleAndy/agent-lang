@@ -2066,6 +2066,47 @@ fn node_accepts_nested_core_expression_argument() {
 }
 
 #[test]
+fn nested_filter_can_feed_len_with_its_list_type() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn positive(value: U64) -> Bool !pure { return core::gt(value, 0u64); }\nfn count(values: List<U64>) -> Nat !pure { return core::len(core::filter(values, &positive)); }\n",
+    )
+    .unwrap();
+    load_project(dir.path()).unwrap();
+}
+
+#[test]
+fn nested_map_can_feed_len_with_its_mapped_type() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn as_bool(value: U64) -> Bool !pure { return core::gt(value, 0u64); }\nfn count(values: List<U64>) -> Nat !pure { return core::len(core::map(values, &as_bool)); }\n",
+    )
+    .unwrap();
+    load_project(dir.path()).unwrap();
+}
+
+#[test]
+fn nested_filter_rejects_a_callback_with_the_wrong_element_type() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn accepts(value: Nat) -> Bool !pure { return true; }\nfn count(values: List<U64>) -> Nat !pure { return core::len(core::filter(values, &accepts)); }\n",
+    )
+    .unwrap();
+    let error = load_project(dir.path()).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("callback signature mismatch for nested core::filter")
+    );
+}
+
+#[test]
 fn nested_boolean_expression_rejects_mismatched_comparison_inputs() {
     let dir = fixture();
     write_manifest(dir.path(), "\"src\"", None);

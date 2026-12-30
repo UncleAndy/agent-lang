@@ -23,7 +23,7 @@ node = { label ~ ":" ~ ty ~ "=" ~ call ~ ("after" ~ label ~ ("," ~ label)*)? ~ "
 call = { path ~ "(" ~ (argument ~ ("," ~ argument)*)? ~ ")" }
 argument = _{ callback | expr }
 callback = { "&" ~ path }
-expr = { path ~ "(" ~ (expr ~ ("," ~ expr)*)? ~ ")" | reference | number | string | "true" | "false" | "unit" | "(" ~ expr ~ ")" }
+expr = { path ~ "(" ~ (argument ~ ("," ~ argument)*)? ~ ")" | reference | number | string | "true" | "false" | "unit" | "(" ~ expr ~ ")" }
 reference = { (label | id | "result") ~ ("." ~ id)* }
 path = { word ~ ("::" ~ word)* }
 label = @{ "@" ~ word }

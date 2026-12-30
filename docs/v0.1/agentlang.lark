@@ -19,7 +19,7 @@ node: NODE ":" type "=" call ["after" NODE ("," NODE)*] ";"
 call: path "(" [argument ("," argument)*] ")"
 ?argument: expr | callback
 callback: "&" path
-?expr: value | path "(" [expr ("," expr)*] ")"
+?expr: value | path "(" [argument ("," argument)*] ")"
 ?value: reference | NUMBER | STRING | "true" | "false" | "unit"
 reference: (NODE | ID | "result") ("." ID)*
 path: ID ("::" ID)*

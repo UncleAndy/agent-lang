@@ -966,9 +966,20 @@ fn parse_expression_calls(
         nested_calls.append(&mut descendants);
     }
     let mut references = Vec::new();
+    let callbacks = arguments
+        .iter()
+        .filter(|argument| argument.as_rule() == Rule::callback)
+        .filter_map(|argument| {
+            argument
+                .clone()
+                .into_inner()
+                .find(|part| part.as_rule() == Rule::path)
+                .map(|path| path.as_str().trim().to_owned())
+        })
+        .collect::<Vec<_>>();
     let source_span = SourceSpan::from_pest(pair.as_span());
     let line = pair.as_span().start_pos().line_col().0;
-    collect_value_references(pair, &mut references);
+    collect_value_references(pair.clone(), &mut references);
     let result_type = if callee_name == "core::eq"
         || matches!(
             callee_name.as_str(),
@@ -1017,7 +1028,7 @@ fn parse_expression_calls(
         argument_calls,
         nested_calls,
         arguments: references,
-        callbacks: Vec::new(),
+        callbacks,
         after: Vec::new(),
         line,
         source_span,
@@ -2059,6 +2070,86 @@ fn infer_node_argument_calls_with_expected(
     Ok(())
 }
 
+fn infer_list_callback_expression_type(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    body: &FunctionBody,
+    expression: &GraphNode,
+    actual: &[Option<String>],
+) -> Result<Option<String>, Error> {
+    let operation = expression.callee.as_str();
+    if !matches!(operation, "core::filter" | "core::map") {
+        return Ok(None);
+    }
+    let Some(input_type) = actual.first().and_then(Option::as_deref) else {
+        return Ok(None);
+    };
+    let Some(elements) =
+        generic_type_arguments(input_type, "List").filter(|parts| parts.len() == 1)
+    else {
+        return Err(Error::Semantic(format!(
+            "{}:{}: type mismatch for nested {operation} in {}: expected one List<T> input and one callback, found {:?}",
+            module.path.display(),
+            expression.line,
+            body.function,
+            actual
+        )));
+    };
+    let element_type = elements[0];
+    if expression.argument_count != 2 || actual.len() != 2 || expression.callbacks.len() != 1 {
+        return Err(Error::Semantic(format!(
+            "{}:{}: nested {operation} in {} expects one list and one callback",
+            module.path.display(),
+            expression.line,
+            body.function
+        )));
+    }
+    let callback_name = &expression.callbacks[0];
+    let Some(callback) = find_callback(modules, module, callback_name) else {
+        return Err(Error::Semantic(format!(
+            "{}:{}: unknown callback {callback_name} for nested {operation} in {}",
+            module.path.display(),
+            expression.line,
+            body.function
+        )));
+    };
+    let callback_origin = callback_name
+        .rsplit_once("::")
+        .map_or(module.name.as_str(), |(path, _)| path);
+    let callback_accepts_element = callback.arg_types.as_slice() == [element_type]
+        || (callback.arg_types.len() == 1
+            && canonical_type(modules, callback_origin, &callback.arg_types[0])
+                == canonical_type(modules, &module.name, element_type));
+    let callback_returns_valid_type = if operation == "core::filter" {
+        canonical_type(modules, callback_origin, &callback.returns) == "Bool"
+    } else {
+        true
+    };
+    if !callback_accepts_element || !callback_returns_valid_type {
+        let expected_return = if operation == "core::filter" {
+            "Bool"
+        } else {
+            "any declared type"
+        };
+        return Err(Error::Semantic(format!(
+            "{}:{}: callback signature mismatch for nested {operation} callback {callback_name}: expected ({element_type}) -> {expected_return}, found ({:?}) -> {}",
+            module.path.display(),
+            expression.line,
+            callback.arg_types,
+            callback.returns
+        )));
+    }
+    let result_type = if operation == "core::filter" {
+        canonical_type(modules, &module.name, input_type)
+    } else {
+        format!(
+            "List<{}>",
+            canonical_type(modules, callback_origin, &callback.returns)
+        )
+    };
+    Ok(Some(result_type))
+}
+
 fn infer_expression_type(
     modules: &BTreeMap<String, Module>,
     module: &Module,
@@ -2087,7 +2178,12 @@ fn infer_expression_type(
     )?;
     let callee = expression.callee.as_str();
     let mut typed_expression = expression.clone();
-    let result = if callee == "core::eq" {
+    let result = if let Some(list_type) =
+        infer_list_callback_expression_type(modules, module, body, expression, &actual)?
+    {
+        typed_expression.result_type = list_type.clone();
+        Some(list_type)
+    } else if callee == "core::eq" {
         typed_expression.result_type = "Bool".to_owned();
         validate_equality_node(modules, module, body, &typed_expression)?;
         Some("Bool".to_owned())
