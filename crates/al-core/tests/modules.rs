@@ -2673,3 +2673,24 @@ fn return_accepts_nested_result_injections_with_expected_types() {
 
     load_project(dir.path()).unwrap();
 }
+
+#[test]
+fn relational_plan_cannot_be_passed_to_core_filter_as_a_host_list() {
+    let dir = fixture();
+    fs::write(
+        dir.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.2\"\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/query.al"),
+        "agentlang 0.2;\nmodule query;\nopaque Relation;\nfn keep(value: U64) -> Bool !pure { return true; }\nexternal scan() -> Relation<U64> !{read(rows)} stable once;\nfn run() -> List<U64> !{read(rows)} domain relational { @plan: Relation<U64> = scan(); @filtered: List<U64> = core::filter(@plan, &keep); return @filtered; }\n",
+    )
+    .unwrap();
+
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("callback signature mismatch for core::filter"),
+        "unexpected diagnostic: {error}"
+    );
+}
