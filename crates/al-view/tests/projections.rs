@@ -350,6 +350,19 @@ fn callback_slots_are_not_rendered_as_direct_calls() {
 }
 
 #[test]
+fn search_control_is_accessible_and_filters_graph_symbols_and_notes() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let html = render_project(&project, &load_notes(&project).unwrap());
+
+    assert!(html.contains("id=\"graph-search\" type=\"search\""));
+    assert!(html.contains("aria-label=\"Search by title or symbol\""));
+    assert!(html.contains("id=\"search-status\" role=\"status\""));
+    assert!(html.contains("search.addEventListener('input'"));
+    assert!(html.contains("node.hidden = Boolean"));
+}
+
+#[test]
 fn exports_stable_node_identity_for_every_published_example() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1/examples");
     for name in ["alerts.al", "euclid.al", "order.al", "peak.al"] {

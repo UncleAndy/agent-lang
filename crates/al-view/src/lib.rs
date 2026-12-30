@@ -433,13 +433,15 @@ pub fn render(project: &Project, snapshot: &ProjectSnapshot, notes: &[Note]) -> 
 :root{color-scheme:dark;font:16px/1.5 system-ui,sans-serif;background:#101722;color:#e9edf5}
 body{max-width:1080px;margin:auto;padding:2rem}h1{margin:0 0 .3rem}header p{color:#aeb8c8}
 nav{display:flex;gap:.6rem;flex-wrap:wrap;margin:1.5rem 0}button{background:#273449;color:inherit;border:1px solid #62748e;border-radius:.5rem;padding:.55rem .9rem;cursor:pointer}
-button[aria-pressed=true]{border-color:#8fdcd7;background:#22545c}details{border:1px solid #42516a;border-radius:.65rem;margin:.8rem 0;padding:.8rem 1rem;background:#182438}
+button[aria-pressed=true]{border-color:#8fdcd7;background:#22545c}label.search{display:flex;align-items:center;gap:.5rem}input[type=search]{background:#101722;color:inherit;border:1px solid #62748e;border-radius:.4rem;padding:.55rem}details{border:1px solid #42516a;border-radius:.65rem;margin:.8rem 0;padding:.8rem 1rem;background:#182438}
 summary{cursor:pointer;font-size:1.15rem;font-weight:650}.function{margin-left:1rem;background:#1e2e41}.node{padding:.7rem;margin:.5rem 0;background:#24344a;border-left:3px solid #8fdcd7;border-radius:.3rem}
 small{display:block;color:#b7c2d2}.unverified{font-size:.7em;color:#ffd08a;margin-left:.5em}.stale{font-size:.7em;color:#ff9a9a;margin-left:.5em}.technical{display:none;color:#9ed7ee;white-space:pre-wrap;overflow-wrap:anywhere}
 body[data-mode="details"] .technical{display:block}body[data-projection="flow"] .data,body[data-projection="data"] .flow{display:none}
 code{font:14px/1.5 ui-monospace,monospace}ol{padding-left:1.5rem}
 </style></head><body data-mode="prose" data-projection="flow"><header><h1>AgentLang</h1><p>Project overview · choose a module to explore</p></header>
-<nav aria-label="Graph controls"><button type="button" data-set-mode="prose" aria-pressed="true">Explanations only</button>
+<nav aria-label="Graph controls"><label class="search">Search <input id="graph-search" type="search" aria-label="Search by title or symbol"></label>
+<span id="search-status" role="status" aria-live="polite"></span>
+<button type="button" data-set-mode="prose" aria-pressed="true">Explanations only</button>
 <button type="button" data-set-mode="details" aria-pressed="false">Explanations + code and details</button>
 <button type="button" data-set-projection="flow" aria-pressed="true">Flow</button>
 <button type="button" data-set-projection="data" aria-pressed="false">Data</button></nav><main>"#,
@@ -473,6 +475,39 @@ for(const link of document.querySelectorAll('a[data-callback-link]')){
    if(parent instanceof HTMLDetailsElement) parent.open=true;
  });
 }
+const search=document.getElementById('graph-search');
+const searchStatus=document.getElementById('search-status');
+let openBeforeSearch=null;
+search.addEventListener('input',()=>{
+ const query=search.value.trim().toLocaleLowerCase();
+ if(query&&!openBeforeSearch)
+  openBeforeSearch=new Map([...document.querySelectorAll('details')].map(item=>[item,item.open]));
+ if(!query&&openBeforeSearch){
+  for(const [item,wasOpen] of openBeforeSearch) item.open=wasOpen;
+  openBeforeSearch=null;
+ }
+ let visibleFunctions=0;
+ for(const module of document.querySelectorAll('details.module')){
+  const moduleMatch=!query||module.querySelector(':scope > summary').textContent.toLocaleLowerCase().includes(query);
+  let moduleHasMatch=moduleMatch;
+  for(const fn of module.querySelectorAll(':scope > details.function')){
+   const functionMatch=!query||fn.querySelector(':scope > summary').textContent.toLocaleLowerCase().includes(query);
+   let nodeMatch=false;
+   for(const node of fn.querySelectorAll('[data-node]')){
+    const text=(node.textContent+' '+node.dataset.node).toLocaleLowerCase();
+    const matches=!query||text.includes(query);
+    node.hidden = Boolean(query&&!moduleMatch&&!functionMatch&&!matches);
+    if(matches) nodeMatch=true;
+   }
+   const visible=!query||moduleMatch||functionMatch||nodeMatch;
+   fn.hidden=!visible;
+   if(visible){moduleHasMatch=true;visibleFunctions++;if(query)fn.open=true;}
+  }
+  module.hidden=Boolean(query&&!moduleHasMatch);
+  if(query&&moduleHasMatch) module.open=true;
+ }
+ searchStatus.textContent=query?`${visibleFunctions} matching function(s)`:'';
+});
 </script></body></html>"#,
     );
     html
