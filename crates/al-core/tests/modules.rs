@@ -2733,3 +2733,46 @@ fn relational_caller_specializes_non_null_boolean_core_expression() {
         [ExecutionDomain::Compute, ExecutionDomain::Relational].into()
     );
 }
+
+#[test]
+fn nested_relational_return_call_infers_its_execution_domain() {
+    let dir = fixture();
+    fs::write(
+        dir.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.2\"\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/query.al"),
+        "agentlang 0.2;\nmodule rel;\nexternal collect() -> Result<List<U64>, Unit> !{read(rows)} stable once;\nfn query() -> Result<Result<List<U64>, Unit>, Unit> !{read(rows)} { return core::ok(rel::collect()); }\n",
+    )
+    .unwrap();
+
+    let project = load_project(dir.path()).unwrap();
+    let snapshot = project_snapshot(&project).unwrap();
+    let region = snapshot
+        .execution
+        .regions
+        .values()
+        .find(|region| region.address.function.function == "query")
+        .unwrap();
+    assert_eq!(region.domain, ExecutionDomain::Relational);
+}
+
+#[test]
+fn explicit_compute_rejects_nested_relational_return_call() {
+    let dir = fixture();
+    fs::write(
+        dir.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.2\"\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/query.al"),
+        "agentlang 0.2;\nmodule rel;\nexternal collect() -> Result<List<U64>, Unit> !{read(rows)} stable once;\nfn query() -> Result<Result<List<U64>, Unit>, Unit> !{read(rows)} domain compute { return core::ok(rel::collect()); }\n",
+    )
+    .unwrap();
+
+    let error = load_project(dir.path()).unwrap_err();
+    assert_eq!(error.diagnostic().unwrap().reason_code, "AL4001");
+}
