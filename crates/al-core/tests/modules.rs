@@ -411,9 +411,16 @@ sources = ["src"]
         r#"agentlang 0.2;
 module rel;
 external collect() -> Result<List<U64>, Unit> !{read(rows)} stable once;
-fn materialize() -> Result<List<U64>, Unit> !{read(rows)} domain relational { @rows: Result<List<U64>, Unit> = rel::collect(); return @rows; }
-fn forward() -> Result<List<U64>, Unit> !{read(rows)} domain relational { @rows: Result<List<U64>, Unit> = materialize(); return @rows; }
-fn query() -> Result<List<U64>, Unit> !{read(rows)} domain relational { @rows: Result<List<U64>, Unit> = forward(); return @rows; }
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/helpers.al"),
+        r#"agentlang 0.2;
+module helpers;
+fn materialize() -> Result<List<U64>, Unit> !{read(rel::rows)} domain relational { return rel::collect(); }
+fn forward() -> Result<List<U64>, Unit> !{read(rel::rows)} domain relational { @rows: Result<List<U64>, Unit> = materialize(); return @rows; }
+fn query() -> Result<List<U64>, Unit> !{read(rel::rows)} domain relational { @rows: Result<List<U64>, Unit> = forward(); return @rows; }
 "#,
     )
     .unwrap();
@@ -421,7 +428,7 @@ fn query() -> Result<List<U64>, Unit> !{read(rows)} domain relational { @rows: R
         dir.path().join("src/app.al"),
         r#"agentlang 0.2;
 module app;
-fn run() -> Result<List<U64>, Unit> !{read(rel::rows)} { @rows: Result<List<U64>, Unit> = rel::query(); return @rows; }
+fn run() -> Result<List<U64>, Unit> !{read(rel::rows)} { @rows: Result<List<U64>, Unit> = helpers::query(); return @rows; }
 "#,
     )
     .unwrap();
@@ -432,6 +439,13 @@ fn run() -> Result<List<U64>, Unit> !{read(rel::rows)} { @rows: Result<List<U64>
     assert_eq!(
         snapshot.execution.transfer_points[0].from.function.function,
         "materialize"
+    );
+    assert_eq!(
+        snapshot.execution.transfer_points[0]
+            .from
+            .function
+            .module_path,
+        "helpers"
     );
     assert_eq!(
         snapshot.execution.transfer_points[0]

@@ -4156,20 +4156,19 @@ fn index_domain_transfers(project: &Project, snapshot: &mut ProjectSnapshot) {
         else {
             continue;
         };
+        let Some(source) = snapshot.nodes.iter().find_map(|(address, node)| {
+            (address.function.module_path == materialization_module.name
+                && address.function.function == materialization_body.function
+                && node.source_span == materialization.source_span)
+                .then(|| address.clone())
+        }) else {
+            continue;
+        };
         transfers.push(TransferPoint {
-            source: NodeAddress {
-                function: FunctionAddress {
-                    module_path: materialization_module.name.clone(),
-                    function: materialization_body.function.clone(),
-                },
-                node_id: materialization.id.clone(),
-            },
             from: RegionAddress {
-                function: FunctionAddress {
-                    module_path: materialization_module.name.clone(),
-                    function: materialization_body.function.clone(),
-                },
+                function: source.function.clone(),
             },
+            source,
             to: RegionAddress {
                 function: call_site.call_site.function.clone(),
             },
