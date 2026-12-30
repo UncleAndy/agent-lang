@@ -75,3 +75,31 @@ fn flow_orders_producer_before_consumer_even_when_text_is_reversed() {
             < flow.find("data-node=\"a::f::later\"").unwrap()
     );
 }
+
+#[test]
+fn exports_stable_node_identity_for_every_published_example() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1/examples");
+    for name in ["alerts.al", "euclid.al", "order.al", "peak.al"] {
+        assert_project_node_identities(&examples.join(name));
+    }
+    assert_project_node_identities(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts"),
+    );
+}
+
+fn assert_project_node_identities(path: &Path) {
+    let project = load_project(path).unwrap();
+    let html = render(&project, &[]);
+    for module in project.modules.values() {
+        for body in &module.bodies {
+            for node in &body.nodes {
+                let identity = format!("{}::{}::{}", module.name, body.function, node.id);
+                assert_eq!(
+                    html.matches(&format!("data-node=\"{identity}\"")).count(),
+                    2,
+                    "{identity}"
+                );
+            }
+        }
+    }
+}
