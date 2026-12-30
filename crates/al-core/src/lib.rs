@@ -3495,6 +3495,21 @@ fn function_body_for<'a>(
     Some((module, signature, body))
 }
 
+fn external_signature_for<'a>(
+    modules: &'a BTreeMap<String, Module>,
+    current_module: &Module,
+    callee: &str,
+) -> Option<(&'a Module, &'a Signature)> {
+    let qualified = qualify_callee(&current_module.name, callee);
+    let (module_name, function_name) = qualified.rsplit_once("::")?;
+    let module = modules.get(module_name)?;
+    let signature = module
+        .external
+        .iter()
+        .find(|signature| signature.name == function_name)?;
+    Some((module, signature))
+}
+
 fn append_graph_nodes<'a>(
     node: &'a GraphNode,
     seen: &mut HashSet<String>,
@@ -3538,6 +3553,29 @@ fn validate_cross_domain_boundaries(modules: &BTreeMap<String, Module>) -> Resul
                     let Some((target_module, signature, target_body)) =
                         function_body_for(modules, module, callee)
                     else {
+                        if caller_domain == ExecutionDomain::Relational
+                            && !is_relational_operator(callee)
+                            && let Some((target_module, signature)) =
+                                external_signature_for(modules, module, callee)
+                        {
+                            return Err(Error::Diagnostic(Box::new(Diagnostic {
+                                reason_code: "AL4003".into(),
+                                message: format!(
+                                    "external function {}::{} has no supported relational specialization; explicit cross-domain bridges are required",
+                                    target_module.name, signature.name
+                                ),
+                                primary: DiagnosticLocation {
+                                    path: module.path.clone(),
+                                    span: node.source_span.clone(),
+                                },
+                                symbol_path: Some(format!("{}::{}", module.name, body.function)),
+                                node_id: Some(node.id.clone()),
+                                related: vec![DiagnosticLocation {
+                                    path: target_module.path.clone(),
+                                    span: signature.source_span.clone(),
+                                }],
+                            })));
+                        }
                         continue;
                     };
                     let target_domain = body_execution_domain(target_module, target_body);
