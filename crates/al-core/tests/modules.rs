@@ -327,9 +327,24 @@ fn duplicate_type_declarations_are_rejected() {
 fn completion_dependency_cycles_are_rejected() {
     let dir = fixture();
     write_manifest(dir.path(), "\"src\"", None);
-    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn identity(x: Unit) -> Unit !pure { return x; }\nfn f() -> Unit !pure { @first: Unit = identity(unit) after @second; @second: Unit = identity(unit) after @first; return @first; }\n").unwrap();
-    let error = load_project(dir.path()).unwrap_err().to_string();
-    assert!(error.contains("completion dependency cycle"), "{error}");
+    let source = "agentlang 0.1;\nmodule a;\nfn identity(x: Unit) -> Unit !pure { return x; }\nfn f() -> Unit !pure { @first: Unit = identity(unit) after @second; @second: Unit = identity(unit) after @first; return @first; }\n";
+    fs::write(dir.path().join("src/a.al"), source).unwrap();
+    let error = load_project(dir.path()).unwrap_err();
+    let diagnostic = error
+        .diagnostic()
+        .expect("structured dependency-cycle diagnostic");
+    assert_eq!(diagnostic.reason_code, "AL3007");
+    assert_eq!(diagnostic.symbol_path.as_deref(), Some("a::f"));
+    assert_eq!(diagnostic.node_id.as_deref(), Some("first"));
+    assert_eq!(diagnostic.related.len(), 1);
+    assert_eq!(
+        &source[diagnostic.primary.span.byte_start..diagnostic.primary.span.byte_end],
+        "@first: Unit = identity(unit) after @second;"
+    );
+    assert_eq!(
+        &source[diagnostic.related[0].span.byte_start..diagnostic.related[0].span.byte_end],
+        "@second: Unit = identity(unit) after @first;"
+    );
 }
 
 #[test]
@@ -482,9 +497,24 @@ fn direct_call_resolves_forward_function_in_other_module() {
 fn data_dependency_cycles_are_rejected() {
     let dir = fixture();
     write_manifest(dir.path(), "\"src\"", None);
-    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn identity(x: Unit) -> Unit !pure { return x; }\nfn f() -> Unit !pure { @first: Unit = identity(@second); @second: Unit = identity(@first); return @first; }\n").unwrap();
-    let error = load_project(dir.path()).unwrap_err().to_string();
-    assert!(error.contains("dependency cycle"), "{error}");
+    let source = "agentlang 0.1;\nmodule a;\nfn identity(x: Unit) -> Unit !pure { return x; }\nfn f() -> Unit !pure { @first: Unit = identity(@second); @second: Unit = identity(@first); return @first; }\n";
+    fs::write(dir.path().join("src/a.al"), source).unwrap();
+    let error = load_project(dir.path()).unwrap_err();
+    let diagnostic = error
+        .diagnostic()
+        .expect("structured dependency-cycle diagnostic");
+    assert_eq!(diagnostic.reason_code, "AL3007");
+    assert_eq!(diagnostic.symbol_path.as_deref(), Some("a::f"));
+    assert_eq!(diagnostic.node_id.as_deref(), Some("first"));
+    assert_eq!(diagnostic.related.len(), 1);
+    assert_eq!(
+        &source[diagnostic.primary.span.byte_start..diagnostic.primary.span.byte_end],
+        "@first: Unit = identity(@second);"
+    );
+    assert_eq!(
+        &source[diagnostic.related[0].span.byte_start..diagnostic.related[0].span.byte_end],
+        "@second: Unit = identity(@first);"
+    );
 }
 
 #[test]

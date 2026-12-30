@@ -2637,7 +2637,7 @@ fn validate_record_type_cycles(modules: &BTreeMap<String, Module>) -> Result<(),
     let mut states = BTreeMap::<String, u8>::new();
     let mut stack = Vec::new();
     for record in graph.keys() {
-        if let Some(cycle) = record_type_cycle(record, &graph, &mut states, &mut stack) {
+        if let Some(cycle) = find_graph_cycle(record, &graph, &mut states, &mut stack) {
             let first = cycle.first().expect("type cycle is nonempty");
             let related = cycle
                 .get(1)
@@ -2657,7 +2657,7 @@ fn validate_record_type_cycles(modules: &BTreeMap<String, Module>) -> Result<(),
     Ok(())
 }
 
-fn record_type_cycle(
+fn find_graph_cycle(
     current: &str,
     graph: &BTreeMap<String, BTreeSet<String>>,
     states: &mut BTreeMap<String, u8>,
@@ -2668,7 +2668,7 @@ fn record_type_cycle(
     for next in graph.get(current).into_iter().flatten() {
         match states.get(next).copied().unwrap_or(0) {
             0 => {
-                if let Some(cycle) = record_type_cycle(next, graph, states, stack) {
+                if let Some(cycle) = find_graph_cycle(next, graph, states, stack) {
                     return Some(cycle);
                 }
             }
@@ -2736,6 +2736,86 @@ fn node_validation_error(error: Error, context: NodeDiagnosticContext<'_>) -> Er
         node_id: Some(context.node.id.clone()),
         related,
     }))
+}
+
+fn node_dependency_graph(
+    outgoing: &BTreeMap<String, Vec<String>>,
+    candidates: &BTreeSet<String>,
+) -> BTreeMap<String, BTreeSet<String>> {
+    candidates
+        .iter()
+        .map(|node| {
+            (
+                node.clone(),
+                outgoing
+                    .get(node)
+                    .into_iter()
+                    .flatten()
+                    .filter(|dependency| candidates.contains(*dependency))
+                    .cloned()
+                    .collect::<BTreeSet<_>>(),
+            )
+        })
+        .collect()
+}
+
+fn find_node_dependency_cycle(
+    outgoing: &BTreeMap<String, Vec<String>>,
+    candidates: &BTreeSet<String>,
+) -> Option<Vec<String>> {
+    let graph = node_dependency_graph(outgoing, candidates);
+    let mut states = BTreeMap::new();
+    let mut stack = Vec::new();
+    for node in graph.keys() {
+        if states.get(node).copied().unwrap_or(0) == 0
+            && let Some(cycle) = find_graph_cycle(node, &graph, &mut states, &mut stack)
+        {
+            return Some(cycle);
+        }
+    }
+    None
+}
+
+fn node_location(module: &Module, body: &FunctionBody, node_id: &str) -> DiagnosticLocation {
+    let node = body
+        .nodes
+        .iter()
+        .find(|node| node.id == node_id)
+        .expect("cycle node belongs to the function");
+    DiagnosticLocation {
+        path: module.path.clone(),
+        span: node.source_span.clone(),
+    }
+}
+
+fn node_dependency_diagnostic(
+    module: &Module,
+    body: &FunctionBody,
+    cycle: &[String],
+) -> Diagnostic {
+    let first = cycle.first().expect("node cycle is nonempty");
+    let related = cycle
+        .get(1)
+        .filter(|second| *second != first)
+        .map(|second| vec![node_location(module, body, second)])
+        .unwrap_or_default();
+    Diagnostic {
+        reason_code: "AL3007".into(),
+        message: dependency_cycle_message(&body.function, cycle),
+        primary: node_location(module, body, first),
+        symbol_path: Some(format!("{}::{}", module.name, body.function)),
+        node_id: Some(first.clone()),
+        related,
+    }
+}
+
+fn dependency_cycle_message(function: &str, cycle: &[String]) -> String {
+    let path = cycle
+        .iter()
+        .map(|node_id| format!("@{node_id}"))
+        .collect::<Vec<_>>()
+        .join(" -> ");
+    format!("value or completion dependency cycle in {function}: {path}")
 }
 
 fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
@@ -2970,11 +3050,16 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
                 }
             }
             if visited != body.nodes.len() {
-                return Err(Error::Semantic(format!(
-                    "{}: value or completion dependency cycle in function {:?}",
-                    module.path.display(),
-                    body.function
-                )));
+                let cyclic_nodes = indegree
+                    .iter()
+                    .filter(|(_, degree)| **degree > 0)
+                    .map(|(node_id, _)| node_id.clone())
+                    .collect::<BTreeSet<_>>();
+                let cycle = find_node_dependency_cycle(&outgoing, &cyclic_nodes)
+                    .expect("remaining dependency nodes contain a cycle");
+                return Err(Error::Diagnostic(Box::new(node_dependency_diagnostic(
+                    module, body, &cycle,
+                ))));
             }
             validate_effect_order(modules, module, body, &outgoing)?;
             validate_result_consumption(modules, module, body)?;
