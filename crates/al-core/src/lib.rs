@@ -3611,7 +3611,8 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
                 simple_value_type(body, &body.return_expression)
             };
             if let Some(actual) = return_type
-                && actual != signature.returns
+                && canonical_type(modules, &module.name, &actual)
+                    != canonical_type(modules, &module.name, &signature.returns)
             {
                 return Err(Error::Diagnostic(Box::new(Diagnostic {
                     reason_code: "AL3002".into(),

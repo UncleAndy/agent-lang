@@ -2776,3 +2776,31 @@ fn explicit_compute_rejects_nested_relational_return_call() {
     let error = load_project(dir.path()).unwrap_err();
     assert_eq!(error.diagnostic().unwrap().reason_code, "AL4001");
 }
+
+#[test]
+fn direct_call_accepts_enum_constructor_argument() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nenum Fault { Broken, Missing }\nfn accept(fault: Fault) -> Fault !pure { return fault; }\nfn run() -> Fault !pure { return accept(Fault::Broken()); }\n",
+    )
+    .unwrap();
+    load_project(dir.path()).unwrap();
+}
+
+#[test]
+fn direct_call_rejects_enum_constructor_argument_type_mismatch() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nenum Fault { Broken }\nenum State { Ready }\nfn accept(fault: Fault) -> Fault !pure { return fault; }\nfn run() -> Fault !pure { return accept(State::Ready()); }\n",
+    )
+    .unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("type mismatch for enum constructor State::Ready"),
+        "{error}"
+    );
+}
