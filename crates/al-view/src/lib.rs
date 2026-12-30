@@ -1023,14 +1023,20 @@ search.addEventListener('input',()=>{
   let moduleHasMatch=moduleMatch;
   for(const fn of module.querySelectorAll(':scope > details.function')){
    const functionMatch=!query||fn.querySelector(':scope > summary').textContent.toLocaleLowerCase().includes(query);
-   let nodeMatch=false;
+   let symbolMatch=false;
    for(const node of fn.querySelectorAll('[data-node]')){
     const text=(node.textContent+' '+node.dataset.node).toLocaleLowerCase();
     const matches=!query||text.includes(query);
     node.hidden = Boolean(query&&!moduleMatch&&!functionMatch&&!matches);
-    if(matches) nodeMatch=true;
+    if(matches) symbolMatch=true;
    }
-   const visible=!query||moduleMatch||functionMatch||nodeMatch;
+   for(const port of fn.querySelectorAll('[data-port]')){
+    const text=(port.textContent+' '+port.dataset.port).toLocaleLowerCase();
+    const matches=!query||text.includes(query);
+    port.hidden=Boolean(query&&!moduleMatch&&!functionMatch&&!matches);
+    if(matches)symbolMatch=true;
+   }
+   const visible=!query||moduleMatch||functionMatch||symbolMatch;
    fn.hidden=!visible;
    if(visible){moduleHasMatch=true;visibleFunctions++;if(query)fn.open=true;}
   }

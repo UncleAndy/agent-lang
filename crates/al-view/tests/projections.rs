@@ -408,6 +408,17 @@ fn search_control_is_accessible_and_filters_graph_symbols_and_notes() {
 }
 
 #[test]
+fn search_matches_typed_port_symbols() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let html = render_project(&project, &load_notes(&project).unwrap());
+
+    assert!(html.contains("for(const port of fn.querySelectorAll('[data-port]'))"));
+    assert!(html.contains("port.dataset.port"));
+    assert!(html.contains("if(matches)symbolMatch=true"));
+}
+
+#[test]
 fn function_links_preserve_the_call_site_in_browser_history() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
     let project = load_project(&root).unwrap();
