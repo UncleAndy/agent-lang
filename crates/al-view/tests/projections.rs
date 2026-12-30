@@ -483,6 +483,16 @@ fn rendered_markup_omits_rust_continuation_backslashes() {
 }
 
 #[test]
+fn route_restoration_moves_keyboard_focus_to_its_anchor() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let html = render_project(&project, &load_notes(&project).unwrap());
+
+    assert!(html.contains("focusTarget?.focus({preventScroll:true})"));
+    assert!(html.contains("target.matches('[data-port]')"));
+}
+
+#[test]
 fn call_nodes_support_keyboard_and_double_click_drill_down() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
     let project = load_project(&root).unwrap();

@@ -696,6 +696,12 @@ function restoreLocation(anchor,scroll=true){
  for(let parent=target.parentElement;parent;parent=parent.parentElement)
   if(parent instanceof HTMLDetailsElement) parent.open=true;
  selectInspectorFromAnchor(anchor);
+ const focusTarget=target.matches('[data-node]')
+  ? target.querySelector(':scope > button[data-select-node]')
+  : target.matches('[data-port]')
+   ? target.querySelector(':scope > button[data-select-port]')
+   : target.closest('details.function,details.module')?.querySelector(':scope > summary');
+ focusTarget?.focus({preventScroll:true});
  if(scroll)target.scrollIntoView({block:'center'});
 }
 function restoreRouteView(state,anchor){
