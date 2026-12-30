@@ -459,6 +459,18 @@ fn route_history_restores_scroll_and_expanded_scopes() {
 }
 
 #[test]
+fn call_nodes_support_keyboard_and_double_click_drill_down() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let html = render_project(&project, &load_notes(&project).unwrap());
+
+    assert!(html.contains("data-drill-target=\"function-616c65727473-636f756e745f68696768\""));
+    assert!(html.contains("event.key==='Enter'&&button.dataset.drillTarget"));
+    assert!(html.contains("button.addEventListener('dblclick'"));
+    assert!(html.contains("replaceCurrentRoute(callSite)"));
+}
+
+#[test]
 fn node_selection_opens_a_mode_aware_accessible_inspector() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
     let project = load_project(&root).unwrap();

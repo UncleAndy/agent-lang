@@ -105,14 +105,23 @@ fn node_html(
         let node_label = label(context, &module.name, &target);
         let node_why = rationale(context, &module.name, &target);
         let address = format!("{}::{}::{}", module.name, body.function, node.id);
+        let drill_target = resolve_function_target(project, &module.name, &node.callee)
+            .map(|target| {
+                format!(
+                    " data-drill-target=\"{}\"",
+                    escaped(&function_dom_id(&target.module_path, &target.function))
+                )
+            })
+            .unwrap_or_default();
         let _ = write!(
             html,
-            "<li class=\"node\" id=\"{}\" data-node=\"{}\"><button class=\"node-select\" type=\"button\" data-select-node=\"{}\" data-selection-rationale=\"{}\" aria-controls=\"graph-inspector\">{node_label}</button>\
+            "<li class=\"node\" id=\"{}\" data-node=\"{}\"><button class=\"node-select\" type=\"button\" data-select-node=\"{}\" data-selection-rationale=\"{}\"{} aria-controls=\"graph-inspector\">{node_label}</button>\\
             <small class=\"prose\">{node_why}</small><code class=\"technical\">@{}: {} = {}({})</code></li>",
             escaped(&node_dom_id(&module.name, &body.function, &node.id)),
             escaped(&address),
             escaped(&address),
             escaped(&node_why),
+            drill_target,
             escaped(&node.id),
             escaped(&node.result_type),
             call_target_html(
@@ -515,13 +524,22 @@ fn function_html(
                 let node_address = format!("{}::{name}::{}", module.name, node.id);
                 let node_label = label(context, &module.name, &format!("{name}/@{}", node.id));
                 let node_why = rationale(context, &module.name, &format!("{name}/@{}", node.id));
+                let drill_target = resolve_function_target(project, &module.name, &node.callee)
+                    .map(|target| {
+                        format!(
+                            " data-drill-target=\"{}\"",
+                            escaped(&function_dom_id(&target.module_path, &target.function))
+                        )
+                    })
+                    .unwrap_or_default();
                 let _ = write!(
                     html,
-                    "<li id=\"{}\" data-node=\"{}\"><button class=\"node-select\" type=\"button\" data-select-node=\"{}\" data-selection-rationale=\"{}\" aria-controls=\"graph-inspector\">{}</button><span class=\"technical\"> — inputs: {}; after: {}</span></li>",
+                    "<li id=\"{}\" data-node=\"{}\"><button class=\"node-select\" type=\"button\" data-select-node=\"{}\" data-selection-rationale=\"{}\"{} aria-controls=\"graph-inspector\">{}</button><span class=\"technical\"> — inputs: {}; after: {}</span></li>",
                     escaped(&data_node_dom_id(&module.name, name, &node.id)),
                     escaped(&node_address),
                     escaped(&node_address),
                     escaped(&node_why),
+                    drill_target,
                     node_label,
                     escaped(&node.arguments.join(", ")),
                     escaped(&node.after.join(", "))
@@ -818,6 +836,13 @@ function selectNode(button){
   peer.setAttribute('aria-pressed',String(peer===button));
  updateInspector();
 }
+function drillNode(button){
+ const target=button.dataset.drillTarget;
+ if(!target)return;
+ const callSite=button.closest('[data-node]')?.id;
+ if(callSite)replaceCurrentRoute(callSite);
+ navigateTo(target);
+}
 function selectInspectorFromAnchor(anchor){
  const target=document.getElementById(anchor);
  if(!target)return;
@@ -838,6 +863,10 @@ function selectInspectorFromAnchor(anchor){
 for(const button of document.querySelectorAll('button[data-select-node]')){
  button.setAttribute('aria-pressed','false');
  button.addEventListener('click',()=>selectNode(button));
+ button.addEventListener('keydown',event=>{
+  if(event.key==='Enter'&&button.dataset.drillTarget){event.preventDefault();drillNode(button);}
+ });
+ button.addEventListener('dblclick',()=>drillNode(button));
 }
 for(const scope of document.querySelectorAll('details.module,details.function')){
  scope.querySelector(':scope > summary')?.addEventListener('click',()=>{
