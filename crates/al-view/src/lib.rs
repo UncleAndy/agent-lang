@@ -1,9 +1,9 @@
 use al_core::{
     FunctionAddress, FunctionBody, GraphNode, Module, PortAddress, PortKind, PortOwner, Project,
-    ProjectSnapshot, SnapshotEdgeKind,
+    ProjectSnapshot, SnapshotEdgeKind, project_semantic_revision,
 };
 use al_hum::Note;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write;
 
 fn escaped(text: &str) -> String {
@@ -25,20 +25,41 @@ fn explanation<'a>(notes: &'a [Note], module: &str, target: &str) -> Option<&'a 
         })
 }
 
-fn label(notes: &[Note], module: &str, target: &str) -> String {
-    explanation(notes, module, target).map_or_else(
-        || "Description unavailable".to_owned(),
-        |note| {
-            format!(
-                "{} <span class=\"unverified\">Unverified explanation</span>",
-                escaped(&note.title)
-            )
-        },
+struct RenderContext<'a> {
+    notes: &'a [Note],
+    module_revisions: BTreeMap<String, String>,
+}
+
+impl RenderContext<'_> {
+    fn verification_badge(&self, note: &Note) -> String {
+        match note.revision.as_deref() {
+            Some(revision)
+                if self
+                    .module_revisions
+                    .get(&note.module)
+                    .is_some_and(|current| current == revision) =>
+            {
+                String::new()
+            }
+            Some(_) => " <span class=\"stale\">Stale explanation</span>".to_owned(),
+            None => " <span class=\"unverified\">Unverified explanation</span>".to_owned(),
+        }
+    }
+}
+
+fn label(context: &RenderContext<'_>, module: &str, target: &str) -> String {
+    let Some(note) = explanation(context.notes, module, target) else {
+        return "Description unavailable".to_owned();
+    };
+    format!(
+        "{}{}",
+        escaped(&note.title),
+        context.verification_badge(note)
     )
 }
 
-fn rationale(notes: &[Note], module: &str, target: &str) -> String {
-    explanation(notes, module, target).map_or_else(
+fn rationale(context: &RenderContext<'_>, module: &str, target: &str) -> String {
+    explanation(context.notes, module, target).map_or_else(
         || "No current explanation is available.".to_owned(),
         |note| escaped(&note.why),
     )
@@ -72,11 +93,11 @@ fn ordered_nodes(body: &FunctionBody) -> Vec<&GraphNode> {
     ordered
 }
 
-fn node_html(html: &mut String, module: &Module, body: &FunctionBody, notes: &[Note]) {
+fn node_html(html: &mut String, module: &Module, body: &FunctionBody, context: &RenderContext<'_>) {
     for node in ordered_nodes(body) {
         let target = format!("{}/@{}", body.function, node.id);
-        let node_label = label(notes, &module.name, &target);
-        let node_why = rationale(notes, &module.name, &target);
+        let node_label = label(context, &module.name, &target);
+        let node_why = rationale(context, &module.name, &target);
         let address = format!("{}::{}::{}", module.name, body.function, node.id);
         let _ = write!(
             html,
@@ -318,7 +339,12 @@ fn declaration_source_html(html: &mut String, module: &Module, signature: &al_co
     );
 }
 
-fn function_html(html: &mut String, module: &Module, snapshot: &ProjectSnapshot, notes: &[Note]) {
+fn function_html(
+    html: &mut String,
+    module: &Module,
+    snapshot: &ProjectSnapshot,
+    context: &RenderContext<'_>,
+) {
     for signature in module.functions.iter().chain(&module.external) {
         let name = &signature.name;
         let _ = write!(
@@ -326,8 +352,8 @@ fn function_html(html: &mut String, module: &Module, snapshot: &ProjectSnapshot,
             "<details class=\"function\"><summary><span class=\"prose\">{}</span><small class=\"prose\">{}</small>\
             <code class=\"technical\">{}::{}</code></summary>\
             <p class=\"technical\">({:?}) → {} effects={:?}</p>",
-            label(notes, &module.name, name),
-            rationale(notes, &module.name, name),
+            label(context, &module.name, name),
+            rationale(context, &module.name, name),
             escaped(&module.name),
             escaped(name),
             escaped(&signature.arg_types.join(", ")),
@@ -341,7 +367,7 @@ fn function_html(html: &mut String, module: &Module, snapshot: &ProjectSnapshot,
         };
         if let Some(body) = module.bodies.iter().find(|body| body.function == *name) {
             html.push_str("<ol class=\"flow\">");
-            node_html(html, module, body, notes);
+            node_html(html, module, body, context);
             return_barrier_html(html, snapshot, &address);
             html.push_str("</ol><div class=\"data\"><p>Values and dependencies</p><ol>");
             for node in ordered_nodes(body) {
@@ -349,7 +375,7 @@ fn function_html(html: &mut String, module: &Module, snapshot: &ProjectSnapshot,
                     html,
                     "<li data-node=\"{}\">{}<span class=\"technical\"> — inputs: {}; after: {}</span></li>",
                     escaped(&format!("{}::{name}::{}", module.name, node.id)),
-                    label(notes, &module.name, &format!("{name}/@{}", node.id)),
+                    label(context, &module.name, &format!("{name}/@{}", node.id)),
                     escaped(&node.arguments.join(", ")),
                     escaped(&node.after.join(", "))
                 );
@@ -366,6 +392,16 @@ fn function_html(html: &mut String, module: &Module, snapshot: &ProjectSnapshot,
 }
 
 pub fn render(project: &Project, snapshot: &ProjectSnapshot, notes: &[Note]) -> String {
+    let context = RenderContext {
+        notes,
+        module_revisions: project
+            .modules
+            .keys()
+            .filter_map(|name| {
+                project_semantic_revision(project, name).map(|revision| (name.clone(), revision))
+            })
+            .collect(),
+    };
     let mut html = String::from(
         r#"<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>AgentLang graph</title>
@@ -375,7 +411,7 @@ body{max-width:1080px;margin:auto;padding:2rem}h1{margin:0 0 .3rem}header p{colo
 nav{display:flex;gap:.6rem;flex-wrap:wrap;margin:1.5rem 0}button{background:#273449;color:inherit;border:1px solid #62748e;border-radius:.5rem;padding:.55rem .9rem;cursor:pointer}
 button[aria-pressed=true]{border-color:#8fdcd7;background:#22545c}details{border:1px solid #42516a;border-radius:.65rem;margin:.8rem 0;padding:.8rem 1rem;background:#182438}
 summary{cursor:pointer;font-size:1.15rem;font-weight:650}.function{margin-left:1rem;background:#1e2e41}.node{padding:.7rem;margin:.5rem 0;background:#24344a;border-left:3px solid #8fdcd7;border-radius:.3rem}
-small{display:block;color:#b7c2d2}.unverified{font-size:.7em;color:#ffd08a;margin-left:.5em}.technical{display:none;color:#9ed7ee;white-space:pre-wrap;overflow-wrap:anywhere}
+small{display:block;color:#b7c2d2}.unverified{font-size:.7em;color:#ffd08a;margin-left:.5em}.stale{font-size:.7em;color:#ff9a9a;margin-left:.5em}.technical{display:none;color:#9ed7ee;white-space:pre-wrap;overflow-wrap:anywhere}
 body[data-mode="details"] .technical{display:block}body[data-projection="flow"] .data,body[data-projection="data"] .flow{display:none}
 code{font:14px/1.5 ui-monospace,monospace}ol{padding-left:1.5rem}
 </style></head><body data-mode="prose" data-projection="flow"><header><h1>AgentLang</h1><p>Project overview · choose a module to explore</p></header>
@@ -389,11 +425,11 @@ code{font:14px/1.5 ui-monospace,monospace}ol{padding-left:1.5rem}
             html,
             "<details class=\"module\"><summary><span class=\"prose\">{}</span><small class=\"prose\">{}</small>\
             <code class=\"technical\">{}</code></summary>",
-            label(notes, &module.name, "module"),
-            rationale(notes, &module.name, "module"),
+            label(&context, &module.name, "module"),
+            rationale(&context, &module.name, "module"),
             escaped(&module.name)
         );
-        function_html(&mut html, module, snapshot, notes);
+        function_html(&mut html, module, snapshot, &context);
         html.push_str("</details>");
     }
     html.push_str(

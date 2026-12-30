@@ -158,11 +158,51 @@ fn note_text_is_html_escaped_without_executing_markup() {
 }
 
 #[test]
+fn verified_human_explanations_are_not_marked_unverified() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let notes = load_notes(&project).unwrap();
+    let html = render_project(&project, &notes);
+
+    assert!(!html.contains("Unverified explanation"));
+}
+
+#[test]
+fn stale_human_explanation_is_marked_stale() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let notes = vec![al_hum::Note {
+        module: "filters".into(),
+        target: "module".into(),
+        locale: "en".into(),
+        author: "agent".into(),
+        title: "Old explanation".into(),
+        why: "This note belongs to an earlier module revision.".into(),
+        revision: Some("fnv1a64:0000000000000000".into()),
+    }];
+    let html = render_project(&project, &notes);
+
+    assert!(html.contains("Stale explanation"));
+    assert!(!html.contains("Unverified explanation"));
+}
+
+#[test]
 fn unverified_human_explanation_is_visibly_marked() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
     let project = load_project(&root).unwrap();
-    let html = render_project(&project, &load_notes(&project).unwrap());
-    assert!(html.contains("Unverified explanation"), "{html}");
+    let notes = vec![al_hum::Note {
+        module: "filters".into(),
+        target: "module".into(),
+        locale: "en".into(),
+        author: "agent".into(),
+        title: "Explanation without a revision".into(),
+        why: "This note has not been tied to a source revision.".into(),
+        revision: None,
+    }];
+    let html = render_project(&project, &notes);
+
+    assert!(html.contains("Unverified explanation"));
+    assert!(!html.contains("Stale explanation"));
 }
 
 #[test]
