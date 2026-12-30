@@ -395,6 +395,22 @@ fn function_links_preserve_the_call_site_in_browser_history() {
 }
 
 #[test]
+fn node_selection_opens_a_mode_aware_accessible_inspector() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let html = render_project(&project, &load_notes(&project).unwrap());
+
+    assert!(html.contains("id=\"graph-inspector\""));
+    assert!(html.contains("aria-live=\"polite\""));
+    assert!(html.contains("id=\"inspector-title\""));
+    assert!(html.contains("id=\"inspector-rationale\""));
+    assert!(html.contains("id=\"inspector-technical\" class=\"technical\" hidden"));
+    assert!(html.contains("data-select-node=\"alerts::count_high::kept\""));
+    assert!(html.contains("document.body.dataset.mode!=='details'"));
+    assert!(html.contains("class=\"node-select\" type=\"button\""));
+}
+
+#[test]
 fn viewer_exposes_accessible_up_back_and_forward_controls() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
     let project = load_project(&root).unwrap();

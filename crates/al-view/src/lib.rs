@@ -107,10 +107,12 @@ fn node_html(
         let address = format!("{}::{}::{}", module.name, body.function, node.id);
         let _ = write!(
             html,
-            "<li class=\"node\" id=\"{}\" data-node=\"{}\"><span class=\"prose\">{node_label}</span>\
+            "<li class=\"node\" id=\"{}\" data-node=\"{}\"><button class=\"node-select\" type=\"button\" data-select-node=\"{}\" data-selection-rationale=\"{}\" aria-controls=\"graph-inspector\">{node_label}</button>\
             <small class=\"prose\">{node_why}</small><code class=\"technical\">@{}: {} = {}({})</code></li>",
             escaped(&node_dom_id(&module.name, &body.function, &node.id)),
             escaped(&address),
+            escaped(&address),
+            escaped(&node_why),
             escaped(&node.id),
             escaped(&node.result_type),
             call_target_html(
@@ -509,12 +511,17 @@ fn function_html(
             return_barrier_html(html, snapshot, &address);
             html.push_str("</ol><div class=\"data\"><p>Values and dependencies</p><ol>");
             for node in ordered_nodes(body) {
+                let node_address = format!("{}::{name}::{}", module.name, node.id);
+                let node_label = label(context, &module.name, &format!("{name}/@{}", node.id));
+                let node_why = rationale(context, &module.name, &format!("{name}/@{}", node.id));
                 let _ = write!(
                     html,
-                    "<li id=\"{}\" data-node=\"{}\">{}<span class=\"technical\"> — inputs: {}; after: {}</span></li>",
+                    "<li id=\"{}\" data-node=\"{}\"><button class=\"node-select\" type=\"button\" data-select-node=\"{}\" data-selection-rationale=\"{}\" aria-controls=\"graph-inspector\">{}</button><span class=\"technical\"> — inputs: {}; after: {}</span></li>",
                     escaped(&data_node_dom_id(&module.name, name, &node.id)),
-                    escaped(&format!("{}::{name}::{}", module.name, node.id)),
-                    label(context, &module.name, &format!("{name}/@{}", node.id)),
+                    escaped(&node_address),
+                    escaped(&node_address),
+                    escaped(&node_why),
+                    node_label,
                     escaped(&node.arguments.join(", ")),
                     escaped(&node.after.join(", "))
                 );
@@ -548,11 +555,11 @@ pub fn render(project: &Project, snapshot: &ProjectSnapshot, notes: &[Note]) -> 
 :root{color-scheme:dark;font:16px/1.5 system-ui,sans-serif;background:#101722;color:#e9edf5}
 body{max-width:1080px;margin:auto;padding:2rem}h1{margin:0 0 .3rem}header p{color:#aeb8c8}
 nav{display:flex;gap:.6rem;flex-wrap:wrap;margin:1.5rem 0}button{background:#273449;color:inherit;border:1px solid #62748e;border-radius:.5rem;padding:.55rem .9rem;cursor:pointer}
-button[aria-pressed=true]{border-color:#8fdcd7;background:#22545c}label.search{display:flex;align-items:center;gap:.5rem}input[type=search]{background:#101722;color:inherit;border:1px solid #62748e;border-radius:.4rem;padding:.55rem}details{border:1px solid #42516a;border-radius:.65rem;margin:.8rem 0;padding:.8rem 1rem;background:#182438}
-summary{cursor:pointer;font-size:1.15rem;font-weight:650}.function{margin-left:1rem;background:#1e2e41}.node{padding:.7rem;margin:.5rem 0;background:#24344a;border-left:3px solid #8fdcd7;border-radius:.3rem}
+button[aria-pressed=true]{border-color:#8fdcd7;background:#22545c}button.node-select{display:block;text-align:left;font:inherit;background:transparent;border:0;padding:0;color:inherit}button.node-select:focus-visible{outline:2px solid #8fdcd7;outline-offset:3px}label.search{display:flex;align-items:center;gap:.5rem}input[type=search]{background:#101722;color:inherit;border:1px solid #62748e;border-radius:.4rem;padding:.55rem}details{border:1px solid #42516a;border-radius:.65rem;margin:.8rem 0;padding:.8rem 1rem;background:#182438}
+summary{cursor:pointer;font-size:1.15rem;font-weight:650}.function{margin-left:1rem;background:#1e2e41}.node{padding:.7rem;margin:.5rem 0;background:#24344a;border-left:3px solid #8fdcd7;border-radius:.3rem}#graph-inspector{border:1px solid #62748e;border-radius:.6rem;padding:.7rem 1rem;margin:.8rem 0;background:#182438}#graph-inspector h2{font-size:1rem;margin:.1rem 0 .4rem}
 small{display:block;color:#b7c2d2}.unverified{font-size:.7em;color:#ffd08a;margin-left:.5em}.stale{font-size:.7em;color:#ff9a9a;margin-left:.5em}.technical{display:none;color:#9ed7ee;white-space:pre-wrap;overflow-wrap:anywhere}
 body[data-mode="details"] .technical{display:block}body[data-projection="flow"] .data,body[data-projection="data"] .flow{display:none}
-code{font:14px/1.5 ui-monospace,monospace}ol{padding-left:1.5rem}
+code{font:14px/1.5 ui-monospace,monospace}ol{padding-left:1.5rem}[hidden]{display:none!important}
 </style></head><body data-mode="prose" data-projection="flow"><header><h1>AgentLang</h1><p>Project overview · choose a module to explore</p></header>
 <nav aria-label="Graph controls"><label class="search">Search <input id="graph-search" type="search" aria-label="Search by title or symbol"></label>
 <span id="search-status" role="status" aria-live="polite"></span>
@@ -562,7 +569,10 @@ code{font:14px/1.5 ui-monospace,monospace}ol{padding-left:1.5rem}
 <button type="button" data-set-mode="prose" aria-pressed="true">Explanations only</button>
 <button type="button" data-set-mode="details" aria-pressed="false">Explanations + code and details</button>
 <button type="button" data-set-projection="flow" aria-pressed="true">Flow</button>
-<button type="button" data-set-projection="data" aria-pressed="false">Data</button></nav><main>"#,
+<button type="button" data-set-projection="data" aria-pressed="false">Data</button></nav><main>
+<aside id="graph-inspector" aria-labelledby="inspector-heading" aria-live="polite"><h2 id="inspector-heading">Selection</h2>
+<p id="inspector-title">Select a graph block.</p><p id="inspector-rationale"></p>
+<pre id="inspector-technical" class="technical" hidden><code></code></pre></aside>"#,
     );
     for module in project.modules.values() {
         let _ = write!(
@@ -588,6 +598,7 @@ for(const button of document.querySelectorAll('button[data-set-mode],button[data
   document.body.dataset[group]=button.dataset[group==='mode'?'setMode':'setProjection'];
   for(const peer of document.querySelectorAll('button[data-set-'+group+']'))
    peer.setAttribute('aria-pressed',String(peer===button));
+  if(group==='mode') updateInspector();
  });
 }
 const upButton=document.getElementById('graph-up');
@@ -665,6 +676,28 @@ if(location.hash){
  restoreLocation(routeAnchors[0]);
 }
 updateNavigationControls();
+const inspectorTitle=document.getElementById('inspector-title');
+const inspectorRationale=document.getElementById('inspector-rationale');
+const inspectorTechnical=document.getElementById('inspector-technical');
+const inspectorCode=inspectorTechnical.querySelector('code');
+let selectedButton=null;
+function updateInspector(){
+ inspectorTechnical.hidden=!selectedButton||document.body.dataset.mode!=='details';
+ if(!selectedButton){inspectorTitle.textContent='Select a graph block.';inspectorRationale.textContent='';inspectorCode.textContent='';return;}
+ const node=selectedButton.closest('[data-node]');
+ inspectorTitle.textContent=selectedButton.textContent.trim();
+ inspectorRationale.textContent=selectedButton.dataset.selectionRationale||'No current explanation is available.';
+ inspectorCode.textContent=node?.querySelector(':scope > .technical')?.textContent.trim()??'';
+}
+for(const button of document.querySelectorAll('button[data-select-node]')){
+ button.setAttribute('aria-pressed','false');
+ button.addEventListener('click',()=>{
+  selectedButton=button;
+  for(const peer of document.querySelectorAll('button[data-select-node]'))
+   peer.setAttribute('aria-pressed',String(peer===button));
+  updateInspector();
+ });
+}
 const search=document.getElementById('graph-search');
 const searchStatus=document.getElementById('search-status');
 let openBeforeSearch=null;
