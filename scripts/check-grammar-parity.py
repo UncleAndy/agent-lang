@@ -80,6 +80,56 @@ def main() -> int:
         parser_02.parse(source)
         check_cli(options.al, path, accepted=True)
 
+    v02_scalar_rel = """agentlang 0.2;
+module rel;
+external insert() -> Result<U64, Unit> !{write(rows)} stable once;
+fn query() -> Result<U64, Unit> !{write(rows)} domain relational {
+    @count: Result<U64, Unit> = rel::insert();
+    return @count;
+}
+"""
+    v02_scalar_app = """agentlang 0.2;
+module app;
+fn run() -> Result<U64, Unit> !{write(rel::rows)} {
+    @before: U64 = core::add(1u64, 1u64);
+    @count: Result<U64, Unit> = rel::query() transfer scalar after @before;
+    return @count;
+}
+"""
+    parser_02.parse(v02_scalar_rel)
+    parser_02.parse(v02_scalar_app)
+    with tempfile.TemporaryDirectory(prefix="agentlang-scalar-transfer-v02-") as directory:
+        project = Path(directory)
+        source_root = project / "src"
+        source_root.mkdir()
+        (project / "AgentLang.toml").write_text(
+            '[project]\nlanguage = "0.2"\nsources = ["src"]\n', encoding="utf-8"
+        )
+        (source_root / "rel.al").write_text(v02_scalar_rel, encoding="utf-8")
+        (source_root / "app.al").write_text(v02_scalar_app, encoding="utf-8")
+        check_cli(options.al, project, accepted=True)
+
+    v01_scalar = """agentlang 0.1;
+module legacy;
+external count() -> Result<U64, Unit> !pure stable once;
+fn run() -> Result<U64, Unit> !pure {
+    @count: Result<U64, Unit> = count() transfer scalar;
+    return @count;
+}
+"""
+    if not rejects_lark(parser, v01_scalar):
+        raise AssertionError("v0.1 grammar accepted transfer scalar")
+    with tempfile.TemporaryDirectory(prefix="agentlang-scalar-transfer-v01-") as directory:
+        project = Path(directory)
+        source_root = project / "src"
+        source_root.mkdir()
+        (project / "AgentLang.toml").write_text(
+            '[project]\nlanguage = "0.1"\nsources = ["src"]\n', encoding="utf-8"
+        )
+        (source_root / "legacy.al").write_text(v01_scalar, encoding="utf-8")
+        if cli_accepts(options.al, project):
+            raise AssertionError("executable parser accepted transfer scalar in v0.1")
+
     v01_domain_mutation = v02_examples[0].read_text(encoding="utf-8").replace(
         "agentlang 0.2;", "agentlang 0.1;", 1
     )
@@ -114,7 +164,7 @@ def main() -> int:
         f"1 nested callback expression + 1 constructor expression + "
         f"{len(split_sources)} split modules + {len(v02_examples)} v0.2 module accepted; "
         f"{len(mutations)} negative mutations rejected by both; "
-        "v0.1 rejects the v0.2 domain clause"
+        "v0.1 rejects domain and scalar-transfer syntax; v0.2 accepts scalar transfer"
     )
     return 0
 

@@ -1,6 +1,6 @@
 use al_core::{
-    DeclarationAddress, ExecutionDomain, FunctionAddress, NodeAddress, SnapshotEdgeKind, callers,
-    impact, load_project, project_snapshot,
+    DeclarationAddress, ExecutionDomain, FunctionAddress, NodeAddress, SnapshotEdgeKind,
+    TransferKind, callers, impact, load_project, project_snapshot,
 };
 use std::fs;
 use std::path::Path;
@@ -393,6 +393,7 @@ fn explicit_relational_materialization_creates_a_transfer_point() {
     assert_eq!(transfer.from.function.function, "query");
     assert_eq!(transfer.to.function.function, "run");
     assert!(transfer.value_type.contains("List<U64>"));
+    assert_eq!(transfer.kind, TransferKind::MaterializedRows);
 }
 
 #[test]
@@ -492,6 +493,217 @@ fn compute_call_rejects_unbridged_relational_scalar_result() {
         diagnostic.message.contains("scalar result"),
         "{diagnostic:?}"
     );
+}
+
+#[test]
+fn compute_call_accepts_explicit_u64_scalar_result_transfer() {
+    let dir = fixture();
+    fs::write(
+        dir.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.2\"\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/rel.al"),
+        r#"agentlang 0.2;
+module rel;
+external insert() -> Result<U64, Unit> !{write(rows)} stable once;
+fn query() -> Result<U64, Unit> !{write(rows)} domain relational {
+    @count: Result<U64, Unit> = rel::insert();
+    return @count;
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/app.al"),
+        r#"agentlang 0.2;
+module app;
+fn run() -> Result<U64, Unit> !{write(rel::rows)} {
+    @before: U64 = core::add(1u64, 1u64);
+    @count: Result<U64, Unit> = rel::query() transfer scalar after @before;
+    return @count;
+}
+"#,
+    )
+    .unwrap();
+
+    let project = load_project(dir.path()).unwrap();
+    let snapshot = project_snapshot(&project).unwrap();
+    assert_eq!(snapshot.execution.transfer_points.len(), 1);
+    let transfer = &snapshot.execution.transfer_points[0];
+    assert_eq!(transfer.source.function.function, "run");
+    assert_eq!(transfer.source.node_id, "count");
+    assert_eq!(transfer.from.function.function, "query");
+    assert_eq!(transfer.to.function.function, "run");
+    assert_eq!(transfer.value_type, "Result<U64, Unit>");
+    assert_eq!(transfer.kind, TransferKind::ScalarResult);
+}
+
+#[test]
+fn scalar_result_transfer_rejects_non_u64_payload() {
+    let dir = fixture();
+    fs::write(
+        dir.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.2\"\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/rel.al"),
+        r#"agentlang 0.2;
+module rel;
+external aggregate() -> Result<Bool, Unit> !pure stable once;
+fn query() -> Result<Bool, Unit> !pure domain relational {
+    @value: Result<Bool, Unit> = rel::aggregate();
+    return @value;
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/app.al"),
+        r#"agentlang 0.2;
+module app;
+fn run() -> Result<Bool, Unit> !pure {
+    @value: Result<Bool, Unit> = rel::query() transfer scalar;
+    return @value;
+}
+"#,
+    )
+    .unwrap();
+
+    let error = load_project(dir.path()).unwrap_err();
+    let diagnostic = error
+        .diagnostic()
+        .expect("structured scalar-transfer diagnostic");
+    assert_eq!(diagnostic.reason_code, "AL4002");
+    assert_eq!(diagnostic.node_id.as_deref(), Some("value"));
+    assert_eq!(diagnostic.related.len(), 1);
+    assert!(diagnostic.message.contains("U64"), "{diagnostic:?}");
+}
+
+#[test]
+fn scalar_result_transfer_rejects_optional_and_list_payloads() {
+    for payload in ["Option<U64>", "List<U64>"] {
+        let dir = fixture();
+        fs::write(
+            dir.path().join("AgentLang.toml"),
+            r#"[project]
+language = "0.2"
+sources = ["src"]
+"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("src/rel.al"),
+            format!(
+                r#"agentlang 0.2;
+module rel;
+opaque Option;
+external fetch() -> Result<{payload}, Unit> !pure stable once;
+fn query() -> Result<{payload}, Unit> !pure domain relational {{
+    @value: Result<{payload}, Unit> = rel::fetch();
+    return @value;
+}}
+"#
+            ),
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("src/app.al"),
+            format!(
+                r#"agentlang 0.2;
+module app;
+opaque Option;
+fn run() -> Result<{payload}, Unit> !pure {{
+    @value: Result<{payload}, Unit> = rel::query() transfer scalar;
+    return @value;
+}}
+"#
+            ),
+        )
+        .unwrap();
+
+        let error = load_project(dir.path()).unwrap_err().to_string();
+        assert!(
+            error.contains("AL4002"),
+            "{payload} should not be scalar-transferable: {error}"
+        );
+    }
+}
+
+#[test]
+fn scalar_result_transfer_rejects_v01_source() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        r#"agentlang 0.1;
+module a;
+external scalar() -> Result<U64, Unit> !pure stable once;
+fn run() -> Result<U64, Unit> !pure {
+    @value: Result<U64, Unit> = scalar() transfer scalar;
+    return @value;
+}
+"#,
+    )
+    .unwrap();
+
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("0.2"),
+        "v0.1 must reject transfer scalar as a v0.2 feature: {error}"
+    );
+}
+
+#[test]
+fn scalar_result_transfer_rejects_relational_caller() {
+    let dir = fixture();
+    fs::write(
+        dir.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.2\"\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/rel.al"),
+        r#"agentlang 0.2;
+module rel;
+external insert() -> Result<U64, Unit> !{write(rows)} stable once;
+fn query() -> Result<U64, Unit> !{write(rows)} domain relational {
+    @value: Result<U64, Unit> = rel::insert() transfer scalar;
+    return @value;
+}
+"#,
+    )
+    .unwrap();
+
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("AL4002"), "unexpected diagnostic: {error}");
+}
+
+#[test]
+fn scalar_result_transfer_rejects_same_domain_call() {
+    let dir = fixture();
+    fs::write(
+        dir.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.2\"\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/app.al"),
+        r#"agentlang 0.2;
+module app;
+external scalar() -> Result<U64, Unit> !pure stable once;
+fn run() -> Result<U64, Unit> !pure {
+    @value: Result<U64, Unit> = scalar() transfer scalar;
+    return @value;
+}
+"#,
+    )
+    .unwrap();
+
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("AL4002"), "unexpected diagnostic: {error}");
 }
 
 #[test]
@@ -1989,7 +2201,7 @@ fn binary_numeric_accepts_projected_record_field() {
 fn binary_numeric_rejects_callback() {
     let dir = fixture();
     write_manifest(dir.path(), "\"src\"", None);
-    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn run(n: Nat) -> Nat !pure { @v: Nat = core::add(n, n) with keep; return @v; }\n").unwrap();
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nfn keep(value: Nat) -> Nat !pure { return value; }\nfn run(n: Nat) -> Nat !pure { @v: Nat = core::add(n, n, &keep); return @v; }\n").unwrap();
     let error = load_project(dir.path()).unwrap_err().to_string();
     assert!(
         error.contains("callback") || error.contains("type mismatch"),

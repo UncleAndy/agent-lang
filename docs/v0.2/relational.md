@@ -26,7 +26,13 @@ A logical schema names relations, row types, nullable columns, primary and candi
 
 The first implementation must support selection, projection, basic joins, filtering, ordering, limits and all three mutation forms. Grouping, aggregates and distinct have a place in the model; mark unsupported nodes explicitly until implemented. There is no requirement that a backend implement every SQL feature.
 
-A read such as `scan → filter → order_by → limit → collect` should produce one parameterized database statement. `collect` transfers the selected rows, not the whole table. For a call that returns a scalar or a write count, declare a scalar result boundary instead. No implicit per-row host callback is allowed.
+A read such as `scan → filter → order_by → limit → collect` should produce one parameterized database statement. `collect` transfers the selected rows, not the whole table. For a scalar result or write count, declare the accepted [`transfer scalar` boundary](scalar-boundary.md) on the compute-side call node. No implicit per-row host callback is allowed.
+
+## 2.1 Scalar result boundary
+
+`transfer scalar` is restricted initially to a direct compute-to-relational call returning `Result<U64, E>` with no callback arguments. It is not a general plan or row materialization operation: `rel::collect` remains the explicit path for `Result<List<T>, E>`. `Result<Option<S>, E>` is deferred, and the clause never means “take the first row.” The relational function must have exact-one scalar semantics, and the selected backend must provide checked, lossless mappings for arguments, `U64` and typed error `E`.
+
+The current partial checker validates call placement and return-type shape and records a scalar transfer point, but does not yet prove exact-one provenance, validate provider codecs or execute the boundary. A passing static check is not backend conformance. See the [accepted boundary specification](scalar-boundary.md).
 
 ## 3. Meaning must survive translation
 

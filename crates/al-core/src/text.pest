@@ -19,7 +19,8 @@ effects = { "!" ~ ("pure" | ("{" ~ effect ~ ("," ~ effect)* ~ "}")) }
 effect = { ("read" | "write" | "observe") ~ "(" ~ path ~ ")" }
 behavior = { ("stable" | "variable") ~ ("once" | "idempotent") }
 contract = { ("requires" | "ensures") ~ expr ~ ";" }
-node = { label ~ ":" ~ ty ~ "=" ~ call ~ ("after" ~ label ~ ("," ~ label)*)? ~ ";" }
+node = { label ~ ":" ~ ty ~ "=" ~ call ~ scalar_transfer? ~ ("after" ~ label ~ ("," ~ label)*)? ~ ";" }
+scalar_transfer = { "transfer" ~ "scalar" }
 call = { path ~ "(" ~ (argument ~ ("," ~ argument)*)? ~ ")" }
 argument = _{ callback | expr }
 callback = { "&" ~ path }

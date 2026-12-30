@@ -151,12 +151,19 @@ pub struct CallSiteSpecialization {
     pub target_region: Option<RegionAddress>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransferKind {
+    MaterializedRows,
+    ScalarResult,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransferPoint {
     pub source: NodeAddress,
     pub from: RegionAddress,
     pub to: RegionAddress,
     pub value_type: String,
+    pub kind: TransferKind,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

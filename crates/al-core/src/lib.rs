@@ -127,6 +127,7 @@ pub struct GraphNode {
     pub id: String,
     pub result_type: String,
     pub callee: String,
+    pub scalar_transfer: bool,
     pub argument_count: usize,
     pub argument_values: Vec<String>,
     pub argument_calls: Vec<Option<GraphNode>>,
@@ -233,7 +234,7 @@ pub fn semantic_revision(module: &Module) -> String {
                 .map(|value| canonical_expression(value))
                 .collect::<Vec<_>>();
             canonical.push_str(&format!(
-                "node {} {} {} arity={} args={:?} vals={:?} callbacks={:?} after={:?}\n",
+                "node {} {} {} arity={} args={:?} vals={:?} callbacks={:?} after={:?}{}\n",
                 node.id,
                 node.result_type,
                 node.callee,
@@ -241,7 +242,12 @@ pub fn semantic_revision(module: &Module) -> String {
                 node.arguments,
                 argument_values,
                 node.callbacks,
-                node.after
+                node.after,
+                if node.scalar_transfer {
+                    " transfer=scalar"
+                } else {
+                    ""
+                }
             ));
         }
         canonical.push_str(&format!(
@@ -1031,6 +1037,7 @@ fn parse_expression_calls(
         id: format!("__return_{}", callee_name.replace("::", "_")),
         result_type,
         callee: callee_name,
+        scalar_transfer: false,
         argument_count: argument_values.len(),
         argument_values,
         argument_calls,
@@ -1059,6 +1066,7 @@ fn parse_graph_node(pair: pest::iterators::Pair<Rule>) -> Result<GraphNode, Stri
     let mut labels = Vec::new();
     let mut result_type = None;
     let mut callee = None;
+    let mut scalar_transfer = false;
     let mut argument_count = 0;
     let mut argument_values = Vec::new();
     let mut argument_calls = Vec::new();
@@ -1098,6 +1106,7 @@ fn parse_graph_node(pair: pest::iterators::Pair<Rule>) -> Result<GraphNode, Stri
                     .collect();
                 argument_count = argument_values.len();
             }
+            Rule::scalar_transfer => scalar_transfer = true,
             _ => {}
         }
     }
@@ -1108,6 +1117,7 @@ fn parse_graph_node(pair: pest::iterators::Pair<Rule>) -> Result<GraphNode, Stri
         id: labels.remove(0),
         result_type: result_type.ok_or_else(|| "node is missing its result type".to_string())?,
         callee: callee.ok_or_else(|| "node is missing its call".to_string())?,
+        scalar_transfer,
         argument_count,
         argument_values,
         argument_calls,
@@ -4021,11 +4031,78 @@ fn is_relationally_specializable_boolean_projection(
     }
 }
 
+fn scalar_transfer_return_supported(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    return_type: &str,
+) -> bool {
+    generic_type_arguments(return_type, "Result")
+        .filter(|parts| parts.len() == 2)
+        .is_some_and(|parts| canonical_type(modules, &module.name, parts[0]) == "U64")
+}
+
+fn validate_scalar_transfer_call(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    body: &FunctionBody,
+    node: &GraphNode,
+    caller_domain: ExecutionDomain,
+) -> Result<(), Error> {
+    if module.language != "0.2" {
+        return Err(Error::Diagnostic(Box::new(Diagnostic {
+            reason_code: "AL4002".into(),
+            message: "transfer scalar is available only in AgentLang 0.2".into(),
+            primary: DiagnosticLocation {
+                path: module.path.clone(),
+                span: node.source_span.clone(),
+            },
+            symbol_path: Some(format!("{}::{}", module.name, body.function)),
+            node_id: Some(node.id.clone()),
+            related: Vec::new(),
+        })));
+    }
+    let target = function_body_for(modules, module, &node.callee);
+    let valid = caller_domain == ExecutionDomain::Compute
+        && node.callbacks.is_empty()
+        && target
+            .as_ref()
+            .is_some_and(|(target_module, signature, target_body)| {
+                body_execution_domain(target_module, target_body) == ExecutionDomain::Relational
+                    && scalar_transfer_return_supported(modules, target_module, &signature.returns)
+            });
+    if valid {
+        return Ok(());
+    }
+
+    let related = target
+        .as_ref()
+        .map(|(target_module, _, target_body)| DiagnosticLocation {
+            path: target_module.path.clone(),
+            span: target_body.source_span.clone(),
+        })
+        .into_iter()
+        .collect();
+    Err(Error::Diagnostic(Box::new(Diagnostic {
+        reason_code: "AL4002".into(),
+        message: "scalar transfer requires a compute-to-relational call returning Result<U64, E> with no callback arguments".into(),
+        primary: DiagnosticLocation {
+            path: module.path.clone(),
+            span: node.source_span.clone(),
+        },
+        symbol_path: Some(format!("{}::{}", module.name, body.function)),
+        node_id: Some(node.id.clone()),
+        related,
+    })))
+}
+
 fn validate_cross_domain_boundaries(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
     for module in modules.values() {
         for body in &module.bodies {
             let caller_domain = body_execution_domain(module, body);
             for node in body_call_nodes(body) {
+                if node.scalar_transfer {
+                    validate_scalar_transfer_call(modules, module, body, node, caller_domain)?;
+                }
                 for callee in std::iter::once(&node.callee).chain(node.callbacks.iter()) {
                     let Some((target_module, signature, target_body)) =
                         function_body_for(modules, module, callee)
@@ -4105,7 +4182,7 @@ fn validate_cross_domain_boundaries(modules: &BTreeMap<String, Module>) -> Resul
                         Some(
                             "a list returned from a relational region requires explicit rel::collect materialization",
                         )
-                    } else if !returned_list {
+                    } else if !returned_list && !node.scalar_transfer {
                         Some(
                             "a scalar result from a relational region requires an explicit bridge declaration",
                         )
@@ -4186,6 +4263,43 @@ fn index_domain_specializations(snapshot: &mut ProjectSnapshot) {
 
 fn index_domain_transfers(project: &Project, snapshot: &mut ProjectSnapshot) {
     let mut transfers = Vec::new();
+    for module in project.modules.values() {
+        for body in &module.bodies {
+            let caller_domain = body_execution_domain(module, body);
+            if caller_domain != ExecutionDomain::Compute {
+                continue;
+            }
+            let to = RegionAddress {
+                function: FunctionAddress {
+                    module_path: module.name.clone(),
+                    function: body.function.clone(),
+                },
+            };
+            for node in body.nodes.iter().filter(|node| node.scalar_transfer) {
+                let Some((target_module, signature, target_body)) =
+                    function_body_for(&project.modules, module, &node.callee)
+                else {
+                    continue;
+                };
+                let from = RegionAddress {
+                    function: FunctionAddress {
+                        module_path: target_module.name.clone(),
+                        function: target_body.function.clone(),
+                    },
+                };
+                transfers.push(TransferPoint {
+                    source: NodeAddress {
+                        function: to.function.clone(),
+                        node_id: node.id.clone(),
+                    },
+                    from,
+                    to: to.clone(),
+                    value_type: canonical_type_for_module(&signature.returns, &target_module.name),
+                    kind: TransferKind::ScalarResult,
+                });
+            }
+        }
+    }
     for call_site in &snapshot.execution.call_sites {
         let Some(from) = call_site.target_region.as_ref() else {
             continue;
@@ -4241,6 +4355,7 @@ fn index_domain_transfers(project: &Project, snapshot: &mut ProjectSnapshot) {
                 function: call_site.call_site.function.clone(),
             },
             value_type: canonical_type_for_module(&signature.returns, &target_module.name),
+            kind: TransferKind::MaterializedRows,
         });
     }
     snapshot.execution.transfer_points = transfers;

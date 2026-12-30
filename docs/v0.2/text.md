@@ -1,6 +1,6 @@
 # Text, navigation and review across domains
 
-**Accepted 0.2 design.** The `domain compute` and `domain relational` clause syntax and placement shown here are accepted. The current parser implements those clauses and preserves 0.1 compatibility. The relational operators and schema fragments below remain design examples; they are not yet a runnable relational implementation.
+**Accepted 0.2 design.** The `domain compute` and `domain relational` clause syntax and placement, plus the `transfer scalar` call-site suffix, are accepted. The parser implements these forms and preserves 0.1 compatibility. The scalar boundary has partial static checking only; exact-one provenance and backend mappings are not proven and no runtime bridge exists. The relational operators and schema fragments below remain design examples; they are not yet a runnable relational implementation.
 
 ## Keep the query in its own module
 

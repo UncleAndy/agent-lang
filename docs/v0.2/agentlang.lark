@@ -16,7 +16,8 @@ access: "read" | "write" | "observe"
 behavior: ("stable" | "variable") ("once" | "idempotent")
 contract: ("requires" | "ensures") predicate ";"
 ?predicate: value | path "(" [predicate ("," predicate)*] ")"
-node: NODE ":" type "=" call ["after" NODE ("," NODE)*] ";"
+node: NODE ":" type "=" call [scalar_transfer] ["after" NODE ("," NODE)*] ";"
+scalar_transfer: "transfer" "scalar"
 call: path "(" [argument ("," argument)*] ")"
 ?argument: expr | callback
 callback: "&" path
