@@ -4,6 +4,86 @@ use al_view::{port_identity, render};
 use std::path::Path;
 
 #[test]
+fn data_projection_shows_execution_regions_and_scalar_transfer() {
+    let (_root, project) = transfer_project(SCALAR_RELATIONAL_SOURCE, SCALAR_COMPUTE_SOURCE);
+    let snapshot = project_snapshot(&project).unwrap();
+    let html = render(&project, &snapshot, &[]);
+
+    assert!(html.contains("data-domain=\"relational\""));
+    assert!(html.contains("data-domain=\"compute\""));
+    assert!(html.contains("data-transfer-kind=\"scalar-result\""));
+    assert!(html.contains("data-source=\"app::run::count\""));
+    assert!(html.contains("data-from=\"rel::query\""));
+    assert!(html.contains("data-to=\"app::run\""));
+    assert!(html.contains("data-transfer-type=\"Result&lt;U64, Unit&gt;\""));
+}
+
+#[test]
+fn data_projection_distinguishes_materialized_rows_transfer() {
+    let (_root, project) = transfer_project(ROWS_RELATIONAL_SOURCE, ROWS_COMPUTE_SOURCE);
+    let snapshot = project_snapshot(&project).unwrap();
+    let html = render(&project, &snapshot, &[]);
+
+    assert!(html.contains("data-transfer-kind=\"materialized-rows\""));
+    assert!(html.contains("data-source=\"rel::query::rows\""));
+    assert!(html.contains("data-from=\"rel::query\""));
+    assert!(html.contains("data-to=\"app::run\""));
+    assert!(html.contains("data-transfer-type=\"Result&lt;List&lt;U64&gt;, Unit&gt;\""));
+}
+
+fn transfer_project(
+    relational_source: &str,
+    compute_source: &str,
+) -> (tempfile::TempDir, al_core::Project) {
+    let root = tempfile::tempdir().unwrap();
+    let source_root = root.path().join("src");
+    std::fs::create_dir_all(&source_root).unwrap();
+    std::fs::write(
+        root.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.2\"\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    std::fs::write(source_root.join("rel.al"), relational_source).unwrap();
+    std::fs::write(source_root.join("app.al"), compute_source).unwrap();
+    let project = load_project(root.path()).unwrap();
+    (root, project)
+}
+
+const SCALAR_RELATIONAL_SOURCE: &str = r#"agentlang 0.2;
+module rel;
+external insert() -> Result<U64, Unit> !{write(rows)} stable once;
+fn query() -> Result<U64, Unit> !{write(rows)} domain relational {
+    @count: Result<U64, Unit> = rel::insert();
+    return @count;
+}
+"#;
+
+const SCALAR_COMPUTE_SOURCE: &str = r#"agentlang 0.2;
+module app;
+fn run() -> Result<U64, Unit> !{write(rel::rows)} {
+    @count: Result<U64, Unit> = rel::query() transfer scalar;
+    return @count;
+}
+"#;
+
+const ROWS_RELATIONAL_SOURCE: &str = r#"agentlang 0.2;
+module rel;
+external collect() -> Result<List<U64>, Unit> !{read(rows)} stable once;
+fn query() -> Result<List<U64>, Unit> !{read(rows)} domain relational {
+    @rows: Result<List<U64>, Unit> = rel::collect();
+    return @rows;
+}
+"#;
+
+const ROWS_COMPUTE_SOURCE: &str = r#"agentlang 0.2;
+module app;
+fn run() -> Result<List<U64>, Unit> !{read(rel::rows)} {
+    @rows: Result<List<U64>, Unit> = rel::query();
+    return @rows;
+}
+"#;
+
+#[test]
 fn details_mode_contains_exact_source_for_every_declaration() {
     let source_path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1/examples/order.al");

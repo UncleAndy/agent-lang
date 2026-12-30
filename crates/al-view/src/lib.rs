@@ -148,6 +148,28 @@ fn edge_kind_name(kind: SnapshotEdgeKind) -> &'static str {
     }
 }
 
+fn domain_name(domain: al_core::ExecutionDomain) -> &'static str {
+    match domain {
+        al_core::ExecutionDomain::Compute => "compute",
+        al_core::ExecutionDomain::Relational => "relational",
+    }
+}
+
+fn transfer_kind_name(kind: al_core::TransferKind) -> &'static str {
+    match kind {
+        al_core::TransferKind::MaterializedRows => "materialized-rows",
+        al_core::TransferKind::ScalarResult => "scalar-result",
+    }
+}
+
+fn function_identity(function: &FunctionAddress) -> String {
+    format!("{}::{}", function.module_path, function.function)
+}
+
+fn node_identity(node: &al_core::NodeAddress) -> String {
+    format!("{}::{}", function_identity(&node.function), node.node_id)
+}
+
 fn edges_html(html: &mut String, snapshot: &ProjectSnapshot, function: &FunctionAddress) {
     html.push_str("<ul class=\"edges technical\" aria-label=\"Graph edges\">");
     for edge in snapshot
@@ -161,7 +183,7 @@ fn edges_html(html: &mut String, snapshot: &ProjectSnapshot, function: &Function
 }
 
 fn edge_html(html: &mut String, function: &FunctionAddress, edge: &al_core::SnapshotEdge) {
-    let function_id = format!("{}::{}", function.module_path, function.function);
+    let function_id = function_identity(function);
     let kind = edge_kind_name(edge.kind);
     let _ = write!(
         html,
@@ -172,6 +194,73 @@ fn edge_html(html: &mut String, function: &FunctionAddress, edge: &al_core::Snap
         escaped(&edge.from),
         escaped(&edge.to)
     );
+}
+
+fn execution_region_description(region: &al_core::ExecutionRegion) -> String {
+    let domain = domain_name(region.domain);
+    let constraints = region
+        .domain_constraints
+        .iter()
+        .map(|domain| domain_name(*domain))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let effects = region
+        .transitive_effects
+        .iter()
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("Execution domain: {domain}; constraints: {constraints}; effects: {effects}")
+}
+
+fn execution_region_html(html: &mut String, region: &al_core::ExecutionRegion) {
+    let function = &region.address.function;
+    let domain = domain_name(region.domain);
+    let _ = write!(
+        html,
+        "<p class=\"domain technical\" data-function=\"{}\" data-domain=\"{domain}\">{}</p>",
+        escaped(&function_identity(function)),
+        escaped(&execution_region_description(region))
+    );
+}
+
+fn transfer_point_html(html: &mut String, transfer: &al_core::TransferPoint) {
+    let source = node_identity(&transfer.source);
+    let from = function_identity(&transfer.from.function);
+    let to = function_identity(&transfer.to.function);
+    let kind = transfer_kind_name(transfer.kind);
+    let _ = write!(
+        html,
+        "<p class=\"transfer technical\" data-transfer-kind=\"{kind}\" data-source=\"{}\" data-from=\"{}\" data-to=\"{}\" data-transfer-type=\"{}\">{kind}: {} → {} ({})</p>",
+        escaped(&source),
+        escaped(&from),
+        escaped(&to),
+        escaped(&transfer.value_type),
+        escaped(&from),
+        escaped(&to),
+        escaped(&transfer.value_type)
+    );
+}
+
+fn execution_details_html(
+    html: &mut String,
+    snapshot: &ProjectSnapshot,
+    function: &FunctionAddress,
+) {
+    let region_address = al_core::RegionAddress {
+        function: function.clone(),
+    };
+    if let Some(region) = snapshot.execution.regions.get(&region_address) {
+        execution_region_html(html, region);
+    }
+    for transfer in snapshot
+        .execution
+        .transfer_points
+        .iter()
+        .filter(|point| point.source.function == *function)
+    {
+        transfer_point_html(html, transfer);
+    }
 }
 
 fn callback_slots_html(html: &mut String, snapshot: &ProjectSnapshot, function: &FunctionAddress) {
@@ -267,6 +356,7 @@ fn function_html(html: &mut String, module: &Module, snapshot: &ProjectSnapshot,
             }
             html.push_str("</ol>");
             edges_html(html, snapshot, &address);
+            execution_details_html(html, snapshot, &address);
             html.push_str("</div>");
         }
         callback_slots_html(html, snapshot, &address);
