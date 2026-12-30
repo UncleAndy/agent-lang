@@ -79,6 +79,24 @@ pub fn validate_notes(project: &Project, notes: &[Note]) -> Vec<String> {
                 note.module, note.target, note.locale
             ));
         }
+        let metadata_fields = [
+            note.target.as_str(),
+            note.locale.as_str(),
+            note.author.as_str(),
+        ];
+        let prose_fields = [note.title.as_str(), note.why.as_str()];
+        let metadata_has_control = metadata_fields
+            .iter()
+            .any(|field| field.chars().any(char::is_control));
+        let prose_has_disallowed_control = prose_fields
+            .iter()
+            .any(|field| contains_disallowed_text_control(field));
+        if metadata_has_control || prose_has_disallowed_control {
+            warnings.push(format!(
+                "control character in note {}:{}",
+                note.module, note.target
+            ));
+        }
         let found = project.modules.get(&note.module).is_some_and(|module| {
             if note.target == "module" {
                 true
@@ -109,4 +127,10 @@ pub fn validate_notes(project: &Project, notes: &[Note]) -> Vec<String> {
         }
     }
     warnings
+}
+
+fn contains_disallowed_text_control(text: &str) -> bool {
+    text.chars().any(|character| {
+        character.is_control() && character != char::from(10) && character != char::from(9)
+    })
 }

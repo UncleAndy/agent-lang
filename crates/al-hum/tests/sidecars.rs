@@ -156,6 +156,31 @@ fn referenced_module_changes_make_notes_stale() {
 }
 
 #[test]
+fn note_control_characters_are_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("a.al");
+    fs::write(
+        &source,
+        "agentlang 0.1;\nmodule a;\nfn f() -> Unit !pure { return unit; }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("a.hum"),
+        "version = 1\nmodule = \"a\"\n[[note]]\ntarget = \"f\"\nlocale = \"en\"\nauthor = \"agent\"\ntitle = \"Function\"\nwhy = \"bad\\u0000text\"\n",
+    )
+    .unwrap();
+    let project = load_project(&source).unwrap();
+    let notes = load_notes(&project).unwrap();
+    let warnings = validate_notes(&project, &notes);
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.contains("control character")),
+        "{warnings:?}"
+    );
+}
+
+#[test]
 fn claimed_revision_is_accepted_when_current() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
@@ -173,4 +198,29 @@ fn claimed_revision_is_accepted_when_current() {
     let notes = al_hum::load_notes(&project).unwrap();
     let warnings = al_hum::validate_notes(&project, &notes);
     assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+#[test]
+fn note_metadata_rejects_newlines_while_explanation_allows_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("a.al");
+    fs::write(
+        &source,
+        "agentlang 0.1;\nmodule a;\nfn f() -> Unit !pure { return unit; }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("a.hum"),
+        "version = 1\nmodule = \"a\"\n[[note]]\ntarget = \"f\"\nlocale = \"en\\n\"\nauthor = \"agent\"\ntitle = \"Function\"\nwhy = \"First line\\nSecond line\"\n",
+    )
+    .unwrap();
+    let project = load_project(&source).unwrap();
+    let notes = load_notes(&project).unwrap();
+    let warnings = validate_notes(&project, &notes);
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.contains("control character")),
+        "{warnings:?}"
+    );
 }

@@ -137,7 +137,7 @@ why = "После удаления пробелов сообщение може�
 ```
 
 - [x] Record a semantic revision of each note against its target and the transitive closure of referenced modules. New notes without a revision are unverified. Warn on stale, orphaned and duplicate anchors; reject mismatched modules and malformed sidecars without silently reattaching notes.
-- [ ] Define markup validation, propose explicit mappings for renamed anchors, preserve human edits and show regenerated text as a separate diff.
+- [ ] Define explicit mappings for renamed anchors, preserve human edits and show regenerated text as a separate diff. Note text is plain text: HTML and Markdown are not interpreted; the viewer escapes content. `al notes check` reports disallowed control characters in note fields (line feed and tab are allowed in prose; metadata fields reject all control characters).
 - [ ] Put module and major block titles and short purposes from `.hum` directly on the first screen. Provide rationale on selection. Compute guard, type, contract and effect facts separately from the notes. Escape all content, render it as text, and do not load remote content. Human prose must not be required by semantic tools.
 
 **Gate:** `crates/al-hum/tests/sidecars.rs`. Edit only `.hum`, change locale, delete it and break its syntax. The viewer must change or warn; `al check`, the semantic snapshot and the backend input must stay identical. A separate `al notes check --strict` can fail documentation CI. Reuse a node ID for a different comparison and require a stale warning. Verify a human note survives regeneration.

@@ -72,6 +72,8 @@ Explanations are not executable specifications. If a note is missing or stale, m
 3. Follow `@source → @visible → @ordered → @page → @rows`. The first four describe plans. `collect` executes the read. Show the requested limit separately from the measured result size. With a build selected, link the generated SQL clauses to their source nodes. Without a build or database connection, keep the logical graph available.
 4. Switch back to **Explanations only** without losing the selected block. Follow a submission from validation to saving the message. The diagram should make it clear that only a confirmed save leads to success, even without exposing the transaction syntax.
 
+Sidecar `title` and `why` values are plain text, not HTML or Markdown. The viewer renders them as text and escapes markup characters; tags and links are never interpreted or fetched. Prose fields may use line feeds and tabs; metadata fields reject all control characters. Other disallowed control characters are reported by `al notes check` and fail strict note validation. Explanations remain display-only and cannot affect semantic checking or generated program inputs.
+
 ## What counts as evidence
 
 The proof-of-concept exercise is an **example implementation of an HTTP server with a guestbook**. Build the same application graph against both database targets. Verify its behavior through a browser, then use the graph to explain which rule controls visibility. Keep the engine comparison, human navigation exercise, agent editing trial and cross-language provider experiment as separate results. This is an acceptance scenario, not a claim that a server or editor is available.
