@@ -131,7 +131,7 @@ fn initial_hash_restores_saved_view_or_infers_data_projection_for_ports() {
         )
     );
     assert!(html.contains("initialTarget?.matches('[data-port]')"));
-    assert!(html.contains("restoreRouteView(routeViews[0],initialAnchor);"));
+    assert!(html.contains("restoreRouteView(routeViews[routeIndex],initialAnchor);"));
     assert!(html.contains("routeStateIndex<routeAnchors.length"));
     assert!(html.contains("routeAnchors[routeStateIndex]===event.state.anchor"));
 }
@@ -473,6 +473,22 @@ fn browser_history_restores_the_projection_saved_for_each_route_entry() {
     assert!(html.contains("routeProjections.push(document.body.dataset.projection)"));
     assert!(html.contains("routeProjections[routeIndex]=event.state.projection"));
     assert!(html.contains("restoreProjection(view.projection??routeProjections[routeIndex])"));
+}
+
+#[test]
+fn browser_history_serializes_and_restores_the_route_stack() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let html = render_project(&project, &load_notes(&project).unwrap());
+
+    assert!(html.contains("function routeHistoryState(anchor,index)"));
+    assert!(html.contains("routeAnchors:[...routeAnchors]"));
+    assert!(html.contains("routeProjections:[...routeProjections]"));
+    assert!(html.contains("routeViews:routeViews.map(view=>view?{...view}:view)"));
+    assert!(html.contains("routeAnchors=[...event.state.routeAnchors]"));
+    assert!(html.contains(
+        "history.replaceState(routeHistoryState(routeAnchors[previousIndex],previousIndex)"
+    ));
 }
 
 #[test]

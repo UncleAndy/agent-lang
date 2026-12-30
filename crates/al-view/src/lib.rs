@@ -653,12 +653,32 @@ function captureRouteView(){
   scrollY:window.scrollY
  };
 }
+function routeHistoryState(anchor,index){
+ return {
+  ...history.state,
+  anchor,
+  routeIndex:index,
+  ...routeViews[index],
+  routeAnchors:[...routeAnchors],
+  routeProjections:[...routeProjections],
+  routeViews:routeViews.map(view=>view?{...view}:view)
+ };
+}
+function hasRouteHistoryState(state){
+ const anchors=state?.routeAnchors;
+ const projections=state?.routeProjections;
+ const views=state?.routeViews;
+ const index=state?.routeIndex;
+ return Array.isArray(anchors)&&anchors.length>0&&Array.isArray(projections)&&Array.isArray(views)&&
+  anchors.length===projections.length&&anchors.length===views.length&&Number.isInteger(index)&&
+  index>=0&&index<anchors.length&&anchors[index]===state.anchor&&views.every(view=>view&&typeof view==='object');
+}
 function saveCurrentRouteView(){
  if(routeIndex<0)return;
  const view=captureRouteView();
  routeViews[routeIndex]=view;
  routeProjections[routeIndex]=view.projection;
- history.replaceState({...history.state,...view,anchor:routeAnchors[routeIndex],routeIndex},'',location.hash);
+ history.replaceState(routeHistoryState(routeAnchors[routeIndex],routeIndex),'',location.hash);
 }
 function restoreProjection(projection){
  if(projection!=='flow'&&projection!=='data')return;
@@ -740,12 +760,13 @@ function replaceCurrentRoute(anchor){
  routeAnchors=routeAnchors.slice(0,routeIndex+1);
  routeProjections=routeProjections.slice(0,routeIndex+1);
  routeViews=routeViews.slice(0,routeIndex+1);
- history.replaceState({anchor,routeIndex,...routeViews[routeIndex]},'', '#'+anchor);
+ history.replaceState(routeHistoryState(anchor,routeIndex),'','#'+anchor);
  updateNavigationControls();
 }
 function navigateTo(anchor){
  if(!anchor)return;
  saveCurrentRouteView();
+ const previousIndex=routeIndex;
  routeAnchors=routeAnchors.slice(0,routeIndex+1);
  routeProjections=routeProjections.slice(0,routeIndex+1);
  routeViews=routeViews.slice(0,routeIndex+1);
@@ -753,7 +774,9 @@ function navigateTo(anchor){
  routeProjections.push(document.body.dataset.projection);
  routeIndex=routeAnchors.length-1;
  routeViews.push({projection:routeProjections[routeIndex],expanded:[],scrollX:window.scrollX,scrollY:window.scrollY});
- history.pushState({anchor,routeIndex,...routeViews[routeIndex]},'', '#'+anchor);
+ if(previousIndex>=0)
+  history.replaceState(routeHistoryState(routeAnchors[previousIndex],previousIndex),'','#'+routeAnchors[previousIndex]);
+ history.pushState(routeHistoryState(anchor,routeIndex),'','#'+anchor);
  restoreLocation(anchor);
  saveCurrentRouteView();
  updateNavigationControls();
@@ -775,7 +798,22 @@ forwardButton.addEventListener('click',()=>history.forward());
 window.addEventListener('popstate',event=>{
  if(routeIndex>=0)routeViews[routeIndex]=captureRouteView();
  const routeStateIndex=event.state?.routeIndex;
- if(Number.isInteger(routeStateIndex)&&routeStateIndex>=0&&routeStateIndex<routeAnchors.length&&routeAnchors[routeStateIndex]===event.state.anchor){
+ if(hasRouteHistoryState(event.state)){
+  routeAnchors=[...event.state.routeAnchors];
+  routeProjections=[...event.state.routeProjections];
+  routeViews=event.state.routeViews.map(view=>({...view}));
+  routeIndex=routeStateIndex;
+  const savedView=routeViews[routeIndex];
+  routeProjections[routeIndex]=event.state.projection??routeProjections[routeIndex];
+  routeViews[routeIndex]={
+   ...savedView,
+   projection:event.state.projection??savedView.projection,
+   expanded:event.state.expanded??savedView.expanded??[],
+   scrollX:event.state.scrollX??savedView.scrollX??window.scrollX,
+   scrollY:event.state.scrollY??savedView.scrollY??window.scrollY
+  };
+  restoreRouteView(routeViews[routeIndex],event.state.anchor);
+ }else if(Number.isInteger(routeStateIndex)&&routeStateIndex>=0&&routeStateIndex<routeAnchors.length&&routeAnchors[routeStateIndex]===event.state.anchor){
   routeIndex=routeStateIndex;
   routeViews[routeIndex]=event.state;
   routeProjections[routeIndex]=event.state.projection??routeProjections[routeIndex]??document.body.dataset.projection;
@@ -949,12 +987,21 @@ if(location.hash){
  const initialState=history.state?.anchor===initialAnchor?history.state:null;
  const initialProjection=initialState?.projection??(
   initialAnchor.startsWith('node-data-')||initialTarget?.matches('[data-port]')?'data':'flow');
- routeAnchors=[initialAnchor];
- routeProjections=[initialProjection];
- routeIndex=0;
- routeViews=[initialState??{projection:initialProjection,expanded:[],scrollX:window.scrollX,scrollY:window.scrollY}];
- history.replaceState({...routeViews[0],anchor:initialAnchor,routeIndex},'',location.hash);
- restoreRouteView(routeViews[0],initialAnchor);
+ const initialStackValid=hasRouteHistoryState(initialState);
+ routeAnchors=initialStackValid?[...initialState.routeAnchors]:[initialAnchor];
+ routeProjections=initialStackValid?[...initialState.routeProjections]:[initialProjection];
+ routeViews=initialStackValid?initialState.routeViews.map(view=>({...view})):[initialState??{projection:initialProjection,expanded:[],scrollX:window.scrollX,scrollY:window.scrollY}];
+ routeIndex=initialStackValid?initialState.routeIndex:0;
+ routeProjections[routeIndex]=initialProjection;
+ routeViews[routeIndex]={
+  ...routeViews[routeIndex],
+  projection:initialProjection,
+  expanded:initialState?.expanded??routeViews[routeIndex].expanded??[],
+  scrollX:initialState?.scrollX??routeViews[routeIndex].scrollX??window.scrollX,
+  scrollY:initialState?.scrollY??routeViews[routeIndex].scrollY??window.scrollY
+ };
+ history.replaceState(routeHistoryState(initialAnchor,routeIndex),'',location.hash);
+ restoreRouteView(routeViews[routeIndex],initialAnchor);
  if(!initialState)restoreLocation(initialAnchor);
  saveCurrentRouteView();
 }
