@@ -774,17 +774,23 @@ backButton.addEventListener('click',()=>{saveCurrentRouteView();history.back();}
 forwardButton.addEventListener('click',()=>history.forward());
 window.addEventListener('popstate',event=>{
  if(routeIndex>=0)routeViews[routeIndex]=captureRouteView();
- if(Number.isInteger(event.state?.routeIndex)){
-  routeIndex=event.state.routeIndex;
+ const routeStateIndex=event.state?.routeIndex;
+ if(Number.isInteger(routeStateIndex)&&routeStateIndex>=0&&routeStateIndex<routeAnchors.length&&routeAnchors[routeStateIndex]===event.state.anchor){
+  routeIndex=routeStateIndex;
   routeViews[routeIndex]=event.state;
   routeProjections[routeIndex]=event.state.projection??routeProjections[routeIndex]??document.body.dataset.projection;
   restoreRouteView(event.state,event.state.anchor);
  }else if(location.hash){
-  routeAnchors=[location.hash.slice(1)];
-  routeProjections=[event.state?.projection??(routeAnchors[0].startsWith('node-data-')?'data':'flow')];
-  routeViews=[event.state??{projection:routeProjections[0],expanded:[],scrollX:window.scrollX,scrollY:window.scrollY}];
+  const anchor=location.hash.slice(1);
+  const target=document.getElementById(anchor);
+  const stateMatchesAnchor=event.state?.anchor===anchor;
+  const projection=stateMatchesAnchor&&event.state?.projection?event.state.projection:(
+   anchor.startsWith('node-data-')||target?.matches('[data-port]')?'data':'flow');
+  routeAnchors=[anchor];
+  routeProjections=[projection];
+  routeViews=[stateMatchesAnchor?{...event.state,projection}:{projection,expanded:[],scrollX:window.scrollX,scrollY:window.scrollY}];
   routeIndex=0;
-  restoreRouteView(routeViews[0],routeAnchors[0]);
+  restoreRouteView(routeViews[0],anchor);
  }else{
   routeAnchors=[];
   routeProjections=[];
@@ -938,13 +944,18 @@ window.addEventListener('scroll',()=>{
  requestAnimationFrame(()=>{routeSavePending=false;saveCurrentRouteView();});
 },{passive:true});
 if(location.hash){
- routeAnchors=[location.hash.slice(1)];
- routeProjections=[routeAnchors[0].startsWith('node-data-')?'data':'flow'];
+ const initialAnchor=location.hash.slice(1);
+ const initialTarget=document.getElementById(initialAnchor);
+ const initialState=history.state?.anchor===initialAnchor?history.state:null;
+ const initialProjection=initialState?.projection??(
+  initialAnchor.startsWith('node-data-')||initialTarget?.matches('[data-port]')?'data':'flow');
+ routeAnchors=[initialAnchor];
+ routeProjections=[initialProjection];
  routeIndex=0;
- routeViews=[{projection:routeProjections[0],expanded:[],scrollX:window.scrollX,scrollY:window.scrollY}];
- history.replaceState({anchor:routeAnchors[0],routeIndex,...routeViews[0]},'',location.hash);
- restoreProjection(routeProjections[0]);
- restoreLocation(routeAnchors[0]);
+ routeViews=[initialState??{projection:initialProjection,expanded:[],scrollX:window.scrollX,scrollY:window.scrollY}];
+ history.replaceState({...routeViews[0],anchor:initialAnchor,routeIndex},'',location.hash);
+ restoreRouteView(routeViews[0],initialAnchor);
+ if(!initialState)restoreLocation(initialAnchor);
  saveCurrentRouteView();
 }
 updateNavigationControls();

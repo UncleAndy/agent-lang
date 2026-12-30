@@ -119,6 +119,24 @@ fn typed_ports_are_keyboard_selectable_navigation_anchors() {
 }
 
 #[test]
+fn initial_hash_restores_saved_view_or_infers_data_projection_for_ports() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let html = render_project(&project, &load_notes(&project).unwrap());
+
+    assert!(html.contains("const initialAnchor=location.hash.slice(1);"));
+    assert!(
+        html.contains(
+            "const initialState=history.state?.anchor===initialAnchor?history.state:null;"
+        )
+    );
+    assert!(html.contains("initialTarget?.matches('[data-port]')"));
+    assert!(html.contains("restoreRouteView(routeViews[0],initialAnchor);"));
+    assert!(html.contains("routeStateIndex<routeAnchors.length"));
+    assert!(html.contains("routeAnchors[routeStateIndex]===event.state.anchor"));
+}
+
+#[test]
 fn both_projections_identify_the_same_nodes() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
     let project = load_project(&root).unwrap();
