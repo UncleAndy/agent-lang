@@ -77,6 +77,16 @@ fn flow_orders_producer_before_consumer_even_when_text_is_reversed() {
 }
 
 #[test]
+fn typed_ports_belong_to_the_dataflow_projection() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let html = render_project(&project, &load_notes(&project).unwrap());
+
+    assert!(html.contains("<ul class=\"ports data technical\""));
+    assert!(html.contains("body[data-projection=\"flow\"] .data"));
+}
+
+#[test]
 fn callback_slots_are_not_rendered_as_direct_calls() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
     let project = load_project(&root).unwrap();

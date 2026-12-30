@@ -118,7 +118,7 @@ fn port_function(owner: &PortOwner) -> &FunctionAddress {
 }
 
 fn function_ports_html(html: &mut String, snapshot: &ProjectSnapshot, function: &FunctionAddress) {
-    html.push_str("<ul class=\"ports technical\" aria-label=\"Typed ports\">");
+    html.push_str("<ul class=\"ports data technical\" aria-label=\"Typed ports\">");
     for port in snapshot
         .ports
         .values()
