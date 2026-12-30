@@ -243,6 +243,34 @@ fn explicit_relational_materialization_creates_a_transfer_point() {
 }
 
 #[test]
+fn compute_call_rejects_unbridged_relational_scalar_result() {
+    let dir = fixture();
+    fs::write(
+        dir.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.2\"\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/rel.al"),
+        "agentlang 0.2;\nmodule rel;\nexternal scan() -> U64 !pure stable once;\nfn query() -> U64 !pure domain relational { @value: U64 = rel::scan(); return @value; }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/app.al"),
+        "agentlang 0.2;\nmodule app;\nfn run() -> U64 !pure { @value: U64 = rel::query(); return @value; }\n",
+    )
+    .unwrap();
+    let error = load_project(dir.path()).unwrap_err();
+    let diagnostic = error.diagnostic().expect("structured domain diagnostic");
+    assert_eq!(diagnostic.reason_code, "AL4002");
+    assert_eq!(diagnostic.node_id.as_deref(), Some("value"));
+    assert!(
+        diagnostic.message.contains("scalar result"),
+        "{diagnostic:?}"
+    );
+}
+
+#[test]
 fn relational_plan_cannot_cross_into_compute_without_materialization() {
     let dir = fixture();
     fs::write(

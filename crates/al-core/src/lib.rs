@@ -3610,14 +3610,23 @@ fn validate_cross_domain_boundaries(modules: &BTreeMap<String, Module>) -> Resul
                         &["Relation", "OrderedRelation"],
                     );
                     let returned_list = type_contains_constructor(&signature.returns, &["List"]);
-                    if returned_relation
-                        || (returned_list && returned_collect(target_body).is_none())
-                    {
-                        let reason = if returned_relation {
-                            "a relational plan cannot cross into compute; materialize it with rel::collect"
-                        } else {
-                            "a list returned from a relational region requires explicit rel::collect materialization"
-                        };
+                    let collected = returned_collect(target_body).is_some();
+                    let reason = if returned_relation {
+                        Some(
+                            "a relational plan cannot cross into compute; materialize it with rel::collect",
+                        )
+                    } else if returned_list && !collected {
+                        Some(
+                            "a list returned from a relational region requires explicit rel::collect materialization",
+                        )
+                    } else if !returned_list {
+                        Some(
+                            "a scalar result from a relational region requires an explicit bridge declaration",
+                        )
+                    } else {
+                        None
+                    };
+                    if let Some(reason) = reason {
                         return Err(Error::Diagnostic(Box::new(Diagnostic {
                             reason_code: "AL4002".into(),
                             message: format!(
