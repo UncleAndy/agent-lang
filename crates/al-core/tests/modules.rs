@@ -1350,6 +1350,34 @@ fn case_result_accepts_nested_payload_and_qualified_callbacks() {
 }
 
 #[test]
+fn case_result_infers_nested_result_input_from_callback_types() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn yes(value: U64) -> U64 !pure { return value; }\nfn no(reason: Text) -> U64 !pure { return 0u64; }\nfn decide_ok() -> U64 !pure { @value: U64 = core::case_result(core::ok(7u64), &yes, &no); return @value; }\nfn decide_error(reason: Text) -> U64 !pure { @value: U64 = core::case_result(core::err(reason), &yes, &no); return @value; }\n",
+    )
+    .unwrap();
+    load_project(dir.path()).unwrap();
+}
+
+#[test]
+fn case_result_rejects_nested_result_payload_mismatch() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn yes(value: U64) -> U64 !pure { return value; }\nfn no(reason: Unit) -> U64 !pure { return 0u64; }\nfn decide() -> U64 !pure { @value: U64 = core::case_result(core::ok(true), &yes, &no); return @value; }\n",
+    )
+    .unwrap();
+
+    let error = load_project(dir.path()).unwrap_err();
+    let diagnostic = error.diagnostic().expect("structured Result diagnostic");
+    assert_eq!(diagnostic.reason_code, "AL3001");
+    assert!(diagnostic.message.contains("type mismatch for core::ok"));
+}
+
+#[test]
 fn result_injection_rejects_mismatched_payload() {
     let dir = fixture();
     write_manifest(dir.path(), "\"src\"", None);

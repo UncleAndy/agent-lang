@@ -1559,13 +1559,55 @@ fn validate_result_injection(
     Ok(())
 }
 
+fn case_result_callback_payloads(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    node: &GraphNode,
+) -> Option<[String; 2]> {
+    let [success_name, failure_name] = node.callbacks.as_slice() else {
+        return None;
+    };
+    let success = find_callback(modules, module, success_name)?;
+    let failure = find_callback(modules, module, failure_name)?;
+    if success.arg_types.len() != 1 || failure.arg_types.len() != 1 {
+        return None;
+    }
+    let success_origin = success_name
+        .rsplit_once("::")
+        .map_or(module.name.as_str(), |(path, _)| path);
+    let failure_origin = failure_name
+        .rsplit_once("::")
+        .map_or(module.name.as_str(), |(path, _)| path);
+    Some([
+        canonical_type(modules, success_origin, &success.arg_types[0]),
+        canonical_type(modules, failure_origin, &failure.arg_types[0]),
+    ])
+}
+
 fn validate_case_result_node(
     modules: &BTreeMap<String, Module>,
     module: &Module,
     body: &FunctionBody,
     node: &GraphNode,
 ) -> Result<(), Error> {
-    let actual = node_argument_types(modules, module, body, node)?;
+    let mut actual = node_argument_types(modules, module, body, node)?;
+    if let (Some(payloads), Some(Some(nested)), Some(first_actual)) = (
+        case_result_callback_payloads(modules, module, node),
+        node.argument_calls.first(),
+        actual.first_mut(),
+    ) {
+        let expected = format!("Result<{}, {}>", payloads[0], payloads[1]);
+        *first_actual = infer_return_expression_type(
+            ReturnExpressionContext {
+                modules,
+                module,
+                body,
+                expected: &expected,
+            },
+            nested,
+        )?;
+    }
+    infer_node_argument_calls(modules, module, body, node, &mut actual)?;
     let payloads = actual
         .first()
         .and_then(Option::as_deref)
