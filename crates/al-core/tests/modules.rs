@@ -2117,6 +2117,19 @@ fn nested_direct_call_argument_type_is_checked_inside_a_core_operator() {
 }
 
 #[test]
+fn nested_direct_call_result_type_is_checked_inside_a_core_operator() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn as_number(x: U64) -> U64 !pure { return x; }\nfn run(x: U64) -> Bool !pure { return core::not(as_number(x)); }\n",
+    )
+    .unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("type mismatch for core::not"), "{error}");
+}
+
+#[test]
 fn nested_direct_call_rejects_wrong_argument_type() {
     let dir = fixture();
     write_manifest(dir.path(), "\"src\"", None);
