@@ -1758,7 +1758,8 @@ fn validate_case_result_node(
                     branch.arg_types.len() == 1
                         && canonical_type(modules, origin, &branch.arg_types[0])
                             == canonical_type(modules, &module.name, part)
-                        && branch.returns == node.result_type
+                        && canonical_type(modules, origin, &branch.returns)
+                            == canonical_type(modules, &module.name, &node.result_type)
                 })
             })
         });
@@ -1805,7 +1806,8 @@ fn validate_choose_node(
         find_callback(modules, module, name).is_some_and(|branch| {
             branch.arg_types.len() == 1
                 && callback_input_type(modules, module, name).as_deref() == expected.as_deref()
-                && branch.returns == node.result_type
+                && callback_output_type(modules, module, name).as_deref()
+                    == Some(canonical_type(modules, &module.name, &node.result_type).as_str())
         })
     });
     if node.argument_count != 4
@@ -2168,6 +2170,38 @@ fn infer_list_callback_expression_type(
     Ok(Some(result_type))
 }
 
+fn higher_order_return_result_type(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    expression: &GraphNode,
+) -> Option<Option<String>> {
+    let result_type = match expression.callee.as_str() {
+        "core::case_result" | "core::choose" => expression
+            .callbacks
+            .first()
+            .and_then(|name| callback_output_type(modules, module, name)),
+        "core::iterate_while" => iterate_while_callback_state(modules, module, expression),
+        "core::fold" => fold_seed_type(modules, module, expression),
+        _ => return None,
+    };
+    Some(result_type)
+}
+
+fn validate_higher_order_return(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    body: &FunctionBody,
+    expression: &GraphNode,
+) -> Result<(), Error> {
+    match expression.callee.as_str() {
+        "core::case_result" => validate_case_result_node(modules, module, body, expression),
+        "core::choose" => validate_choose_node(modules, module, body, expression),
+        "core::iterate_while" => validate_iterate_while_node(modules, module, body, expression),
+        "core::fold" => validate_fold_node(modules, module, body, expression),
+        _ => Ok(()),
+    }
+}
+
 fn infer_expression_type(
     modules: &BTreeMap<String, Module>,
     module: &Module,
@@ -2227,6 +2261,12 @@ fn infer_expression_type(
         typed_expression.result_type = "Nat".to_owned();
         validate_len_node(modules, module, body, &typed_expression)?;
         Some("Nat".to_owned())
+    } else if let Some(result_type) =
+        higher_order_return_result_type(modules, module, &typed_expression)
+    {
+        typed_expression.result_type = result_type.clone().unwrap_or_default();
+        validate_higher_order_return(modules, module, body, &typed_expression)?;
+        result_type
     } else if matches!(
         callee,
         "core::checked_add" | "core::checked_sub" | "core::checked_mul"

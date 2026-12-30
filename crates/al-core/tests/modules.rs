@@ -2109,6 +2109,40 @@ fn choose_infers_qualified_nominal_payload_from_branches() {
 }
 
 #[test]
+fn direct_return_rejects_choose_with_wrong_branch_result_type() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn branch(value: U64) -> U64 !pure { return value; }\nfn run() -> Nat !pure { return core::choose(true, 7u64, &branch, &branch); }\n",
+    )
+    .unwrap();
+
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("return type mismatch in run: expected Nat, found U64"),
+        "{error}"
+    );
+}
+
+#[test]
+fn direct_return_rejects_case_result_with_wrong_branch_result_type() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn success(value: U64) -> U64 !pure { return value; }\nfn failure(reason: Text) -> U64 !pure { return 0u64; }\nfn run() -> Nat !pure { return core::case_result(core::ok(7u64), &success, &failure); }\n",
+    )
+    .unwrap();
+
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("return type mismatch in run: expected Nat, found U64"),
+        "{error}"
+    );
+}
+
+#[test]
 fn choose_rejects_nested_result_when_branch_input_types_differ() {
     let dir = fixture();
     write_manifest(dir.path(), "\"src\"", None);
@@ -3047,5 +3081,52 @@ fn relational_plan_cannot_be_passed_to_core_map_as_a_host_list() {
     assert!(
         error.contains("callback signature mismatch for core::map"),
         "unexpected diagnostic: {error}"
+    );
+}
+
+#[test]
+fn direct_return_accepts_higher_order_operations_with_inferred_result_types() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn branch(value: U64) -> U64 !pure { return value; }\nfn success(value: U64) -> U64 !pure { return value; }\nfn failure(reason: Unit) -> U64 !pure { return 0u64; }\nfn step(acc: U64, item: U64) -> U64 !pure { return acc; }\nfn keep(value: U64) -> Bool !pure { return true; }\nfn next(value: U64) -> U64 !pure { return value; }\nfn choose_run() -> U64 !pure { return core::choose(true, 1u64, &branch, &branch); }\nfn case_run() -> U64 !pure { return core::case_result(core::ok(1u64), &success, &failure); }\nfn fold_run(values: List<U64>) -> U64 !pure { return core::fold(values, 0u64, &step); }\nfn iterate_run(value: U64) -> U64 !pure { return core::iterate_while(value, &keep, &next); }\n",
+    )
+    .unwrap();
+
+    load_project(dir.path()).unwrap();
+}
+
+#[test]
+fn direct_return_rejects_fold_with_wrong_result_type() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn step(acc: U64, item: U64) -> U64 !pure { return acc; }\nfn run(values: List<U64>) -> Nat !pure { return core::fold(values, 0u64, &step); }\n",
+    )
+    .unwrap();
+
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("return type mismatch in run: expected Nat, found U64"),
+        "{error}"
+    );
+}
+
+#[test]
+fn direct_return_rejects_iterate_while_with_wrong_result_type() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn keep(value: U64) -> Bool !pure { return true; }\nfn step(value: U64) -> U64 !pure { return value; }\nfn run(value: U64) -> Nat !pure { return core::iterate_while(value, &keep, &step); }\n",
+    )
+    .unwrap();
+
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("return type mismatch in run: expected Nat, found U64"),
+        "{error}"
     );
 }
