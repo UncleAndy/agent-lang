@@ -1,4 +1,4 @@
-use al_core::{Error, load_project, render_module, semantic_revision};
+use al_core::{Error, load_project, project_semantic_revision, render_module, semantic_revision};
 use std::fs;
 use std::path::PathBuf;
 
@@ -175,6 +175,46 @@ fn node_type_errors_have_stable_location_and_related_signature() {
     );
     assert_eq!(diagnostic.related.len(), 1);
     assert_eq!(diagnostic.related[0].span.line_start, 3);
+}
+
+#[test]
+fn project_semantic_revision_includes_transitive_referenced_modules() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("src");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(
+        dir.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.1\"\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        source.join("a.al"),
+        "agentlang 0.1;\nmodule a;\nfn run(value: U64) -> Bool !pure { return b::positive(value); }\n",
+    )
+    .unwrap();
+    fs::write(
+        source.join("b.al"),
+        "agentlang 0.1;\nmodule b;\nfn positive(value: U64) -> Bool !pure { return c::positive(value); }\n",
+    )
+    .unwrap();
+    let helper = "agentlang 0.1;\nmodule c;\nfn positive(value: U64) -> Bool !pure { return core::gt(value, 0u64); }\n";
+    fs::write(source.join("c.al"), helper).unwrap();
+    let first_project = load_project(dir.path()).unwrap();
+    let local_revision = semantic_revision(&first_project.modules["a"]);
+    let first = project_semantic_revision(&first_project, "a").unwrap();
+
+    fs::write(
+        source.join("c.al"),
+        helper.replace("core::gt(value, 0u64)", "core::ge(value, 1u64)"),
+    )
+    .unwrap();
+    let second_project = load_project(dir.path()).unwrap();
+    assert_eq!(
+        semantic_revision(&second_project.modules["a"]),
+        local_revision
+    );
+    let second = project_semantic_revision(&second_project, "a").unwrap();
+    assert_ne!(first, second);
 }
 
 #[test]

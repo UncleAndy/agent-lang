@@ -99,10 +99,8 @@ pub fn validate_notes(project: &Project, notes: &[Note]) -> Vec<String> {
         }
         match note.revision.as_deref() {
             Some(revision)
-                if project
-                    .modules
-                    .get(&note.module)
-                    .is_some_and(|module| al_core::semantic_revision(module) == revision) =>
+                if al_core::project_semantic_revision(project, &note.module).as_deref()
+                    == Some(revision) =>
             {
                 // revision matches the current semantic snapshot
             }

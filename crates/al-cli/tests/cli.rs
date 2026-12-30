@@ -268,17 +268,14 @@ fn revisions_reports_current_semantic_revision_for_each_module() {
     assert!(output.status.success(), "{:?}", output);
     let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(response["schema"], 1);
-    assert!(
-        response["revisions"]["alerts"]
-            .as_str()
-            .unwrap()
-            .starts_with("fnv1a64:")
+    let project = al_core::load_project(std::path::Path::new(root)).unwrap();
+    assert_eq!(
+        response["revisions"]["alerts"].as_str().unwrap(),
+        al_core::project_semantic_revision(&project, "alerts").unwrap()
     );
-    assert!(
-        response["revisions"]["filters"]
-            .as_str()
-            .unwrap()
-            .starts_with("fnv1a64:")
+    assert_eq!(
+        response["revisions"]["filters"].as_str().unwrap(),
+        al_core::project_semantic_revision(&project, "filters").unwrap()
     );
 }
 

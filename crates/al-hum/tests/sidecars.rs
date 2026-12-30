@@ -113,6 +113,49 @@ fn duplicate_anchor_and_locale_produce_a_warning() {
 }
 
 #[test]
+fn referenced_module_changes_make_notes_stale() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.1\"\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    std::fs::create_dir(dir.path().join("src")).unwrap();
+    let source = dir.path().join("src");
+    std::fs::write(
+        source.join("a.al"),
+        "agentlang 0.1;\nmodule a;\nfn run(value: U64) -> Bool !pure { return b::positive(value); }\n",
+    )
+    .unwrap();
+    let helper = "agentlang 0.1;\nmodule b;\nfn positive(value: U64) -> Bool !pure { return core::gt(value, 0u64); }\n";
+    std::fs::write(source.join("b.al"), helper).unwrap();
+
+    let project = al_core::load_project(dir.path()).unwrap();
+    let revision = al_core::project_semantic_revision(&project, "a").unwrap();
+    std::fs::write(
+        source.join("a.hum"),
+        format!("version = 1\nmodule = \"a\"\n[[note]]\ntarget = \"run\"\nlocale = \"en\"\nauthor = \"agent\"\ntitle = \"Predicate\"\nwhy = \"Uses the shared predicate.\"\nrevision = \"{revision}\"\n"),
+    )
+    .unwrap();
+    let notes = al_hum::load_notes(&project).unwrap();
+    assert!(al_hum::validate_notes(&project, &notes).is_empty());
+
+    std::fs::write(
+        source.join("b.al"),
+        helper.replace("core::gt(value, 0u64)", "core::ge(value, 1u64)"),
+    )
+    .unwrap();
+    let changed_project = al_core::load_project(dir.path()).unwrap();
+    let warnings = al_hum::validate_notes(&changed_project, &notes);
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning == "stale revision a:run"),
+        "{warnings:?}"
+    );
+}
+
+#[test]
 fn claimed_revision_is_accepted_when_current() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
@@ -125,7 +168,7 @@ fn claimed_revision_is_accepted_when_current() {
     let source_path = dir.path().join("src/a.al");
     std::fs::write(&source_path, source).unwrap();
     let project = al_core::load_project(dir.path()).unwrap();
-    let revision = al_core::semantic_revision(project.modules.get("a").unwrap());
+    let revision = al_core::project_semantic_revision(&project, "a").unwrap();
     std::fs::write(dir.path().join("src/a.hum"),format!("version = 1\nmodule = \"a\"\n[[note]]\ntarget = \"f\"\nlocale = \"en\"\nauthor = \"agent\"\ntitle = \"Function\"\nwhy = \"Returns unit.\"\nrevision = \"{revision}\"\n")).unwrap();
     let notes = al_hum::load_notes(&project).unwrap();
     let warnings = al_hum::validate_notes(&project, &notes);

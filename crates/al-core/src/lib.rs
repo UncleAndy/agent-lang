@@ -178,6 +178,15 @@ fn canonical_expression(expression: &str) -> String {
         .unwrap_or_else(|| expression.trim().to_owned())
 }
 
+fn fnv1a64_revision(canonical: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in canonical.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("fnv1a64:{hash:016x}")
+}
+
 pub fn semantic_revision(module: &Module) -> String {
     let mut canonical = String::new();
     canonical.push_str(&module.language);
@@ -254,12 +263,35 @@ pub fn semantic_revision(module: &Module) -> String {
         canonical.push_str(&reference.path);
         canonical.push('\n');
     }
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for byte in canonical.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x100000001b3);
+    fnv1a64_revision(&canonical)
+}
+
+pub fn project_semantic_revision(project: &Project, module_path: &str) -> Option<String> {
+    let module = project.modules.get(module_path)?;
+    let mut dependencies = BTreeSet::from([module_path.to_owned()]);
+    let mut pending = vec![module_path.to_owned()];
+    while let Some(current) = pending.pop() {
+        let current_module = project.modules.get(&current)?;
+        for reference in &current_module.references {
+            if let Some((referenced_module, _)) = reference.path.rsplit_once("::")
+                && project.modules.contains_key(referenced_module)
+                && dependencies.insert(referenced_module.to_owned())
+            {
+                pending.push(referenced_module.to_owned());
+            }
+        }
     }
-    format!("fnv1a64:{hash:016x}")
+    if dependencies.len() == 1 {
+        return Some(semantic_revision(module));
+    }
+    let mut canonical = String::new();
+    for dependency in dependencies {
+        canonical.push_str(&dependency);
+        canonical.push('\n');
+        canonical.push_str(&semantic_revision(project.modules.get(&dependency)?));
+        canonical.push('\n');
+    }
+    Some(fnv1a64_revision(&canonical))
 }
 
 pub fn function_edges(body: &FunctionBody) -> Vec<GraphEdge> {
