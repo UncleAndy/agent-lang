@@ -2804,3 +2804,36 @@ fn direct_call_rejects_enum_constructor_argument_type_mismatch() {
         "{error}"
     );
 }
+
+#[test]
+fn nested_result_return_accepts_an_enum_constructor_payload() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nenum Fault { Broken, Missing }\nfn run() -> Result<Fault, Unit> !pure { return core::ok(Fault::Broken()); }\n",
+    )
+    .unwrap();
+    load_project(dir.path()).unwrap();
+}
+
+#[test]
+fn relational_plan_cannot_be_passed_to_core_map_as_a_host_list() {
+    let dir = fixture();
+    fs::write(
+        dir.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.2\"\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/query.al"),
+        "agentlang 0.2;\nmodule query;\nopaque Relation;\nfn identity(value: U64) -> U64 !pure { return value; }\nexternal scan() -> Relation<U64> !{read(rows)} stable once;\nfn run() -> List<U64> !{read(rows)} domain relational { @plan: Relation<U64> = scan(); @mapped: List<U64> = core::map(@plan, &identity); return @mapped; }\n",
+    )
+    .unwrap();
+
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("callback signature mismatch for core::map"),
+        "unexpected diagnostic: {error}"
+    );
+}
