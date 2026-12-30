@@ -1828,3 +1828,30 @@ fn relational_region_rejects_compute_calls_without_a_bridge() {
         assert_eq!(diagnostic.related.len(), 1);
     }
 }
+
+#[test]
+fn return_rejects_mismatched_nested_result_injection() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn run() -> Result<Nat, Unit> !pure { return core::ok(1u64); }\n",
+    )
+    .unwrap();
+
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("type mismatch for core::ok"), "{error}");
+}
+
+#[test]
+fn return_accepts_nested_result_injections_with_expected_types() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn success() -> Result<U64, Text> !pure { return core::ok(1u64); }\nfn failure(reason: Text) -> Result<U64, Text> !pure { return (core::err(reason)); }\n",
+    )
+    .unwrap();
+
+    load_project(dir.path()).unwrap();
+}

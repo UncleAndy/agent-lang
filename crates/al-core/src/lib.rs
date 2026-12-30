@@ -1851,6 +1851,26 @@ fn infer_expression_type(
     Ok(result)
 }
 
+struct ReturnExpressionContext<'a> {
+    modules: &'a BTreeMap<String, Module>,
+    module: &'a Module,
+    body: &'a FunctionBody,
+    expected: &'a str,
+}
+
+fn infer_return_expression_type(
+    context: ReturnExpressionContext<'_>,
+    expression: &GraphNode,
+) -> Result<Option<String>, Error> {
+    if matches!(expression.callee.as_str(), "core::ok" | "core::err") {
+        let mut constrained = expression.clone();
+        constrained.result_type = context.expected.to_owned();
+        validate_result_injection(context.modules, context.module, context.body, &constrained)?;
+        return Ok(Some(context.expected.to_owned()));
+    }
+    infer_expression_type(context.modules, context.module, context.body, expression)
+}
+
 fn simple_value_type(body: &FunctionBody, value: &str) -> Option<String> {
     let value = unparenthesized(value);
     if let Some(ty) = value_type(body, value) {
@@ -3069,19 +3089,39 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
             {
                 projected_value_type(modules, module, body, &body.return_expression)?
             } else if let Some(expression) = &body.return_call {
-                infer_expression_type(modules, module, body, expression)?
+                infer_return_expression_type(
+                    ReturnExpressionContext {
+                        modules,
+                        module,
+                        body,
+                        expected: &signature.returns,
+                    },
+                    expression,
+                )?
             } else if !body.return_calls.is_empty() {
+                let root_callee = body
+                    .return_expression
+                    .trim_matches(['(', ')'])
+                    .split('(')
+                    .next()
+                    .unwrap_or_default();
                 let mut inferred = None;
                 for expression in &body.return_calls {
-                    if let Some(expression_type) =
+                    let expression_type = if expression.callee == root_callee {
+                        infer_return_expression_type(
+                            ReturnExpressionContext {
+                                modules,
+                                module,
+                                body,
+                                expected: &signature.returns,
+                            },
+                            expression,
+                        )?
+                    } else {
                         infer_expression_type(modules, module, body, expression)?
-                        && expression.callee
-                            == body
-                                .return_expression
-                                .trim_matches(['(', ')'])
-                                .split('(')
-                                .next()
-                                .unwrap_or_default()
+                    };
+                    if let Some(expression_type) = expression_type
+                        && expression.callee == root_callee
                     {
                         inferred = Some(expression_type);
                     }
