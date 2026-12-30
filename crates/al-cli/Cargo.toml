@@ -14,5 +14,6 @@ al-core = { path = "../al-core" }
 al-hum = { path = "../al-hum" }
 al-view = { path = "../al-view" }
 serde_json = "1"
-[dev-dependencies]
 tempfile = "3"
+toml = "0.8"
+[dev-dependencies]

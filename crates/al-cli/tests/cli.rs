@@ -238,27 +238,74 @@ fn check_failure_is_nonzero_and_reports_path_and_line() {
 
 #[test]
 fn patch_dry_run_reports_neighborhood_without_rewriting() {
-    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/split-alerts");
-    let before = std::fs::read_to_string(format!("{root}/src/alerts.al")).unwrap();
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir(project.path().join("src")).unwrap();
+    std::fs::write(
+        project.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.1\"\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.path().join("src/filters.al"),
+        "agentlang 0.1;\nmodule filters;\nfn high(value: U64) -> Bool !pure { return true; }\nfn high_priority(value: U64) -> Bool !pure { return true; }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.path().join("src/alerts.al"),
+        "agentlang 0.1;\nmodule alerts;\nfn count(value: U64) -> Bool !pure { @result: Bool = filters::high(value); return @result; }\n",
+    )
+    .unwrap();
+    let alerts_path = project.path().join("src/alerts.al");
+    let before = std::fs::read_to_string(&alerts_path).unwrap();
+    let base_revision = al_core::project_snapshot(&al_core::load_project(project.path()).unwrap())
+        .unwrap()
+        .revision;
     let output = al(&[
         "patch",
         "--dry-run",
         "--json",
+        "--base-revision",
+        &base_revision,
         "--old",
         "filters::high",
         "--new",
         "filters::high_priority",
-        root,
+        project.path().to_str().unwrap(),
     ]);
     assert!(output.status.success(), "{:?}", output);
     let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(response["schema"], 1);
     assert_eq!(response["valid"], true);
-    assert!(!response["changes"]["nodes"].as_array().unwrap().is_empty());
-    assert_eq!(
-        std::fs::read_to_string(format!("{root}/src/alerts.al")).unwrap(),
-        before
+    assert_eq!(response["candidate_valid"], true);
+    assert_eq!(response["affected_domains"][0], "compute");
+    assert!(
+        response["changes"]["implementation"]["modules"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("alerts"))
     );
+    assert_eq!(
+        response["changes"]["contracts"]["target"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_ne!(
+        response["base_revisions"]["alerts"],
+        response["candidate_revisions"]["alerts"]
+    );
+    assert_eq!(
+        response["base_revisions"]["filters"],
+        response["candidate_revisions"]["filters"]
+    );
+    assert!(
+        !response["changes"]["implementation"]["references"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(std::fs::read_to_string(alerts_path).unwrap(), before);
 }
 
 #[test]
