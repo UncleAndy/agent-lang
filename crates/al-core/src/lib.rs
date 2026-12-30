@@ -1803,32 +1803,39 @@ fn infer_expression_type(
         }
     }
     let callee = expression.callee.as_str();
+    let mut typed_expression = expression.clone();
     let result = if callee == "core::eq" {
-        validate_equality_node(modules, module, body, expression)?;
+        typed_expression.result_type = "Bool".to_owned();
+        validate_equality_node(modules, module, body, &typed_expression)?;
         Some("Bool".to_owned())
     } else if matches!(callee, "core::lt" | "core::le" | "core::gt" | "core::ge") {
-        validate_numeric_node(modules, module, body, expression, true)?;
+        typed_expression.result_type = "Bool".to_owned();
+        validate_numeric_node(modules, module, body, &typed_expression, true)?;
         Some("Bool".to_owned())
     } else if matches!(
         callee,
         "core::add" | "core::sub" | "core::mul" | "core::rem"
     ) {
-        validate_numeric_node(modules, module, body, expression, false)?;
+        typed_expression.result_type = actual.first().and_then(Clone::clone).unwrap_or_default();
+        validate_numeric_node(modules, module, body, &typed_expression, false)?;
         actual.first().and_then(Clone::clone)
     } else if matches!(
         callee,
         "core::not" | "core::and" | "core::or" | "core::implies"
     ) {
-        validate_boolean_node(modules, module, body, expression)?;
+        typed_expression.result_type = "Bool".to_owned();
+        validate_boolean_node(modules, module, body, &typed_expression)?;
         Some("Bool".to_owned())
     } else if callee == "core::len" {
-        validate_len_node(modules, module, body, expression)?;
+        typed_expression.result_type = "Nat".to_owned();
+        validate_len_node(modules, module, body, &typed_expression)?;
         Some("Nat".to_owned())
     } else if matches!(
         callee,
         "core::checked_add" | "core::checked_sub" | "core::checked_mul"
     ) {
-        validate_checked_arithmetic(modules, module, body, expression)?;
+        typed_expression.result_type = "Result<U64, Unit>".to_owned();
+        validate_checked_arithmetic(modules, module, body, &typed_expression)?;
         Some("Result<U64, Unit>".to_owned())
     } else if let Some(signature) = find_callback(modules, module, callee) {
         let origin = callee
@@ -2382,23 +2389,27 @@ fn node_effects(
     module: &Module,
     node: &GraphNode,
 ) -> Vec<String> {
-    std::iter::once(&node.callee)
-        .chain(node.callbacks.iter())
-        .filter_map(|callee| {
-            let signature = find_callback(modules, module, callee)?;
+    let mut calls = Vec::new();
+    append_graph_nodes(node, &mut HashSet::new(), &mut calls);
+    let mut effects = Vec::new();
+    for call in calls {
+        for callee in std::iter::once(&call.callee).chain(call.callbacks.iter()) {
+            let Some(signature) = find_callback(modules, module, callee) else {
+                continue;
+            };
             let origin = callee
                 .rsplit_once("::")
                 .and_then(|(path, _)| modules.get(path))
                 .unwrap_or(module);
-            Some(
+            effects.extend(
                 signature
                     .effects
                     .iter()
                     .map(|effect| qualified_effect(origin, effect)),
-            )
-        })
-        .flatten()
-        .collect()
+            );
+        }
+    }
+    effects
 }
 
 fn reachable(outgoing: &BTreeMap<String, Vec<String>>, source: &str, target: &str) -> bool {
@@ -3049,15 +3060,17 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
                 .iter()
                 .map(|node| (node.id.clone(), 0usize))
                 .collect::<BTreeMap<_, _>>();
+            for call in body_call_nodes(body) {
+                check_callee_effects(modules, module, body, &call.callee, call)?;
+                for callback in &call.callbacks {
+                    check_callee_effects(modules, module, body, callback, call)?;
+                }
+            }
             for node in &body.nodes {
                 let validation: Result<(), Error> = (|| {
                     for reference in &node.arguments {
                         validate_value_reference(module, body, &ids, reference, node.line)?;
                         projected_value_type(modules, module, body, reference)?;
-                    }
-                    check_callee_effects(modules, module, body, &node.callee, node)?;
-                    for callback in &node.callbacks {
-                        check_callee_effects(modules, module, body, callback, node)?;
                     }
                     if !node.callee.starts_with("core::") {
                         validate_enum_constructor(modules, module, body, node)?;

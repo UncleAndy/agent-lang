@@ -30,6 +30,31 @@ def main() -> int:
         parser.parse(source)
         check_cli(options.al, path, accepted=True)
 
+    nested_source = (
+        "agentlang 0.1;\n"
+        "module nested;\n"
+        "fn run(x: U64) -> U64 !pure { @sum: U64 = core::add(core::add(x, 1u64), x); return core::add(@sum, 1u64); }\n"
+    )
+    parser.parse(nested_source)
+    with tempfile.TemporaryDirectory(prefix="agentlang-nested-expression-") as directory:
+        path = Path(directory) / "nested.al"
+        path.write_text(nested_source, encoding="utf-8")
+        check_cli(options.al, path, accepted=True)
+
+    nested_v02 = nested_source.replace("agentlang 0.1;", "agentlang 0.2;", 1)
+    parser_02.parse(nested_v02)
+    constructor_source = (
+        "agentlang 0.1;\n"
+        "module constructors;\n"
+        "record Item { value: U64 }\n"
+        "fn run() -> Result<Item, Unit> !pure { return core::ok(Item(core::add(1u64, 2u64))); }\n"
+    )
+    parser.parse(constructor_source)
+    with tempfile.TemporaryDirectory(prefix="agentlang-constructor-expression-") as directory:
+        path = Path(directory) / "constructor.al"
+        path.write_text(constructor_source, encoding="utf-8")
+        check_cli(options.al, path, accepted=True)
+
     split_root = repo / "examples/split-alerts"
     split_sources = sorted((split_root / "src").glob("*.al"))
     for path in split_sources:
@@ -72,8 +97,9 @@ def main() -> int:
                     f"Lark rejected={lark_rejected}, executable rejected={cli_rejected}"
                 )
     print(
-        f"grammar parity: {len(baseline)} v0.1 baseline modules + {len(split_sources)} split modules + "
-        f"{len(v02_examples)} v0.2 module accepted; {len(mutations)} negative mutations rejected by both; "
+        f"grammar parity: {len(baseline)} v0.1 baseline modules + 1 nested expression + 1 constructor expression + "
+        f"{len(split_sources)} split modules + {len(v02_examples)} v0.2 module accepted; "
+        f"{len(mutations)} negative mutations rejected by both; "
         "v0.1 rejects the v0.2 domain clause"
     )
     return 0

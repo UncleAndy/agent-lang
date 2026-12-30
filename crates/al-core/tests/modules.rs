@@ -749,6 +749,67 @@ fn call_requires_declared_external_effect() {
 }
 
 #[test]
+fn direct_return_call_requires_declared_effect() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nexternal read_flag() -> Bool !{read(settings)} stable once;\nfn run() -> Bool !pure { return read_flag(); }\n",
+    )
+    .unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("undeclared effect read(a::settings)"),
+        "{error}"
+    );
+}
+
+#[test]
+fn nested_return_call_requires_declared_effect() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nexternal read_flag() -> Bool !{read(settings)} stable once;\nfn run() -> Bool !pure { return core::not(read_flag()); }\n",
+    )
+    .unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("undeclared effect read(a::settings)"),
+        "{error}"
+    );
+}
+
+#[test]
+fn nested_node_call_requires_declared_effect() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nexternal read_flag() -> Bool !{read(settings)} stable once;\nfn run() -> Bool !pure { @negated: Bool = core::not(read_flag()); return @negated; }\n",
+    )
+    .unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("undeclared effect read(a::settings)"),
+        "{error}"
+    );
+}
+
+#[test]
+fn nested_node_effect_conflicts_with_an_unordered_write() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nexternal write_flag() -> Bool !{write(settings)} variable once;\nfn run() -> Bool !{write(settings)} { @negated: Bool = core::not(write_flag()); @other: Bool = write_flag(); return @other; }\n",
+    )
+    .unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("unordered conflicting effects"), "{error}");
+}
+
+#[test]
 fn higher_order_callback_requires_transitive_effect() {
     let dir = fixture();
     write_manifest(dir.path(), "\"src\"", None);

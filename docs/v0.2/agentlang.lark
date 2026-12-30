@@ -5,7 +5,7 @@ record: "record" ID "{" param ("," param)* "}"
 enumeration: "enum" ID "{" ID ("," ID)* "}"
 opaque: "opaque" ID ";"
 external: "external" signature behavior (";" | "{" contract+ "}")
-function: "fn" signature [domain_clause] contract* "{" node* "return" value ";" "}"
+function: "fn" signature [domain_clause] contract* "{" node* "return" expr ";" "}"
 domain_clause: "domain" ("compute" | "relational")
 signature: ID "(" [param ("," param)*] ")" "->" type effects
 param: ID ":" type
@@ -18,8 +18,9 @@ contract: ("requires" | "ensures") predicate ";"
 ?predicate: value | path "(" [predicate ("," predicate)*] ")"
 node: NODE ":" type "=" call ["after" NODE ("," NODE)*] ";"
 call: path "(" [argument ("," argument)*] ")"
-?argument: value | callback
+?argument: expr | callback
 callback: "&" path
+?expr: value | path "(" [expr ("," expr)*] ")"
 ?value: reference | NUMBER | STRING | "true" | "false" | "unit"
 reference: (NODE | ID | "result") ("." ID)*
 path: ID ("::" ID)*
