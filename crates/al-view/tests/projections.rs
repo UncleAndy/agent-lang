@@ -350,6 +350,19 @@ fn callback_slots_are_not_rendered_as_direct_calls() {
 }
 
 #[test]
+fn direct_calls_link_to_local_and_external_declarations() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let html = render_project(&project, &load_notes(&project).unwrap());
+
+    assert!(html.contains("data-call-link=\"alerts::count_high\""));
+    assert!(html.contains("href=\"#function-616c65727473-636f756e745f68696768\""));
+    assert!(html.contains("id=\"function-616c65727473-636f756e745f68696768\""));
+    assert!(html.contains("data-call-link=\"alerts::save\""));
+    assert!(html.contains("href=\"#function-616c65727473-73617665\""));
+}
+
+#[test]
 fn search_control_is_accessible_and_filters_graph_symbols_and_notes() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
     let project = load_project(&root).unwrap();

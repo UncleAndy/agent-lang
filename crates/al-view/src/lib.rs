@@ -93,7 +93,13 @@ fn ordered_nodes(body: &FunctionBody) -> Vec<&GraphNode> {
     ordered
 }
 
-fn node_html(html: &mut String, module: &Module, body: &FunctionBody, context: &RenderContext<'_>) {
+fn node_html(
+    html: &mut String,
+    project: &Project,
+    module: &Module,
+    body: &FunctionBody,
+    context: &RenderContext<'_>,
+) {
     for node in ordered_nodes(body) {
         let target = format!("{}/@{}", body.function, node.id);
         let node_label = label(context, &module.name, &target);
@@ -106,7 +112,7 @@ fn node_html(html: &mut String, module: &Module, body: &FunctionBody, context: &
             escaped(&address),
             escaped(&node.id),
             escaped(&node.result_type),
-            escaped(&node.callee),
+            call_target_html(project, &module.name, &node.callee),
             escaped(&node.argument_values.join(", "))
         );
     }
@@ -201,6 +207,42 @@ fn function_dom_id(module_path: &str, function: &str) -> String {
 fn callback_target_dom_id(target: &str) -> Option<String> {
     let (module_path, function) = target.rsplit_once("::")?;
     Some(function_dom_id(module_path, function))
+}
+
+fn resolve_function_target(
+    project: &Project,
+    current_module: &str,
+    callee: &str,
+) -> Option<FunctionAddress> {
+    let (module_path, function) = match callee.rsplit_once("::") {
+        Some(("core", _)) => return None,
+        Some((module_path, function)) => (module_path, function),
+        None => (current_module, callee),
+    };
+    let module = project.modules.get(module_path)?;
+    module
+        .functions
+        .iter()
+        .chain(&module.external)
+        .any(|signature| signature.name == function)
+        .then(|| FunctionAddress {
+            module_path: module_path.to_owned(),
+            function: function.to_owned(),
+        })
+}
+
+fn call_target_html(project: &Project, current_module: &str, callee: &str) -> String {
+    let Some(target) = resolve_function_target(project, current_module, callee) else {
+        return escaped(callee);
+    };
+    let identity = function_identity(&target);
+    let anchor = function_dom_id(&target.module_path, &target.function);
+    format!(
+        "<a class=\"call-link\" data-call-link=\"{}\" href=\"#{}\">{}</a>",
+        escaped(&identity),
+        escaped(&anchor),
+        escaped(callee)
+    )
 }
 
 fn node_identity(node: &al_core::NodeAddress) -> String {
@@ -361,6 +403,7 @@ fn declaration_source_html(html: &mut String, module: &Module, signature: &al_co
 
 fn function_html(
     html: &mut String,
+    project: &Project,
     module: &Module,
     snapshot: &ProjectSnapshot,
     context: &RenderContext<'_>,
@@ -391,7 +434,7 @@ fn function_html(
         };
         if let Some(body) = module.bodies.iter().find(|body| body.function == *name) {
             html.push_str("<ol class=\"flow\">");
-            node_html(html, module, body, context);
+            node_html(html, project, module, body, context);
             return_barrier_html(html, snapshot, &address);
             html.push_str("</ol><div class=\"data\"><p>Values and dependencies</p><ol>");
             for node in ordered_nodes(body) {
@@ -455,7 +498,7 @@ code{font:14px/1.5 ui-monospace,monospace}ol{padding-left:1.5rem}
             rationale(&context, &module.name, "module"),
             escaped(&module.name)
         );
-        function_html(&mut html, module, snapshot, &context);
+        function_html(&mut html, project, module, snapshot, &context);
         html.push_str("</details>");
     }
     html.push_str(
@@ -468,7 +511,7 @@ for(const button of document.querySelectorAll('button[data-set-mode],button[data
    peer.setAttribute('aria-pressed',String(peer===button));
  });
 }
-for(const link of document.querySelectorAll('a[data-callback-link]')){
+for(const link of document.querySelectorAll('a[data-callback-link],a[data-call-link]')){
  link.addEventListener('click',()=>{
   const target=document.getElementById(link.getAttribute('href').slice(1));
   for(let parent=target?.parentElement;parent;parent=parent.parentElement)
