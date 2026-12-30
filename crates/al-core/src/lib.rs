@@ -469,6 +469,25 @@ impl From<std::io::Error> for Error {
 }
 
 pub fn load_project(path: &Path) -> Result<Project, Error> {
+    let project = parse_project(path)?;
+    validate_semantics(&project.modules)?;
+    Ok(project)
+}
+
+pub fn load_project_incremental(path: &Path, base: &ProjectSnapshot) -> Result<Project, Error> {
+    let project = parse_project(path)?;
+    let candidate = project_snapshot(&project)?;
+    let changed_modules = changed_modules(base, &candidate);
+    let changed = declarations_in_modules(base, &changed_modules);
+    let mut changed = changed;
+    changed.extend(declarations_in_modules(&candidate, &changed_modules));
+    let mut affected = affected_declarations(base, &changed);
+    affected.extend(affected_declarations(&candidate, &changed));
+    validate_semantics_scoped(&project.modules, Some(&affected))?;
+    Ok(project)
+}
+
+fn parse_project(path: &Path) -> Result<Project, Error> {
     if path.is_file() && path.extension().is_some_and(|extension| extension == "al") {
         let canonical = path.canonicalize()?;
         let text = fs::read_to_string(&canonical)?;
@@ -477,7 +496,6 @@ pub fn load_project(path: &Path) -> Result<Project, Error> {
         let language = module.language.clone();
         let mut modules = BTreeMap::new();
         modules.insert(module.name.clone(), module);
-        validate_semantics(&modules)?;
         return Ok(Project {
             language,
             modules,
@@ -675,13 +693,44 @@ pub fn load_project(path: &Path) -> Result<Project, Error> {
             )));
         }
     }
-    validate_semantics(&modules)?;
     Ok(Project {
         language: language.to_owned(),
         modules,
         entry,
         resources,
     })
+}
+
+fn changed_modules(base: &ProjectSnapshot, candidate: &ProjectSnapshot) -> BTreeSet<String> {
+    let mut modules = base
+        .module_revisions
+        .keys()
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    modules.extend(candidate.module_revisions.keys().cloned());
+    modules.retain(|name| base.module_revisions.get(name) != candidate.module_revisions.get(name));
+    modules
+}
+
+fn declarations_in_modules(
+    snapshot: &ProjectSnapshot,
+    modules: &BTreeSet<String>,
+) -> BTreeSet<DeclarationAddress> {
+    snapshot
+        .declarations
+        .keys()
+        .filter(|declaration| modules.contains(declaration_module_path(declaration)))
+        .cloned()
+        .collect()
+}
+
+fn declaration_module_path(declaration: &DeclarationAddress) -> &str {
+    match declaration {
+        DeclarationAddress::Function(address) | DeclarationAddress::External(address) => {
+            &address.module_path
+        }
+        DeclarationAddress::Type(address) => &address.module_path,
+    }
 }
 
 fn collect_sources(
@@ -3477,6 +3526,13 @@ fn dependency_cycle_message(function: &str, cycle: &[String]) -> String {
 }
 
 fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
+    validate_semantics_scoped(modules, None)
+}
+
+fn validate_semantics_scoped(
+    modules: &BTreeMap<String, Module>,
+    selected: Option<&BTreeSet<DeclarationAddress>>,
+) -> Result<(), Error> {
     validate_record_type_cycles(modules)?;
     const BUILTIN_TYPES: &[&str] = &[
         "Unit", "Bool", "Nat", "U64", "Text", "Bytes", "List", "Result",
@@ -3506,6 +3562,9 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
             }
         }
         for body in &module.bodies {
+            if !body_selected(selected, module, body) {
+                continue;
+            }
             validate_domain_placement(module, body)?;
             let mut ids = HashSet::new();
             for node in &body.nodes {
@@ -3838,6 +3897,19 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
     validate_call_cycles(modules)?;
     validate_cross_domain_boundaries(modules)?;
     Ok(())
+}
+
+fn body_selected(
+    selected: Option<&BTreeSet<DeclarationAddress>>,
+    module: &Module,
+    body: &FunctionBody,
+) -> bool {
+    selected.is_none_or(|declarations| {
+        declarations.contains(&DeclarationAddress::Function(FunctionAddress {
+            module_path: module.name.clone(),
+            function: body.function.clone(),
+        }))
+    })
 }
 
 fn type_contains_constructor(type_name: &str, constructors: &[&str]) -> bool {
@@ -4260,6 +4332,11 @@ pub fn project_snapshot(project: &Project) -> Result<ProjectSnapshot, Error> {
         language: project.language.clone(),
         entry: project.entry.clone(),
         revision: snapshot_revision(project),
+        module_revisions: project
+            .modules
+            .iter()
+            .map(|(name, module)| (name.clone(), semantic_revision(module)))
+            .collect(),
         module_index: BTreeMap::new(),
         symbol_index: BTreeMap::new(),
         declarations: BTreeMap::new(),

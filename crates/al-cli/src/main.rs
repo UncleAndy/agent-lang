@@ -713,97 +713,146 @@ struct StagedCandidate {
     notes: Result<Vec<String>, String>,
 }
 
-fn stage_candidate(
-    project_path: &Path,
-    project: &al_core::Project,
-    old: &str,
-    new: &str,
-) -> Result<StagedCandidate, String> {
+fn stage_candidate(context: &CandidateContext<'_>) -> Result<StagedCandidate, String> {
     let staging = tempfile::tempdir().map_err(|error| error.to_string())?;
-    if project_path.is_file()
-        && project_path
-            .extension()
-            .is_some_and(|extension| extension == "al")
-    {
-        let module = project
-            .modules
-            .values()
-            .next()
-            .ok_or("project has no module")?;
-        let source = std::fs::read_to_string(&module.path).map_err(|error| error.to_string())?;
-        let rewritten = rewrite_references(&source, &module.references, old, new)?;
-        let target = staging
-            .path()
-            .join(module.path.file_name().ok_or("source has no file name")?);
-        std::fs::write(&target, rewritten).map_err(|error| error.to_string())?;
-        copy_human_sidecar(&module.path, &target)?;
-        let candidate = al_core::load_project(&target).map_err(|error| error.to_string())?;
-        let note_report = validate_project_notes(&candidate);
-        return Ok(StagedCandidate {
-            _directory: staging,
-            project: candidate,
-            changed_modules: std::collections::BTreeSet::from([module.name.clone()]),
-            notes: note_report,
-        });
+    if is_single_module_path(Path::new(context.request.path)) {
+        return stage_single_module_candidate(context, staging);
     }
-    stage_manifest_project(project_path, project, old, new, staging)
+    stage_manifest_project(context, staging)
+}
+
+fn is_single_module_path(path: &Path) -> bool {
+    path.is_file() && path.extension().is_some_and(|extension| extension == "al")
+}
+
+fn stage_single_module_candidate(
+    context: &CandidateContext<'_>,
+    staging: tempfile::TempDir,
+) -> Result<StagedCandidate, String> {
+    let module = context
+        .project
+        .modules
+        .values()
+        .next()
+        .ok_or("project has no module")?;
+    let target = stage_single_module_source(context, module, staging.path())?;
+    let candidate = al_core::load_project_incremental(&target, context.base_snapshot)
+        .map_err(|error| error.to_string())?;
+    let note_report = validate_project_notes(&candidate);
+    Ok(StagedCandidate {
+        _directory: staging,
+        project: candidate,
+        changed_modules: std::collections::BTreeSet::from([module.name.clone()]),
+        notes: note_report,
+    })
+}
+
+fn stage_single_module_source(
+    context: &CandidateContext<'_>,
+    module: &al_core::Module,
+    staging_root: &Path,
+) -> Result<std::path::PathBuf, String> {
+    let source = std::fs::read_to_string(&module.path).map_err(|error| error.to_string())?;
+    let rewritten = rewrite_references(
+        &source,
+        &module.references,
+        context.request.old,
+        context.request.new,
+    )?;
+    let target = staging_root.join(module.path.file_name().ok_or("source has no file name")?);
+    std::fs::write(&target, rewritten).map_err(|error| error.to_string())?;
+    copy_human_sidecar(&module.path, &target)?;
+    Ok(target)
 }
 
 fn stage_manifest_project(
-    project_path: &Path,
-    project: &al_core::Project,
-    old: &str,
-    new: &str,
+    context: &CandidateContext<'_>,
     staging: tempfile::TempDir,
 ) -> Result<StagedCandidate, String> {
-    let manifest_path = if project_path.is_dir() {
-        project_path.join("AgentLang.toml")
-    } else {
-        project_path.to_path_buf()
-    };
+    let root = prepare_manifest_staging(context, staging.path())?;
+    let changed_modules = stage_manifest_modules(context, &root, staging.path())?;
+    for resource in &context.project.resources {
+        copy_staged_file(resource, &root, staging.path())?;
+    }
+    let candidate = al_core::load_project_incremental(staging.path(), context.base_snapshot)
+        .map_err(|error| error.to_string())?;
+    let notes = validate_project_notes(&candidate);
+    Ok(StagedCandidate {
+        _directory: staging,
+        project: candidate,
+        changed_modules,
+        notes,
+    })
+}
+
+fn prepare_manifest_staging(
+    context: &CandidateContext<'_>,
+    staging_root: &Path,
+) -> Result<std::path::PathBuf, String> {
+    let project_path = Path::new(context.request.path);
+    let manifest_path = manifest_path_for(project_path);
     let root = manifest_path
         .parent()
         .ok_or("manifest has no parent")?
         .canonicalize()
         .map_err(|error| error.to_string())?;
     let manifest = std::fs::read_to_string(&manifest_path).map_err(|error| error.to_string())?;
-    copy_declared_source_roots(&root, staging.path())?;
-    std::fs::write(staging.path().join("AgentLang.toml"), manifest)
+    copy_declared_source_roots(&root, staging_root)?;
+    std::fs::write(staging_root.join("AgentLang.toml"), manifest)
         .map_err(|error| error.to_string())?;
+    Ok(root)
+}
+
+fn manifest_path_for(project_path: &Path) -> std::path::PathBuf {
+    if project_path.is_dir() {
+        project_path.join("AgentLang.toml")
+    } else {
+        project_path.to_path_buf()
+    }
+}
+
+fn stage_manifest_modules(
+    context: &CandidateContext<'_>,
+    root: &Path,
+    staging_root: &Path,
+) -> Result<std::collections::BTreeSet<String>, String> {
     let mut changed_modules = std::collections::BTreeSet::new();
-    for module in project.modules.values() {
-        let source = std::fs::read_to_string(&module.path).map_err(|error| error.to_string())?;
-        let rewritten = rewrite_references(&source, &module.references, old, new)?;
-        let destination = staging.path().join(
-            module
-                .path
-                .strip_prefix(&root)
-                .map_err(|error| error.to_string())?,
-        );
-        if let Some(parent) = destination.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-        }
-        std::fs::write(&destination, rewritten).map_err(|error| error.to_string())?;
-        copy_human_sidecar(&module.path, &destination)?;
+    for module in context.project.modules.values() {
+        stage_manifest_module(context, module, root, staging_root)?;
         if module
             .references
             .iter()
-            .any(|reference| reference.path == old)
+            .any(|reference| reference.path == context.request.old)
         {
             changed_modules.insert(module.name.clone());
         }
     }
-    for resource in &project.resources {
-        copy_staged_file(resource, &root, staging.path())?;
+    Ok(changed_modules)
+}
+
+fn stage_manifest_module(
+    context: &CandidateContext<'_>,
+    module: &al_core::Module,
+    root: &Path,
+    staging_root: &Path,
+) -> Result<(), String> {
+    let source = std::fs::read_to_string(&module.path).map_err(|error| error.to_string())?;
+    let rewritten = rewrite_references(
+        &source,
+        &module.references,
+        context.request.old,
+        context.request.new,
+    )?;
+    let relative = module
+        .path
+        .strip_prefix(root)
+        .map_err(|error| error.to_string())?;
+    let destination = staging_root.join(relative);
+    if let Some(parent) = destination.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
-    let candidate = al_core::load_project(staging.path()).map_err(|error| error.to_string())?;
-    let note_report = validate_project_notes(&candidate);
-    Ok(StagedCandidate {
-        _directory: staging,
-        project: candidate,
-        changed_modules,
-        notes: note_report,
-    })
+    std::fs::write(&destination, rewritten).map_err(|error| error.to_string())?;
+    copy_human_sidecar(&module.path, &destination)
 }
 
 fn persist_candidate_stage(
@@ -1147,13 +1196,7 @@ fn evaluate_valid_candidate(context: &CandidateContext<'_>) -> CandidateEvaluati
 }
 
 fn prepare_staged_candidate(context: &CandidateContext<'_>) -> Result<StagedCandidate, String> {
-    stage_candidate(
-        Path::new(context.request.path),
-        context.project,
-        context.request.old,
-        context.request.new,
-    )
-    .map_err(|message| format!("candidate validation failed: {message}"))
+    stage_candidate(context).map_err(|message| format!("candidate validation failed: {message}"))
 }
 
 fn evaluate_staged_candidate(

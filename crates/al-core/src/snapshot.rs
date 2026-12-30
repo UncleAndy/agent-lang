@@ -178,6 +178,7 @@ pub struct ProjectSnapshot {
     pub language: String,
     pub entry: Option<String>,
     pub revision: String,
+    pub module_revisions: BTreeMap<String, String>,
     pub module_index: BTreeMap<String, PathBuf>,
     pub symbol_index: BTreeMap<String, DeclarationAddress>,
     pub declarations: BTreeMap<DeclarationAddress, SourceSpan>,
