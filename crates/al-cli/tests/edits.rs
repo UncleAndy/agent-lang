@@ -35,7 +35,9 @@ fn staged_candidate_publishes_only_after_validation() {
     let project =
         project_with_replacement("fn high_priority(value: U64) -> Bool !pure { return true; }");
     let alerts_path = project.path().join("src/alerts.al");
+    let filters_path = project.path().join("src/filters.al");
     let original = std::fs::read_to_string(&alerts_path).unwrap();
+    let original_filters = std::fs::read_to_string(&filters_path).unwrap();
     let staged = run_al(&[
         "patch",
         "--stage",
@@ -51,6 +53,10 @@ fn staged_candidate_publishes_only_after_validation() {
     let stage: serde_json::Value = serde_json::from_slice(&staged.stdout).unwrap();
     let stage_id = stage["stage_id"].as_str().unwrap();
     assert_eq!(std::fs::read_to_string(&alerts_path).unwrap(), original);
+    assert_eq!(
+        std::fs::read_to_string(&filters_path).unwrap(),
+        original_filters
+    );
 
     let published = run_al(&[
         "patch",
@@ -64,6 +70,10 @@ fn staged_candidate_publishes_only_after_validation() {
     let updated = std::fs::read_to_string(alerts_path).unwrap();
     assert!(updated.contains("filters::high_priority"));
     assert!(!updated.contains("filters::high(value)"));
+    assert_eq!(
+        std::fs::read_to_string(filters_path).unwrap(),
+        original_filters
+    );
 }
 
 #[test]
