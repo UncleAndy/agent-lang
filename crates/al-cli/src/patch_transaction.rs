@@ -9,24 +9,26 @@ pub(crate) struct StagedFile {
     pub after: String,
 }
 
-pub(crate) fn create_stage(
-    root: &Path,
-    stage_id: &str,
-    base_revision: &str,
-    candidate_revision: &str,
-    files: &[StagedFile],
-) -> Result<(), String> {
-    validate_stage_id(stage_id)?;
-    let directory = stage_directory(root, stage_id);
+pub(crate) struct StageRequest<'a> {
+    pub stage_id: &'a str,
+    pub base_revision: &'a str,
+    pub candidate_revision: &'a str,
+    pub protected_changes: &'a [String],
+    pub files: &'a [StagedFile],
+}
+
+pub(crate) fn create_stage(root: &Path, request: StageRequest<'_>) -> Result<(), String> {
+    validate_stage_id(request.stage_id)?;
+    let directory = stage_directory(root, request.stage_id);
     ensure_stages_directory(root)?;
     fs::create_dir(&directory).map_err(|error| error.to_string())?;
     let manifest = serde_json::json!({
         "schema": 1,
-        "stage_id": stage_id,
-        "base_revision": base_revision,
-        "candidate_revision": candidate_revision,
-        "protected_changes": [],
-        "files": files.iter().map(|file| serde_json::json!({
+        "stage_id": request.stage_id,
+        "base_revision": request.base_revision,
+        "candidate_revision": request.candidate_revision,
+        "protected_changes": request.protected_changes,
+        "files": request.files.iter().map(|file| serde_json::json!({
             "path": file.path,
             "before": file.before,
             "after": file.after
@@ -324,7 +326,7 @@ fn validate_stage_id(stage_id: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{StagedFile, create_stage, publish, recover};
+    use super::{StageRequest, StagedFile, create_stage, publish, recover};
 
     #[test]
     fn protected_changes_require_permission_before_publication() {
@@ -333,14 +335,17 @@ mod tests {
         std::fs::write(&source, "old").unwrap();
         create_stage(
             project.path(),
-            "patch-protected",
-            "base-rev",
-            "candidate-rev",
-            &[StagedFile {
-                path: "module.al".into(),
-                before: "old".into(),
-                after: "new".into(),
-            }],
+            StageRequest {
+                stage_id: "patch-protected",
+                base_revision: "base-rev",
+                candidate_revision: "candidate-rev",
+                protected_changes: &[],
+                files: &[StagedFile {
+                    path: "module.al".into(),
+                    before: "old".into(),
+                    after: "new".into(),
+                }],
+            },
         )
         .unwrap();
         let manifest_path = project
@@ -368,14 +373,17 @@ mod tests {
         std::fs::write(&outside, "outside source").unwrap();
         create_stage(
             &root,
-            "patch-escape",
-            "base-rev",
-            "candidate-rev",
-            &[StagedFile {
-                path: "../outside.al".into(),
-                before: "outside source".into(),
-                after: "modified source".into(),
-            }],
+            StageRequest {
+                stage_id: "patch-escape",
+                base_revision: "base-rev",
+                candidate_revision: "candidate-rev",
+                protected_changes: &[],
+                files: &[StagedFile {
+                    path: "../outside.al".into(),
+                    before: "outside source".into(),
+                    after: "modified source".into(),
+                }],
+            },
         )
         .unwrap();
 
@@ -396,21 +404,24 @@ mod tests {
         std::fs::write(&second, "old second").unwrap();
         create_stage(
             project.path(),
-            "patch-test",
-            "base-rev",
-            "candidate-rev",
-            &[
-                StagedFile {
-                    path: "src/first.al".into(),
-                    before: "old first".into(),
-                    after: "new first".into(),
-                },
-                StagedFile {
-                    path: "src/second.al".into(),
-                    before: "old second".into(),
-                    after: "new second".into(),
-                },
-            ],
+            StageRequest {
+                stage_id: "patch-test",
+                base_revision: "base-rev",
+                candidate_revision: "candidate-rev",
+                protected_changes: &[],
+                files: &[
+                    StagedFile {
+                        path: "src/first.al".into(),
+                        before: "old first".into(),
+                        after: "new first".into(),
+                    },
+                    StagedFile {
+                        path: "src/second.al".into(),
+                        before: "old second".into(),
+                        after: "new second".into(),
+                    },
+                ],
+            },
         )
         .unwrap();
 

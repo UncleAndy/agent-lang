@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::process::ExitCode;
 
+mod patch_changes;
 mod patch_transaction;
 
 const HELP: &str = "AgentLang 0.1 development tool\nUsage: al <command>\nCommands:\n  modules [PATH]  List modules in an AgentLang project\n  check [PATH]    Check an AgentLang project\n  revisions [--json] [PATH]  Print project-aware semantic revisions\n  patch --dry-run|--stage --old OLD --new NEW [--base-revision REV] [PATH]\n  patch --publish STAGE_ID [--allow-protected] [PATH]\n  patch --recover [--json] [PATH]\n  callers [PATH] MODULE::FUNCTION  List direct call sites\n  impact [PATH] MODULE::FUNCTION   List transitive dependents\n  describe [PATH] MODULE::FUNCTION  Show a function and its nodes\n  graph [PATH] [MODULE::FUNCTION]   Show project or function graph edges\n  notes check [--strict] [PATH]   Validate human notes\n  view --export PATH OUTPUT       Export a local graph page\nOptions:\n  --json       Print JSON\n";
@@ -806,26 +807,48 @@ fn stage_manifest_project(
 }
 
 fn persist_candidate_stage(
-    project_path: &Path,
-    project: &al_core::Project,
+    context: &CandidateContext<'_>,
     candidate: &al_core::Project,
-    base_revision: &str,
     candidate_revision: &str,
+    protected_changes: &[String],
 ) -> Result<String, String> {
-    let root = project_root(project_path)?;
-    if !root.join("AgentLang.toml").is_file() {
-        return Err("persistent staging requires an AgentLang.toml project".into());
+    let root = project_root(Path::new(context.request.path))?;
+    ensure_manifest_project(&root)?;
+    let files = collect_staged_files(&root, context.project, candidate)?;
+    ensure_staged_files(&files)?;
+    let stage_id = next_stage_id()?;
+    patch_transaction::create_stage(
+        &root,
+        patch_transaction::StageRequest {
+            stage_id: &stage_id,
+            base_revision: context.base_revision,
+            candidate_revision,
+            protected_changes,
+            files: &files,
+        },
+    )?;
+    Ok(stage_id)
+}
+
+fn ensure_manifest_project(root: &Path) -> Result<(), String> {
+    if root.join("AgentLang.toml").is_file() {
+        return Ok(());
     }
-    let files = collect_staged_files(&root, project, candidate)?;
+    Err("persistent staging requires an AgentLang.toml project".into())
+}
+
+fn ensure_staged_files(files: &[patch_transaction::StagedFile]) -> Result<(), String> {
     if files.is_empty() {
         return Err("candidate contains no source changes".into());
     }
-    let now = std::time::SystemTime::now()
+    Ok(())
+}
+
+fn next_stage_id() -> Result<String, String> {
+    let elapsed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|error| error.to_string())?;
-    let stage_id = format!("patch-{:x}", now.as_nanos());
-    patch_transaction::create_stage(&root, &stage_id, base_revision, candidate_revision, &files)?;
-    Ok(stage_id)
+    Ok(format!("patch-{:x}", elapsed.as_nanos()))
 }
 
 fn project_root(path: &Path) -> Result<std::path::PathBuf, String> {
@@ -1074,6 +1097,7 @@ struct CandidateEvaluation {
     base_revisions: std::collections::BTreeMap<String, String>,
     candidate_revisions: std::collections::BTreeMap<String, String>,
     notes: Result<Vec<String>, String>,
+    protected_changes: Vec<String>,
     stage_id: Option<String>,
 }
 
@@ -1087,6 +1111,7 @@ impl CandidateEvaluation {
             base_revisions: std::collections::BTreeMap::new(),
             candidate_revisions: std::collections::BTreeMap::new(),
             notes: Ok(Vec::new()),
+            protected_changes: Vec::new(),
             stage_id: None,
         }
     }
@@ -1102,6 +1127,7 @@ struct CandidateRequest<'a> {
 struct CandidateContext<'a> {
     request: CandidateRequest<'a>,
     project: &'a al_core::Project,
+    base_snapshot: &'a al_core::ProjectSnapshot,
     base_revision: &'a str,
     affected: &'a [String],
 }
@@ -1147,7 +1173,9 @@ fn record_staged_candidate(
     snapshot: al_core::ProjectSnapshot,
 ) -> CandidateEvaluation {
     let (base_revisions, candidate_revisions) = candidate_revision_maps(context, &staged);
-    let (stage_id, error) = stage_persistence_state(context, &staged, &snapshot.revision);
+    let protected_changes = staged_protected_changes(context, &staged, &snapshot);
+    let (stage_id, error) =
+        stage_persistence_state(context, &staged, &snapshot.revision, &protected_changes);
     CandidateEvaluation {
         error,
         candidate_valid: true,
@@ -1156,6 +1184,7 @@ fn record_staged_candidate(
         base_revisions,
         candidate_revisions,
         notes: staged.notes,
+        protected_changes,
         stage_id,
     }
 }
@@ -1178,8 +1207,14 @@ fn stage_persistence_state(
     context: &CandidateContext<'_>,
     staged: &StagedCandidate,
     candidate_revision: &str,
+    protected_changes: &[String],
 ) -> (Option<String>, Option<String>) {
-    match persist_stage_if_requested(context, &staged.project, candidate_revision) {
+    match persist_stage_if_requested(
+        context,
+        &staged.project,
+        candidate_revision,
+        protected_changes,
+    ) {
         Ok(stage_id) => (stage_id, None),
         Err(message) => (None, Some(message)),
     }
@@ -1189,18 +1224,21 @@ fn persist_stage_if_requested(
     context: &CandidateContext<'_>,
     candidate: &al_core::Project,
     candidate_revision: &str,
+    protected_changes: &[String],
 ) -> Result<Option<String>, String> {
     if !context.request.stage_requested {
         return Ok(None);
     }
-    persist_candidate_stage(
-        Path::new(context.request.path),
-        context.project,
-        candidate,
-        context.base_revision,
-        candidate_revision,
-    )
-    .map(Some)
+    persist_candidate_stage(context, candidate, candidate_revision, protected_changes).map(Some)
+}
+
+fn staged_protected_changes(
+    context: &CandidateContext<'_>,
+    staged: &StagedCandidate,
+    candidate_snapshot: &al_core::ProjectSnapshot,
+) -> Vec<String> {
+    let notes_changed = validate_project_notes(context.project) != staged.notes;
+    patch_changes::protected_changes(context.base_snapshot, candidate_snapshot, notes_changed)
 }
 
 fn evaluation_error(message: String, notes: Result<Vec<String>, String>) -> CandidateEvaluation {
@@ -1594,6 +1632,7 @@ fn patch_report_status(
         "stage_id": evaluation.stage_id,
         "valid": valid,
         "candidate_valid": evaluation.candidate_valid,
+        "protected_changes": evaluation.protected_changes,
         "error": evaluation.error
     })
 }
@@ -1698,6 +1737,7 @@ fn evaluate_patch_request(request: &PatchRequest, context: &PatchContext) -> Can
                 stage_requested: request.stage_requested,
             },
             project: &context.project,
+            base_snapshot: &context.snapshot,
             base_revision: &context.snapshot.revision,
             affected: &context.affected,
         },

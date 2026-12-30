@@ -52,6 +52,7 @@ fn staged_candidate_publishes_only_after_validation() {
     assert!(staged.status.success(), "{:?}", staged);
     let stage: serde_json::Value = serde_json::from_slice(&staged.stdout).unwrap();
     let stage_id = stage["stage_id"].as_str().unwrap();
+    assert_eq!(stage["protected_changes"], serde_json::json!([]));
     assert_eq!(std::fs::read_to_string(&alerts_path).unwrap(), original);
     assert_eq!(
         std::fs::read_to_string(&filters_path).unwrap(),
@@ -391,6 +392,87 @@ fn dry_run_reports_stale_human_notes_without_rewriting_them() {
     assert_eq!(warnings.len(), 1);
     assert_eq!(warnings[0], "stale revision alerts:module");
     assert_eq!(std::fs::read_to_string(notes_path).unwrap(), sidecar);
+}
+
+fn write_current_alert_note(project: &tempfile::TempDir) {
+    let loaded = al_core::load_project(project.path()).unwrap();
+    let revision = al_core::project_semantic_revision(&loaded, "alerts").unwrap();
+    let sidecar = format!(
+        r#"version = 1
+module = "alerts"
+
+[[note]]
+target = "module"
+locale = "en"
+author = "test"
+title = "Alerts"
+why = "Tracks the module"
+revision = "{revision}"
+"#
+    );
+    std::fs::write(project.path().join("src/alerts.hum"), sidecar).unwrap();
+}
+
+fn stage_reference_rename(project: &tempfile::TempDir) -> serde_json::Value {
+    let output = run_al(&[
+        "patch",
+        "--stage",
+        "--json",
+        "--old",
+        "filters::high",
+        "--new",
+        "filters::high_priority",
+        project.path().to_str().unwrap(),
+    ]);
+    assert!(output.status.success(), "{:?}", output);
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn assert_manifest_has_protected_notes(project: &tempfile::TempDir, stage_id: &str) {
+    let manifest_path = project
+        .path()
+        .join(".agentlang/stages")
+        .join(stage_id)
+        .join("manifest.json");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(manifest_path).unwrap()).unwrap();
+    assert_eq!(manifest["protected_changes"], serde_json::json!(["notes"]));
+}
+
+fn publish_rejecting_protected_changes(project: &tempfile::TempDir, stage_id: &str) {
+    let output = run_al(&[
+        "patch",
+        "--publish",
+        stage_id,
+        "--json",
+        project.path().to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("--allow-protected"));
+}
+
+fn publish_allowing_protected_changes(project: &tempfile::TempDir, stage_id: &str) {
+    let output = run_al(&[
+        "patch",
+        "--publish",
+        stage_id,
+        "--allow-protected",
+        project.path().to_str().unwrap(),
+    ]);
+    assert!(output.status.success(), "{:?}", output);
+}
+
+#[test]
+fn staged_note_changes_require_explicit_protected_permission() {
+    let project =
+        project_with_replacement("fn high_priority(value: U64) -> Bool !pure { return true; }");
+    write_current_alert_note(&project);
+    let stage = stage_reference_rename(&project);
+    assert_eq!(stage["protected_changes"], serde_json::json!(["notes"]));
+    let stage_id = stage["stage_id"].as_str().unwrap();
+    assert_manifest_has_protected_notes(&project, stage_id);
+    publish_rejecting_protected_changes(&project, stage_id);
+    publish_allowing_protected_changes(&project, stage_id);
 }
 
 #[test]
