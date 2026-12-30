@@ -1516,7 +1516,6 @@ fn validate_result_injection(
     node: &GraphNode,
 ) -> Result<(), Error> {
     let mut actual = node_argument_types(modules, module, body, node)?;
-    infer_node_argument_calls(modules, module, body, node, &mut actual)?;
     let payload = generic_type_arguments(&node.result_type, "Result")
         .filter(|parts| parts.len() == 2)
         .map(|parts| {
@@ -1526,6 +1525,18 @@ fn validate_result_injection(
                 parts[1]
             }
         });
+    if let (Some(expected), Some(Some(nested))) = (payload, node.argument_calls.first()) {
+        actual[0] = infer_return_expression_type(
+            ReturnExpressionContext {
+                modules,
+                module,
+                body,
+                expected,
+            },
+            nested,
+        )?;
+    }
+    infer_node_argument_calls(modules, module, body, node, &mut actual)?;
     let valid = node.argument_count == 1
         && node.callbacks.is_empty()
         && payload.is_some_and(|expected| {

@@ -1462,6 +1462,48 @@ fn return_rejects_mismatched_nested_core_expression_type() {
 }
 
 #[test]
+fn nested_result_injections_in_return_use_expected_payload_types() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn run() -> Result<Result<Unit, Unit>, Unit> !pure { return core::ok(core::ok(unit)); }\n",
+    )
+    .unwrap();
+    load_project(dir.path()).unwrap();
+}
+
+#[test]
+fn nested_result_injections_in_annotated_nodes_use_expected_payload_types() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn run() -> Result<Result<Unit, Unit>, Unit> !pure { @outer: Result<Result<Unit, Unit>, Unit> = core::ok(core::ok(unit)); return @outer; }\n",
+    )
+    .unwrap();
+    load_project(dir.path()).unwrap();
+}
+
+#[test]
+fn nested_result_injection_reports_the_inner_payload_error() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn run() -> Result<Result<Unit, Text>, Unit> !pure { return core::ok(core::err(1u64)); }\n",
+    )
+    .unwrap();
+    let error = load_project(dir.path()).unwrap_err();
+    let diagnostic = error
+        .diagnostic()
+        .expect("structured nested result diagnostic");
+    assert_eq!(diagnostic.reason_code, "AL3001");
+    assert_eq!(diagnostic.node_id.as_deref(), Some("__return_core_err"));
+    assert!(diagnostic.message.contains("type mismatch for core::err"));
+}
+
+#[test]
 fn node_accepts_nested_core_expression_argument() {
     let dir = fixture();
     write_manifest(dir.path(), "\"src\"", None);
