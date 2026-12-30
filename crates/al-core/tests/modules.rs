@@ -1271,6 +1271,34 @@ fn iterate_while_rejects_step_with_wrong_result() {
 }
 
 #[test]
+fn iterate_while_infers_nested_state_from_callback_types() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nexternal keep(value: Result<U64, Text>) -> Bool !pure stable once;\nexternal next(value: Result<U64, Text>) -> Result<U64, Text> !pure stable once;\nfn run() -> Result<U64, Text> !pure { @value: Result<U64, Text> = core::iterate_while(core::ok(7u64), &keep, &next); return @value; }\n",
+    )
+    .unwrap();
+    load_project(dir.path()).unwrap();
+}
+
+#[test]
+fn iterate_while_rejects_nested_state_payload_mismatch() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nexternal keep(value: Result<U64, Text>) -> Bool !pure stable once;\nexternal next(value: Result<U64, Text>) -> Result<U64, Text> !pure stable once;\nfn run() -> Result<U64, Text> !pure { @value: Result<U64, Text> = core::iterate_while(core::ok(true), &keep, &next); return @value; }\n",
+    )
+    .unwrap();
+
+    let error = load_project(dir.path()).unwrap_err();
+    let diagnostic = error.diagnostic().expect("structured Result diagnostic");
+    assert_eq!(diagnostic.reason_code, "AL3001");
+    assert!(diagnostic.message.contains("type mismatch for core::ok"));
+}
+
+#[test]
 fn iterate_while_accepts_qualified_callbacks() {
     let dir = fixture();
     write_manifest(dir.path(), "\"src\"", None);

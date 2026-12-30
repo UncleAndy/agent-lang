@@ -1709,34 +1709,81 @@ fn validate_choose_node(
     Ok(())
 }
 
+fn callback_output_type(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    callback_name: &str,
+) -> Option<String> {
+    let callback = find_callback(modules, module, callback_name)?;
+    let origin = callback_name
+        .rsplit_once("::")
+        .map_or(module.name.as_str(), |(path, _)| path);
+    Some(canonical_type(modules, origin, &callback.returns))
+}
+
+fn iterate_while_callback_state(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    node: &GraphNode,
+) -> Option<String> {
+    let [predicate_name, step_name] = node.callbacks.as_slice() else {
+        return None;
+    };
+    let predicate_state = callback_input_type(modules, module, predicate_name)?;
+    let step_state = callback_input_type(modules, module, step_name)?;
+    (predicate_state == step_state).then_some(predicate_state)
+}
+
 fn validate_iterate_while_node(
     modules: &BTreeMap<String, Module>,
     module: &Module,
     body: &FunctionBody,
     node: &GraphNode,
 ) -> Result<(), Error> {
-    let actual = node_argument_types(modules, module, body, node)?;
-    let state = actual.first().and_then(Option::as_deref);
-    let predicate = node
-        .callbacks
+    let mut actual = node_argument_types(modules, module, body, node)?;
+    if let (Some(expected), Some(Some(nested)), Some(state_type)) = (
+        iterate_while_callback_state(modules, module, node),
+        node.argument_calls.first(),
+        actual.first_mut(),
+    ) {
+        *state_type = infer_return_expression_type(
+            ReturnExpressionContext {
+                modules,
+                module,
+                body,
+                expected: &expected,
+            },
+            nested,
+        )?;
+    }
+    infer_node_argument_calls(modules, module, body, node, &mut actual)?;
+    let state = actual
         .first()
-        .and_then(|name| find_callback(modules, module, name));
-    let step = node
-        .callbacks
-        .get(1)
-        .and_then(|name| find_callback(modules, module, name));
+        .and_then(Option::as_deref)
+        .map(|ty| canonical_type(modules, &module.name, ty));
+    let predicate = node.callbacks.first();
+    let step = node.callbacks.get(1);
     let valid = node.argument_count == 3
         && node.callbacks.len() == 2
-        && state.is_some()
-        && predicate.is_some_and(|p| {
-            p.arg_types.len() == 1 && Some(p.arg_types[0].as_str()) == state && p.returns == "Bool"
-        })
-        && step.is_some_and(|f| {
-            f.arg_types.len() == 1
-                && Some(f.arg_types[0].as_str()) == state
-                && Some(f.returns.as_str()) == state
-        })
-        && Some(node.result_type.as_str()) == state;
+        && state.as_ref().is_some_and(|state| {
+            predicate
+                .and_then(|name| callback_input_type(modules, module, name))
+                .as_ref()
+                == Some(state)
+                && predicate
+                    .and_then(|name| callback_output_type(modules, module, name))
+                    .as_deref()
+                    == Some("Bool")
+                && step
+                    .and_then(|name| callback_input_type(modules, module, name))
+                    .as_ref()
+                    == Some(state)
+                && step
+                    .and_then(|name| callback_output_type(modules, module, name))
+                    .as_ref()
+                    == Some(state)
+                && *state == canonical_type(modules, &module.name, &node.result_type)
+        });
     if !valid {
         return Err(Error::Semantic(format!(
             "{}:{}: callback signature mismatch for core::iterate_while in {}: state {:?}, callbacks {:?}, result {}",
