@@ -600,6 +600,11 @@ for(const button of document.querySelectorAll('button[data-set-mode],button[data
   for(const peer of document.querySelectorAll('button[data-set-'+group+']'))
    peer.setAttribute('aria-pressed',String(peer===button));
   if(group==='mode') updateInspector();
+  else if(routeIndex>=0){
+   routeProjections[routeIndex]=document.body.dataset.projection;
+   history.replaceState({...history.state,anchor:routeAnchors[routeIndex],routeIndex,
+    projection:routeProjections[routeIndex]},'',location.hash);
+  }
  });
 }
 const upButton=document.getElementById('graph-up');
@@ -607,7 +612,14 @@ const backButton=document.getElementById('graph-back');
 const forwardButton=document.getElementById('graph-forward');
 const breadcrumbs=document.querySelector('#graph-breadcrumbs ol');
 let routeAnchors=[];
+let routeProjections=[];
 let routeIndex=-1;
+function restoreProjection(projection){
+ if(projection!=='flow'&&projection!=='data')return;
+ document.body.dataset.projection=projection;
+ for(const button of document.querySelectorAll('button[data-set-projection]'))
+  button.setAttribute('aria-pressed',String(button.dataset.setProjection===projection));
+}
 function breadcrumbLabel(target,anchor){
  if(!target)return 'Stale location';
  const node=target.matches('[data-node]')?target:target.closest('[data-node]');
@@ -651,18 +663,24 @@ function updateNavigationControls(){
  updateBreadcrumbs();
 }
 function replaceCurrentRoute(anchor){
- if(routeIndex<0){routeAnchors=[anchor];routeIndex=0;}
- else routeAnchors[routeIndex]=anchor;
+ if(routeIndex<0){routeAnchors=[anchor];routeProjections=[document.body.dataset.projection];routeIndex=0;}
+ else{
+  routeAnchors[routeIndex]=anchor;
+  routeProjections[routeIndex]=document.body.dataset.projection;
+ }
  routeAnchors=routeAnchors.slice(0,routeIndex+1);
- history.replaceState({anchor,routeIndex},'', '#'+anchor);
+ routeProjections=routeProjections.slice(0,routeIndex+1);
+ history.replaceState({anchor,routeIndex,projection:routeProjections[routeIndex]},'', '#'+anchor);
  updateNavigationControls();
 }
 function navigateTo(anchor){
  if(!anchor)return;
  routeAnchors=routeAnchors.slice(0,routeIndex+1);
+ routeProjections=routeProjections.slice(0,routeIndex+1);
  routeAnchors.push(anchor);
+ routeProjections.push(document.body.dataset.projection);
  routeIndex=routeAnchors.length-1;
- history.pushState({anchor,routeIndex},'', '#'+anchor);
+ history.pushState({anchor,routeIndex,projection:routeProjections[routeIndex]},'', '#'+anchor);
  restoreLocation(anchor);
  updateNavigationControls();
 }
@@ -683,13 +701,18 @@ forwardButton.addEventListener('click',()=>history.forward());
 window.addEventListener('popstate',event=>{
  if(Number.isInteger(event.state?.routeIndex)){
   routeIndex=event.state.routeIndex;
+  routeProjections[routeIndex]=event.state.projection??routeProjections[routeIndex]??document.body.dataset.projection;
+  restoreProjection(routeProjections[routeIndex]);
   restoreLocation(event.state.anchor);
  }else if(location.hash){
   routeAnchors=[location.hash.slice(1)];
+  routeProjections=[event.state?.projection??(routeAnchors[0].startsWith('node-data-')?'data':'flow')];
   routeIndex=0;
+  restoreProjection(routeProjections[0]);
   restoreLocation(routeAnchors[0]);
  }else{
   routeAnchors=[];
+  routeProjections=[];
   routeIndex=-1;
  }
  updateNavigationControls();
@@ -788,8 +811,10 @@ for(const scope of document.querySelectorAll('details.module,details.function'))
 }
 if(location.hash){
  routeAnchors=[location.hash.slice(1)];
+ routeProjections=[routeAnchors[0].startsWith('node-data-')?'data':'flow'];
  routeIndex=0;
- history.replaceState({anchor:routeAnchors[0],routeIndex},'',location.hash);
+ history.replaceState({anchor:routeAnchors[0],routeIndex,projection:routeProjections[0]},'',location.hash);
+ restoreProjection(routeProjections[0]);
  restoreLocation(routeAnchors[0]);
 }
 updateNavigationControls();

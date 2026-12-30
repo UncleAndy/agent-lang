@@ -433,6 +433,18 @@ fn browser_route_exposes_clickable_accessible_breadcrumbs() {
 }
 
 #[test]
+fn browser_history_restores_the_projection_saved_for_each_route_entry() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let html = render_project(&project, &load_notes(&project).unwrap());
+
+    assert!(html.contains("let routeProjections=[]"));
+    assert!(html.contains("routeProjections.push(document.body.dataset.projection)"));
+    assert!(html.contains("routeProjections[routeIndex]=event.state.projection"));
+    assert!(html.contains("restoreProjection(routeProjections[routeIndex])"));
+}
+
+#[test]
 fn node_selection_opens_a_mode_aware_accessible_inspector() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
     let project = load_project(&root).unwrap();
