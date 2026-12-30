@@ -3534,64 +3534,70 @@ fn validate_cross_domain_boundaries(modules: &BTreeMap<String, Module>) -> Resul
         for body in &module.bodies {
             let caller_domain = body_execution_domain(module, body);
             for node in body_call_nodes(body) {
-                let Some((target_module, signature, target_body)) =
-                    function_body_for(modules, module, &node.callee)
-                else {
-                    continue;
-                };
-                let target_domain = body_execution_domain(target_module, target_body);
-                if caller_domain == ExecutionDomain::Relational
-                    && target_domain == ExecutionDomain::Compute
-                {
-                    return Err(Error::Diagnostic(Box::new(Diagnostic {
-                        reason_code: "AL4003".into(),
-                        message: format!(
-                            "compute function {}::{} has no supported relational specialization; explicit cross-domain bridges are required",
-                            target_module.name, target_body.function
-                        ),
-                        primary: DiagnosticLocation {
-                            path: module.path.clone(),
-                            span: node.source_span.clone(),
-                        },
-                        symbol_path: Some(format!("{}::{}", module.name, body.function)),
-                        node_id: Some(node.id.clone()),
-                        related: vec![DiagnosticLocation {
-                            path: target_module.path.clone(),
-                            span: target_body.source_span.clone(),
-                        }],
-                    })));
-                }
-                if caller_domain != ExecutionDomain::Compute
-                    || target_domain != ExecutionDomain::Relational
-                {
-                    continue;
-                }
-                let returned_relation =
-                    type_contains_constructor(&signature.returns, &["Relation", "OrderedRelation"]);
-                let returned_list = type_contains_constructor(&signature.returns, &["List"]);
-                if returned_relation || (returned_list && returned_collect(target_body).is_none()) {
-                    let reason = if returned_relation {
-                        "a relational plan cannot cross into compute; materialize it with rel::collect"
-                    } else {
-                        "a list returned from a relational region requires explicit rel::collect materialization"
+                for callee in std::iter::once(&node.callee).chain(node.callbacks.iter()) {
+                    let Some((target_module, signature, target_body)) =
+                        function_body_for(modules, module, callee)
+                    else {
+                        continue;
                     };
-                    return Err(Error::Diagnostic(Box::new(Diagnostic {
-                        reason_code: "AL4002".into(),
-                        message: format!(
-                            "{reason} at {}::{}",
-                            target_module.name, target_body.function
-                        ),
-                        primary: DiagnosticLocation {
-                            path: module.path.clone(),
-                            span: node.source_span.clone(),
-                        },
-                        symbol_path: Some(format!("{}::{}", module.name, body.function)),
-                        node_id: Some(node.id.clone()),
-                        related: vec![DiagnosticLocation {
-                            path: target_module.path.clone(),
-                            span: target_body.source_span.clone(),
-                        }],
-                    })));
+                    let target_domain = body_execution_domain(target_module, target_body);
+                    if caller_domain == ExecutionDomain::Relational
+                        && target_domain == ExecutionDomain::Compute
+                    {
+                        return Err(Error::Diagnostic(Box::new(Diagnostic {
+                            reason_code: "AL4003".into(),
+                            message: format!(
+                                "compute function {}::{} has no supported relational specialization; explicit cross-domain bridges are required",
+                                target_module.name, target_body.function
+                            ),
+                            primary: DiagnosticLocation {
+                                path: module.path.clone(),
+                                span: node.source_span.clone(),
+                            },
+                            symbol_path: Some(format!("{}::{}", module.name, body.function)),
+                            node_id: Some(node.id.clone()),
+                            related: vec![DiagnosticLocation {
+                                path: target_module.path.clone(),
+                                span: target_body.source_span.clone(),
+                            }],
+                        })));
+                    }
+                    if caller_domain != ExecutionDomain::Compute
+                        || target_domain != ExecutionDomain::Relational
+                    {
+                        continue;
+                    }
+                    let returned_relation = type_contains_constructor(
+                        &signature.returns,
+                        &["Relation", "OrderedRelation"],
+                    );
+                    let returned_list = type_contains_constructor(&signature.returns, &["List"]);
+                    if returned_relation
+                        || (returned_list && returned_collect(target_body).is_none())
+                    {
+                        let reason = if returned_relation {
+                            "a relational plan cannot cross into compute; materialize it with rel::collect"
+                        } else {
+                            "a list returned from a relational region requires explicit rel::collect materialization"
+                        };
+                        return Err(Error::Diagnostic(Box::new(Diagnostic {
+                            reason_code: "AL4002".into(),
+                            message: format!(
+                                "{reason} at {}::{}",
+                                target_module.name, target_body.function
+                            ),
+                            primary: DiagnosticLocation {
+                                path: module.path.clone(),
+                                span: node.source_span.clone(),
+                            },
+                            symbol_path: Some(format!("{}::{}", module.name, body.function)),
+                            node_id: Some(node.id.clone()),
+                            related: vec![DiagnosticLocation {
+                                path: target_module.path.clone(),
+                                span: target_body.source_span.clone(),
+                            }],
+                        })));
+                    }
                 }
             }
         }

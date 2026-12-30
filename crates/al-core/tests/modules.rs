@@ -261,6 +261,26 @@ fn relational_plan_cannot_cross_into_compute_without_materialization() {
 }
 
 #[test]
+fn relational_region_rejects_compute_callback_without_a_bridge() {
+    let dir = fixture();
+    fs::write(
+        dir.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.2\"\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.2;\nmodule a;\nfn local(value: U64) -> U64 !pure { return value; }\nfn query(values: List<U64>) -> List<U64> !pure domain relational { @mapped: List<U64> = core::map(values, &local); return @mapped; }\n",
+    )
+    .unwrap();
+    let error = load_project(dir.path()).unwrap_err();
+    let diagnostic = error.diagnostic().expect("structured domain diagnostic");
+    assert_eq!(diagnostic.reason_code, "AL4003");
+    assert_eq!(diagnostic.node_id.as_deref(), Some("mapped"));
+    assert!(diagnostic.message.contains("a::local"), "{diagnostic:?}");
+}
+
+#[test]
 fn version_01_rejects_execution_domain_annotations() {
     let dir = fixture();
     write_manifest(dir.path(), "\"src\"", None);
