@@ -84,6 +84,33 @@ fn flow_orders_producer_before_consumer_even_when_text_is_reversed() {
 }
 
 #[test]
+fn collapsed_summaries_show_human_titles_and_purposes() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let html = render_project(&project, &load_notes(&project).unwrap());
+
+    let module_summary = html
+        .split("<details class=\"module\">")
+        .nth(1)
+        .unwrap()
+        .split("</summary>")
+        .next()
+        .unwrap();
+    assert!(module_summary.contains("Подсчёт и публикация"));
+    assert!(module_summary.contains("Сначала читаем данные"));
+
+    let function_summary = html
+        .split("<details class=\"function\">")
+        .find(|section| section.contains("Подсчитать значения выше порога"))
+        .unwrap()
+        .split("</summary>")
+        .next()
+        .unwrap();
+    assert!(function_summary.contains("Подсчитать значения выше порога"));
+    assert!(function_summary.contains("Применяем правило из соседнего модуля"));
+}
+
+#[test]
 fn typed_ports_belong_to_the_dataflow_projection() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
     let project = load_project(&root).unwrap();

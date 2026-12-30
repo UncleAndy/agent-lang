@@ -173,13 +173,13 @@ fn function_html(html: &mut String, module: &Module, snapshot: &ProjectSnapshot,
         let name = &signature.name;
         let _ = write!(
             html,
-            "<details class=\"function\"><summary><span class=\"prose\">{}</span>\
-            <code class=\"technical\">{}::{}</code></summary><p class=\"prose\">{}</p>\
+            "<details class=\"function\"><summary><span class=\"prose\">{}</span><small class=\"prose\">{}</small>\
+            <code class=\"technical\">{}::{}</code></summary>\
             <p class=\"technical\">({:?}) → {} effects={:?}</p>",
             label(notes, &module.name, name),
+            rationale(notes, &module.name, name),
             escaped(&module.name),
             escaped(name),
-            rationale(notes, &module.name, name),
             escaped(&signature.arg_types.join(", ")),
             escaped(&signature.returns),
             escaped(&signature.effects.join(", "))
@@ -232,11 +232,11 @@ code{font:14px/1.5 ui-monospace,monospace}ol{padding-left:1.5rem}
     for module in project.modules.values() {
         let _ = write!(
             html,
-            "<details class=\"module\"><summary><span class=\"prose\">{}</span>\
-            <code class=\"technical\">{}</code></summary><p class=\"prose\">{}</p>",
+            "<details class=\"module\"><summary><span class=\"prose\">{}</span><small class=\"prose\">{}</small>\
+            <code class=\"technical\">{}</code></summary>",
             label(notes, &module.name, "module"),
-            escaped(&module.name),
-            rationale(notes, &module.name, "module")
+            rationale(notes, &module.name, "module"),
+            escaped(&module.name)
         );
         function_html(&mut html, module, snapshot, notes);
         html.push_str("</details>");
