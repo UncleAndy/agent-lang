@@ -1504,6 +1504,62 @@ fn nested_result_injection_reports_the_inner_payload_error() {
 }
 
 #[test]
+fn return_record_constructor_rejects_a_wrong_field_type() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nrecord Item { value: U64 }\nfn run() -> Item !pure { return Item(\"wrong\"); }\n",
+    )
+    .unwrap();
+    let error = load_project(dir.path()).unwrap_err();
+    let diagnostic = error
+        .diagnostic()
+        .expect("structured record return diagnostic");
+    assert_eq!(diagnostic.reason_code, "AL3001");
+    assert_eq!(diagnostic.node_id.as_deref(), Some("__return_Item"));
+    assert!(
+        diagnostic
+            .message
+            .contains("type mismatch for record constructor Item")
+    );
+}
+
+#[test]
+fn nested_result_return_accepts_a_typed_record_constructor_payload() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nrecord Item { value: U64 }\nfn run() -> Result<Item, Unit> !pure { return core::ok(Item(core::add(1u64, 2u64))); }\n",
+    )
+    .unwrap();
+    load_project(dir.path()).unwrap();
+}
+
+#[test]
+fn return_enum_constructor_rejects_a_different_return_type() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nenum Fault { Broken }\nenum Status { Ready }\nfn run() -> Fault !pure { return Status::Ready(); }\n",
+    )
+    .unwrap();
+    let error = load_project(dir.path()).unwrap_err();
+    let diagnostic = error
+        .diagnostic()
+        .expect("structured enum return diagnostic");
+    assert_eq!(diagnostic.reason_code, "AL3001");
+    assert_eq!(diagnostic.node_id.as_deref(), Some("__return_Status_Ready"));
+    assert!(
+        diagnostic
+            .message
+            .contains("type mismatch for enum constructor Status::Ready")
+    );
+}
+
+#[test]
 fn node_accepts_nested_core_expression_argument() {
     let dir = fixture();
     write_manifest(dir.path(), "\"src\"", None);

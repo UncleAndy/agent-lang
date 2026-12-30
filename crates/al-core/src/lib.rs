@@ -1890,6 +1890,37 @@ fn infer_return_expression_type(
             })?;
         return Ok(Some(context.expected.to_owned()));
     }
+    let record_path = expression
+        .callee
+        .rsplit_once("::")
+        .unwrap_or((&context.module.name, expression.callee.as_str()));
+    let is_record_constructor = context
+        .modules
+        .get(record_path.0)
+        .is_some_and(|module| module.records.contains_key(record_path.1));
+    let is_enum_constructor =
+        enum_path(context.modules, context.module, &expression.callee).is_some();
+    if is_record_constructor || is_enum_constructor {
+        let mut constrained = expression.clone();
+        constrained.result_type = context.expected.to_owned();
+        let validation = if is_record_constructor {
+            validate_record_constructor(context.modules, context.module, context.body, &constrained)
+        } else {
+            validate_enum_constructor(context.modules, context.module, context.body, &constrained)
+        };
+        validation.map_err(|error| {
+            node_validation_error(
+                error,
+                NodeDiagnosticContext {
+                    modules: context.modules,
+                    module: context.module,
+                    body: context.body,
+                    node: &constrained,
+                },
+            )
+        })?;
+        return Ok(Some(context.expected.to_owned()));
+    }
     infer_expression_type(context.modules, context.module, context.body, expression)
 }
 
