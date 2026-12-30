@@ -281,3 +281,20 @@ fn revisions_reports_current_semantic_revision_for_each_module() {
             .starts_with("fnv1a64:")
     );
 }
+
+#[test]
+fn check_json_includes_structured_diagnostic_fields() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("a.al");
+    std::fs::write(
+        &source,
+        "agentlang 0.1;\nmodule a;\nfn run() -> Unit !pure { @value: Unit = missing(); return unit; }\n",
+    )
+    .unwrap();
+    let output = al(&["check", "--json", source.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1));
+    let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(response["diagnostic"]["reason_code"], "AL2001");
+    assert_eq!(response["diagnostic"]["symbol_path"], "missing");
+    assert_eq!(response["diagnostic"]["primary"]["span"]["line_start"], 3);
+}

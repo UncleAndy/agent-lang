@@ -4,6 +4,11 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+mod render;
+mod snapshot;
+pub use render::render_module;
+pub use snapshot::*;
+
 #[cfg(debug_assertions)]
 const _GRAMMAR: &str = include_str!("text.pest");
 
@@ -36,6 +41,24 @@ impl SourceSpan {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ExternalStability {
+    Stable,
+    Variable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ExternalReplay {
+    Once,
+    Idempotent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ExternalBehavior {
+    pub stability: ExternalStability,
+    pub replay: ExternalReplay,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Signature {
     pub name: String,
@@ -44,7 +67,24 @@ pub struct Signature {
     pub returns: String,
     pub pure: bool,
     pub effects: Vec<String>,
+    pub behavior: Option<ExternalBehavior>,
     pub source_span: SourceSpan,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ContractKind {
+    Requires,
+    Ensures,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContractClause {
+    pub owner: String,
+    pub kind: ContractKind,
+    pub expression: String,
+    pub source_span: SourceSpan,
+    pub value_references: Vec<String>,
+    pub symbol_references: Vec<SymbolReference>,
 }
 
 #[derive(Debug, Clone)]
@@ -55,11 +95,13 @@ pub struct Module {
     pub functions: Vec<Signature>,
     pub external: Vec<Signature>,
     pub declared_types: Vec<String>,
+    pub type_spans: BTreeMap<String, SourceSpan>,
     pub records: BTreeMap<String, Vec<(String, String)>>,
     pub enums: BTreeMap<String, BTreeSet<String>>,
     pub opaque_types: BTreeSet<String>,
     pub references: Vec<SymbolReference>,
     pub bodies: Vec<FunctionBody>,
+    pub contracts: Vec<ContractClause>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +109,8 @@ pub struct FunctionBody {
     pub function: String,
     pub line: usize,
     pub source_span: SourceSpan,
+    pub return_type: String,
+    pub return_source_span: SourceSpan,
     pub parameters: Vec<String>,
     pub parameter_types: Vec<String>,
     pub nodes: Vec<GraphNode>,
@@ -105,22 +149,26 @@ pub fn semantic_revision(module: &Module) -> String {
     canonical.push('\n');
     for signature in &module.functions {
         canonical.push_str(&format!(
-            "fn {}({}) -> {} pure={} effects={:?}\n",
+            "fn {}({}) -> {} pure={} effects={:?} arg_types={:?} behavior={:?}\n",
             signature.name,
             signature.args.join(","),
             signature.returns,
             signature.pure,
-            signature.effects
+            signature.effects,
+            signature.arg_types,
+            signature.behavior
         ));
     }
     for signature in &module.external {
         canonical.push_str(&format!(
-            "external {}({}) -> {} pure={} effects={:?}\n",
+            "external {}({}) -> {} pure={} effects={:?} arg_types={:?} behavior={:?}\n",
             signature.name,
             signature.args.join(","),
             signature.returns,
             signature.pure,
-            signature.effects
+            signature.effects,
+            signature.arg_types,
+            signature.behavior
         ));
     }
     canonical.push_str(&format!(
@@ -129,8 +177,8 @@ pub fn semantic_revision(module: &Module) -> String {
     ));
     for body in &module.bodies {
         canonical.push_str(&format!(
-            "body {}:{} params={:?}/{:?}\n",
-            body.function, body.line, body.parameters, body.parameter_types
+            "body {} params={:?}/{:?}\n",
+            body.function, body.parameters, body.parameter_types
         ));
         for node in &body.nodes {
             canonical.push_str(&format!(
@@ -150,7 +198,17 @@ pub fn semantic_revision(module: &Module) -> String {
             body.return_expression, body.return_references
         ));
     }
-    canonical.push_str(&format!("references={:?}\n", module.references));
+    for contract in &module.contracts {
+        canonical.push_str(&format!(
+            "contract {} {:?} {}\n",
+            contract.owner, contract.kind, contract.expression
+        ));
+    }
+    for reference in &module.references {
+        canonical.push_str("reference=");
+        canonical.push_str(&reference.path);
+        canonical.push('\n');
+    }
     let mut hash: u64 = 0xcbf29ce484222325;
     for byte in canonical.as_bytes() {
         hash ^= u64::from(*byte);
@@ -259,12 +317,38 @@ pub fn impact(project: &Project, target: &str) -> Vec<String> {
     affected.into_iter().collect()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagnosticLocation {
+    pub path: PathBuf,
+    pub span: SourceSpan,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Diagnostic {
+    pub reason_code: String,
+    pub message: String,
+    pub primary: DiagnosticLocation,
+    pub symbol_path: Option<String>,
+    pub node_id: Option<String>,
+    pub related: Vec<DiagnosticLocation>,
+}
+
 #[derive(Debug)]
 pub enum Error {
     Io(std::io::Error),
     Manifest(String),
     Syntax(PathBuf, String),
     Semantic(String),
+    Diagnostic(Box<Diagnostic>),
+}
+
+impl Error {
+    pub fn diagnostic(&self) -> Option<&Diagnostic> {
+        match self {
+            Self::Diagnostic(diagnostic) => Some(diagnostic.as_ref()),
+            _ => None,
+        }
+    }
 }
 
 impl std::fmt::Display for Error {
@@ -274,6 +358,15 @@ impl std::fmt::Display for Error {
             Error::Manifest(s) => write!(f, "manifest: {s}"),
             Error::Syntax(path, s) => write!(f, "{}: syntax: {s}", path.display()),
             Error::Semantic(s) => write!(f, "semantic: {s}"),
+            Error::Diagnostic(diagnostic) => write!(
+                f,
+                "{}:{}:{}: {}: {}",
+                diagnostic.primary.path.display(),
+                diagnostic.primary.span.line_start,
+                diagnostic.primary.span.column_start,
+                diagnostic.reason_code,
+                diagnostic.message
+            ),
         }
     }
 }
@@ -547,11 +640,13 @@ fn parse_module(path: &Path, text: &str) -> Result<Module, String> {
     let mut functions = Vec::new();
     let mut external = Vec::new();
     let mut declared_types = Vec::new();
+    let mut type_spans = BTreeMap::new();
     let mut records = BTreeMap::new();
     let mut enums = BTreeMap::new();
     let mut opaque_types = BTreeSet::new();
     let mut references = Vec::new();
     let mut bodies = Vec::new();
+    let mut contracts = Vec::new();
     for pair in source.into_inner() {
         match pair.as_rule() {
             Rule::header => {
@@ -564,21 +659,27 @@ fn parse_module(path: &Path, text: &str) -> Result<Module, String> {
             }
             Rule::function => {
                 let (signature, body) = parse_function(pair.clone())?;
+                contracts.extend(parse_contract_clauses(pair.clone(), &signature.name)?);
                 functions.push(signature);
                 bodies.push(body);
                 collect_references(pair, &mut references);
             }
             Rule::external => {
-                external.push(parse_signature(pair.clone())?);
+                let signature = parse_signature(pair.clone())?;
+                contracts.extend(parse_contract_clauses(pair.clone(), &signature.name)?);
+                external.push(signature);
                 collect_references(pair, &mut references);
             }
             Rule::record => {
+                let declaration_span = SourceSpan::from_pest(pair.as_span());
                 let (record_name, fields) = parse_record(pair.clone())?;
                 declared_types.push(record_name.clone());
+                type_spans.insert(record_name.clone(), declaration_span);
                 records.insert(record_name, fields);
                 collect_references(pair, &mut references);
             }
             Rule::enumeration => {
+                let declaration_span = SourceSpan::from_pest(pair.as_span());
                 let mut ids = pair
                     .clone()
                     .into_inner()
@@ -598,16 +699,19 @@ fn parse_module(path: &Path, text: &str) -> Result<Module, String> {
                     }
                 }
                 declared_types.push(enum_name.clone());
+                type_spans.insert(enum_name.clone(), declaration_span);
                 enums.insert(enum_name, tags);
                 collect_references(pair, &mut references);
             }
             Rule::opaque => {
+                let declaration_span = SourceSpan::from_pest(pair.as_span());
                 if let Some(type_name) = pair
                     .clone()
                     .into_inner()
                     .find(|child| child.as_rule() == Rule::id)
                 {
                     declared_types.push(type_name.as_str().to_owned());
+                    type_spans.insert(type_name.as_str().to_owned(), declaration_span);
                     opaque_types.insert(type_name.as_str().to_owned());
                 }
                 collect_references(pair, &mut references);
@@ -623,11 +727,13 @@ fn parse_module(path: &Path, text: &str) -> Result<Module, String> {
         functions,
         external,
         declared_types,
+        type_spans,
         records,
         enums,
         opaque_types,
         references,
         bodies,
+        contracts,
     })
 }
 
@@ -665,16 +771,19 @@ fn parse_record(
 fn parse_function(pair: pest::iterators::Pair<Rule>) -> Result<(Signature, FunctionBody), String> {
     let source_span = SourceSpan::from_pest(pair.as_span());
     let signature = parse_signature(pair.clone())?;
+    let return_type = signature.returns.clone();
     let line = pair.as_span().start_pos().line_col().0;
     let mut nodes = Vec::new();
     let mut return_references = Vec::new();
     let mut return_expression = String::new();
+    let mut return_source_span = None;
     let mut return_call = None;
     let mut return_calls = Vec::new();
     for child in pair.into_inner() {
         if child.as_rule() == Rule::node {
             nodes.push(parse_graph_node(child)?);
         } else if child.as_rule() == Rule::expr {
+            return_source_span = Some(SourceSpan::from_pest(child.as_span()));
             return_expression = child.as_str().trim().to_owned();
             collect_value_references(child.clone(), &mut return_references);
             let (root_call, nested_calls) = parse_expression_calls(child)?;
@@ -688,6 +797,9 @@ fn parse_function(pair: pest::iterators::Pair<Rule>) -> Result<(Signature, Funct
             function: signature.name,
             line,
             source_span,
+            return_type,
+            return_source_span: return_source_span
+                .ok_or_else(|| "function is missing a return expression span".to_string())?,
             parameters: signature.args,
             parameter_types: signature.arg_types,
             nodes,
@@ -881,6 +993,25 @@ fn parse_graph_node(pair: pest::iterators::Pair<Rule>) -> Result<GraphNode, Stri
 
 fn parse_signature(pair: pest::iterators::Pair<Rule>) -> Result<Signature, String> {
     let source_span = SourceSpan::from_pest(pair.as_span());
+    let behavior = pair
+        .clone()
+        .into_inner()
+        .find(|part| part.as_rule() == Rule::behavior)
+        .map(|part| -> Result<ExternalBehavior, String> {
+            let mut flags = part.as_str().split_whitespace();
+            let stability = match flags.next() {
+                Some("stable") => ExternalStability::Stable,
+                Some("variable") => ExternalStability::Variable,
+                _ => return Err("external behavior is missing a stability flag".into()),
+            };
+            let replay = match flags.next() {
+                Some("once") => ExternalReplay::Once,
+                Some("idempotent") => ExternalReplay::Idempotent,
+                _ => return Err("external behavior is missing a replay flag".into()),
+            };
+            Ok(ExternalBehavior { stability, replay })
+        })
+        .transpose()?;
     let signature = pair
         .into_inner()
         .find(|p| p.as_rule() == Rule::signature)
@@ -932,8 +1063,200 @@ fn parse_signature(pair: pest::iterators::Pair<Rule>) -> Result<Signature, Strin
         returns: returns.ok_or_else(|| "missing return type".to_string())?,
         pure,
         effects,
+        behavior,
         source_span,
     })
+}
+
+fn parse_contract_clauses(
+    declaration: pest::iterators::Pair<Rule>,
+    owner: &str,
+) -> Result<Vec<ContractClause>, String> {
+    let mut contracts = Vec::new();
+    for clause in declaration
+        .into_inner()
+        .filter(|part| part.as_rule() == Rule::contract)
+    {
+        let kind = if clause.as_str().trim_start().starts_with("requires") {
+            ContractKind::Requires
+        } else {
+            ContractKind::Ensures
+        };
+        let expression = clause
+            .clone()
+            .into_inner()
+            .find(|part| part.as_rule() == Rule::expr)
+            .ok_or_else(|| "contract is missing its expression".to_string())?;
+        let mut value_references = Vec::new();
+        collect_value_references(expression.clone(), &mut value_references);
+        let mut symbol_references = Vec::new();
+        collect_references(expression, &mut symbol_references);
+        contracts.push(ContractClause {
+            owner: owner.to_owned(),
+            kind,
+            expression: clause
+                .as_str()
+                .trim_start_matches("requires")
+                .trim_start_matches("ensures")
+                .trim()
+                .trim_end_matches(';')
+                .trim()
+                .to_owned(),
+            source_span: SourceSpan::from_pest(clause.as_span()),
+            value_references,
+            symbol_references,
+        });
+    }
+    Ok(contracts)
+}
+
+fn contract_diagnostic(
+    module: &Module,
+    clause: &ContractClause,
+    reason_code: &str,
+    message: String,
+) -> Error {
+    Error::Diagnostic(Box::new(Diagnostic {
+        reason_code: reason_code.to_owned(),
+        message,
+        primary: DiagnosticLocation {
+            path: module.path.clone(),
+            span: clause.source_span.clone(),
+        },
+        symbol_path: Some(format!("{}::{}", module.name, clause.owner)),
+        node_id: None,
+        related: Vec::new(),
+    }))
+}
+
+fn validate_contracts(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
+    const ALLOWED_CALLS: &[&str] = &[
+        "core::eq",
+        "core::lt",
+        "core::le",
+        "core::gt",
+        "core::ge",
+        "core::not",
+        "core::and",
+        "core::or",
+        "core::implies",
+        "core::len",
+    ];
+    for module in modules.values() {
+        for clause in &module.contracts {
+            let signature = module
+                .functions
+                .iter()
+                .chain(&module.external)
+                .find(|signature| signature.name == clause.owner)
+                .expect("contract is attached to a parsed declaration");
+            let fallback_body = FunctionBody {
+                function: signature.name.clone(),
+                line: clause.source_span.line_start,
+                source_span: signature.source_span.clone(),
+                return_type: signature.returns.clone(),
+                return_source_span: clause.source_span.clone(),
+                parameters: signature.args.clone(),
+                parameter_types: signature.arg_types.clone(),
+                nodes: Vec::new(),
+                return_references: Vec::new(),
+                return_expression: String::new(),
+                return_call: None,
+                return_calls: Vec::new(),
+            };
+            let body = module
+                .bodies
+                .iter()
+                .find(|body| body.function == clause.owner)
+                .unwrap_or(&fallback_body);
+            for reference in &clause.value_references {
+                let root = reference
+                    .trim_start_matches('@')
+                    .split('.')
+                    .next()
+                    .unwrap_or_default();
+                if clause.kind == ContractKind::Requires && root == "result" {
+                    return Err(contract_diagnostic(
+                        module,
+                        clause,
+                        "AL2202",
+                        "requires contract cannot reference result".into(),
+                    ));
+                }
+                validate_value_reference(
+                    module,
+                    body,
+                    &HashSet::new(),
+                    reference,
+                    clause.source_span.line_start,
+                )?;
+                projected_value_type(modules, module, body, reference)?;
+            }
+            let parsed = Grammar::parse(Rule::expr, &clause.expression).map_err(|error| {
+                contract_diagnostic(
+                    module,
+                    clause,
+                    "AL2204",
+                    format!("invalid contract expression: {error}"),
+                )
+            })?;
+            let expression = parsed.into_iter().next().ok_or_else(|| {
+                contract_diagnostic(module, clause, "AL2204", "empty contract expression".into())
+            })?;
+            let mut calls = Vec::new();
+            collect_contract_calls(expression.clone(), &mut calls);
+            if let Some(call) = calls
+                .iter()
+                .find(|call| !ALLOWED_CALLS.contains(&call.as_str()))
+            {
+                return Err(contract_diagnostic(
+                    module,
+                    clause,
+                    "AL2203",
+                    format!("unsupported contract operation {call}"),
+                ));
+            }
+            let (root, nested) = parse_expression_calls(expression.clone())
+                .map_err(|error| Error::Semantic(format!("contract parse: {error}")))?;
+            let inferred = if let Some(root) = root {
+                infer_expression_type(modules, module, body, &root)?
+            } else if let Some(root) = nested.first() {
+                infer_expression_type(modules, module, body, root)?
+            } else if let Some(type_name) = simple_value_type(body, &clause.expression) {
+                Some(type_name)
+            } else {
+                projected_value_type(modules, module, body, unparenthesized(&clause.expression))?
+            };
+            if inferred
+                .as_ref()
+                .is_none_or(|ty| canonical_type(modules, &module.name, ty) != "Bool")
+            {
+                return Err(contract_diagnostic(
+                    module,
+                    clause,
+                    "AL2201",
+                    format!(
+                        "contract type mismatch: expected Bool, found {}",
+                        inferred.unwrap_or_else(|| "unknown".into())
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn collect_contract_calls(pair: pest::iterators::Pair<Rule>, calls: &mut Vec<String>) {
+    let children = pair.clone().into_inner().collect::<Vec<_>>();
+    if pair.as_rule() == Rule::expr
+        && let Some(callee) = children.first()
+        && callee.as_rule() == Rule::path
+    {
+        calls.push(callee.as_str().to_owned());
+    }
+    for child in children {
+        collect_contract_calls(child, calls);
+    }
 }
 
 fn validate_value_reference(
@@ -1011,6 +1334,8 @@ fn value_type<'a>(body: &'a FunctionBody, value: &str) -> Option<&'a str> {
             .iter()
             .find(|node| node.id == id)
             .map(|node| node.result_type.as_str())
+    } else if value == "result" {
+        Some(body.return_type.as_str())
     } else {
         body.parameters
             .iter()
@@ -1489,7 +1814,7 @@ fn infer_expression_type(
 }
 
 fn simple_value_type(body: &FunctionBody, value: &str) -> Option<String> {
-    let value = value.trim();
+    let value = unparenthesized(value);
     if let Some(ty) = value_type(body, value) {
         return Some(ty.to_owned());
     }
@@ -1500,6 +1825,34 @@ fn simple_value_type(body: &FunctionBody, value: &str) -> Option<String> {
         _ if value.ends_with("u64") => Some("U64".into()),
         _ if value.ends_with('n') => Some("Nat".into()),
         _ => None,
+    }
+}
+
+fn unparenthesized(value: &str) -> &str {
+    let mut value = value.trim();
+    loop {
+        if !value.starts_with('(') || !value.ends_with(')') {
+            return value;
+        }
+        let mut depth = 0usize;
+        let mut wraps_all = true;
+        for (index, character) in value.char_indices() {
+            match character {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 && index + character.len_utf8() != value.len() {
+                        wraps_all = false;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !wraps_all || depth != 0 {
+            return value;
+        }
+        value = value[1..value.len() - 1].trim();
     }
 }
 
@@ -2126,7 +2479,126 @@ fn validate_call_cycles(modules: &BTreeMap<String, Module>) -> Result<(), Error>
     Ok(())
 }
 
+fn validate_record_type_cycles(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
+    let mut graph = BTreeMap::<String, BTreeSet<String>>::new();
+    for module in modules.values() {
+        for (record_name, fields) in &module.records {
+            let source = format!("{}::{record_name}", module.name);
+            let dependencies = graph.entry(source).or_default();
+            for (_, field_type) in fields {
+                for item in field_type.split(['<', ',', '>']) {
+                    let item = item.trim();
+                    if item.is_empty() || matches!(item, "List" | "Result") {
+                        continue;
+                    }
+                    let target = canonical_type(modules, &module.name, item);
+                    if let Some((target_module, target_name)) = target.rsplit_once("::")
+                        && modules
+                            .get(target_module)
+                            .is_some_and(|source| source.records.contains_key(target_name))
+                    {
+                        dependencies.insert(target);
+                    }
+                }
+            }
+        }
+    }
+    let mut states = BTreeMap::<String, u8>::new();
+    let mut stack = Vec::new();
+    for record in graph.keys() {
+        if let Some(cycle) = record_type_cycle(record, &graph, &mut states, &mut stack) {
+            return Err(Error::Semantic(format!(
+                "recursive type cycle: {}",
+                cycle.join(" -> ")
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn record_type_cycle(
+    current: &str,
+    graph: &BTreeMap<String, BTreeSet<String>>,
+    states: &mut BTreeMap<String, u8>,
+    stack: &mut Vec<String>,
+) -> Option<Vec<String>> {
+    states.insert(current.to_owned(), 1);
+    stack.push(current.to_owned());
+    for next in graph.get(current).into_iter().flatten() {
+        match states.get(next).copied().unwrap_or(0) {
+            0 => {
+                if let Some(cycle) = record_type_cycle(next, graph, states, stack) {
+                    return Some(cycle);
+                }
+            }
+            1 => {
+                let start = stack.iter().position(|item| item == next)?;
+                let mut cycle = stack[start..].to_vec();
+                cycle.push(next.clone());
+                return Some(cycle);
+            }
+            _ => {}
+        }
+    }
+    stack.pop();
+    states.insert(current.to_owned(), 2);
+    None
+}
+
+struct NodeDiagnosticContext<'a> {
+    modules: &'a BTreeMap<String, Module>,
+    module: &'a Module,
+    body: &'a FunctionBody,
+    node: &'a GraphNode,
+}
+
+fn node_validation_error(error: Error, context: NodeDiagnosticContext<'_>) -> Error {
+    let message = match error {
+        Error::Semantic(message) => message,
+        other => return other,
+    };
+    let related_target = if context.node.callee.starts_with("core::") {
+        context.node.callbacks.first()
+    } else {
+        Some(&context.node.callee)
+    };
+    let related = related_target
+        .and_then(|callee| {
+            let (module_name, function_name) = callee
+                .split_once("::")
+                .unwrap_or((&context.module.name, callee));
+            context.modules.get(module_name).and_then(|target| {
+                target
+                    .functions
+                    .iter()
+                    .chain(&target.external)
+                    .find(|signature| signature.name == function_name)
+                    .map(|signature| DiagnosticLocation {
+                        path: target.path.clone(),
+                        span: signature.source_span.clone(),
+                    })
+            })
+        })
+        .into_iter()
+        .collect();
+    Error::Diagnostic(Box::new(Diagnostic {
+        reason_code: "AL3001".into(),
+        message,
+        primary: DiagnosticLocation {
+            path: context.module.path.clone(),
+            span: context.node.source_span.clone(),
+        },
+        symbol_path: Some(format!(
+            "{}::{}",
+            context.module.name, context.body.function
+        )),
+        node_id: Some(context.node.id.clone()),
+        related,
+    }))
+}
+
 fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
+    validate_record_type_cycles(modules)?;
     const BUILTIN_TYPES: &[&str] = &[
         "Unit", "Bool", "Nat", "U64", "Text", "Bytes", "List", "Result",
     ];
@@ -2173,67 +2645,81 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
                 .map(|node| (node.id.clone(), 0usize))
                 .collect::<BTreeMap<_, _>>();
             for node in &body.nodes {
-                for reference in &node.arguments {
-                    validate_value_reference(module, body, &ids, reference, node.line)?;
-                    projected_value_type(modules, module, body, reference)?;
-                }
-                check_callee_effects(modules, module, body, &node.callee, node.line)?;
-                for callback in &node.callbacks {
-                    check_callee_effects(modules, module, body, callback, node.line)?;
-                }
-                if !node.callee.starts_with("core::") {
-                    validate_enum_constructor(modules, module, body, node)?;
-                    validate_record_constructor(modules, module, body, node)?;
-                    validate_direct_call(modules, module, body, node)?;
-                }
-                if node.callee == "core::eq" {
-                    validate_equality_node(modules, module, body, node)?;
-                }
-                if matches!(node.callee.as_str(), "core::filter" | "core::map") {
-                    validate_list_callback_node(modules, module, body, node)?;
-                }
-                if matches!(
-                    node.callee.as_str(),
-                    "core::lt" | "core::le" | "core::gt" | "core::ge"
-                ) {
-                    validate_numeric_node(modules, module, body, node, true)?;
-                }
-                if matches!(
-                    node.callee.as_str(),
-                    "core::add" | "core::sub" | "core::mul" | "core::rem"
-                ) {
-                    validate_numeric_node(modules, module, body, node, false)?;
-                }
-                if matches!(
-                    node.callee.as_str(),
-                    "core::checked_add" | "core::checked_sub" | "core::checked_mul"
-                ) {
-                    validate_checked_arithmetic(modules, module, body, node)?;
-                }
-                if node.callee == "core::iterate_while" {
-                    validate_iterate_while_node(modules, module, body, node)?;
-                }
-                if matches!(node.callee.as_str(), "core::ok" | "core::err") {
-                    validate_result_injection(modules, module, body, node)?;
-                }
-                if node.callee == "core::case_result" {
-                    validate_case_result_node(modules, module, body, node)?;
-                }
-                if node.callee == "core::choose" {
-                    validate_choose_node(modules, module, body, node)?;
-                }
-                if node.callee == "core::fold" {
-                    validate_fold_node(modules, module, body, node)?;
-                }
-                if node.callee == "core::len" {
-                    validate_len_node(modules, module, body, node)?;
-                }
-                if matches!(
-                    node.callee.as_str(),
-                    "core::not" | "core::and" | "core::or" | "core::implies"
-                ) {
-                    validate_boolean_node(modules, module, body, node)?;
-                }
+                let validation: Result<(), Error> = (|| {
+                    for reference in &node.arguments {
+                        validate_value_reference(module, body, &ids, reference, node.line)?;
+                        projected_value_type(modules, module, body, reference)?;
+                    }
+                    check_callee_effects(modules, module, body, &node.callee, node.line)?;
+                    for callback in &node.callbacks {
+                        check_callee_effects(modules, module, body, callback, node.line)?;
+                    }
+                    if !node.callee.starts_with("core::") {
+                        validate_enum_constructor(modules, module, body, node)?;
+                        validate_record_constructor(modules, module, body, node)?;
+                        validate_direct_call(modules, module, body, node)?;
+                    }
+                    if node.callee == "core::eq" {
+                        validate_equality_node(modules, module, body, node)?;
+                    }
+                    if matches!(node.callee.as_str(), "core::filter" | "core::map") {
+                        validate_list_callback_node(modules, module, body, node)?;
+                    }
+                    if matches!(
+                        node.callee.as_str(),
+                        "core::lt" | "core::le" | "core::gt" | "core::ge"
+                    ) {
+                        validate_numeric_node(modules, module, body, node, true)?;
+                    }
+                    if matches!(
+                        node.callee.as_str(),
+                        "core::add" | "core::sub" | "core::mul" | "core::rem"
+                    ) {
+                        validate_numeric_node(modules, module, body, node, false)?;
+                    }
+                    if matches!(
+                        node.callee.as_str(),
+                        "core::checked_add" | "core::checked_sub" | "core::checked_mul"
+                    ) {
+                        validate_checked_arithmetic(modules, module, body, node)?;
+                    }
+                    if node.callee == "core::iterate_while" {
+                        validate_iterate_while_node(modules, module, body, node)?;
+                    }
+                    if matches!(node.callee.as_str(), "core::ok" | "core::err") {
+                        validate_result_injection(modules, module, body, node)?;
+                    }
+                    if node.callee == "core::case_result" {
+                        validate_case_result_node(modules, module, body, node)?;
+                    }
+                    if node.callee == "core::choose" {
+                        validate_choose_node(modules, module, body, node)?;
+                    }
+                    if node.callee == "core::fold" {
+                        validate_fold_node(modules, module, body, node)?;
+                    }
+                    if node.callee == "core::len" {
+                        validate_len_node(modules, module, body, node)?;
+                    }
+                    if matches!(
+                        node.callee.as_str(),
+                        "core::not" | "core::and" | "core::or" | "core::implies"
+                    ) {
+                        validate_boolean_node(modules, module, body, node)?;
+                    }
+                    Ok(())
+                })();
+                validation.map_err(|error| {
+                    node_validation_error(
+                        error,
+                        NodeDiagnosticContext {
+                            modules,
+                            module,
+                            body,
+                            node,
+                        },
+                    )
+                })?;
             }
             for reference in &body.return_references {
                 validate_value_reference(module, body, &ids, reference, body.line)?;
@@ -2275,14 +2761,23 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
             if let Some(actual) = return_type
                 && actual != signature.returns
             {
-                return Err(Error::Semantic(format!(
-                    "{}:{}: return type mismatch in {}: expected {}, found {}",
-                    module.path.display(),
-                    body.line,
-                    body.function,
-                    signature.returns,
-                    actual
-                )));
+                return Err(Error::Diagnostic(Box::new(Diagnostic {
+                    reason_code: "AL3002".into(),
+                    message: format!(
+                        "return type mismatch in {}: expected {}, found {}",
+                        body.function, signature.returns, actual
+                    ),
+                    primary: DiagnosticLocation {
+                        path: module.path.clone(),
+                        span: body.return_source_span.clone(),
+                    },
+                    symbol_path: Some(format!("{}::{}", module.name, body.function)),
+                    node_id: None,
+                    related: vec![DiagnosticLocation {
+                        path: module.path.clone(),
+                        span: signature.source_span.clone(),
+                    }],
+                })));
             }
 
             let mut outgoing = BTreeMap::<String, Vec<String>>::new();
@@ -2414,16 +2909,723 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
                         .any(|item| item.name == reference.path)
             };
             if !resolved {
-                return Err(Error::Semantic(format!(
-                    "{}:{}: unresolved reference {:?} in module {:?}",
-                    module.path.display(),
-                    reference.line,
-                    reference.path,
-                    module.name
-                )));
+                return Err(Error::Diagnostic(Box::new(Diagnostic {
+                    reason_code: "AL2001".into(),
+                    message: format!(
+                        "unresolved reference {:?} in module {:?}",
+                        reference.path, module.name
+                    ),
+                    primary: DiagnosticLocation {
+                        path: module.path.clone(),
+                        span: reference.source_span.clone(),
+                    },
+                    symbol_path: Some(reference.path.clone()),
+                    node_id: None,
+                    related: Vec::new(),
+                })));
             }
         }
     }
+    validate_contracts(modules)?;
     validate_call_cycles(modules)?;
     Ok(())
+}
+
+pub fn project_snapshot(project: &Project) -> Result<ProjectSnapshot, Error> {
+    let mut snapshot = ProjectSnapshot {
+        language: project.language.clone(),
+        entry: project.entry.clone(),
+        revision: snapshot_revision(project),
+        module_index: BTreeMap::new(),
+        symbol_index: BTreeMap::new(),
+        declarations: BTreeMap::new(),
+        functions: BTreeMap::new(),
+        nodes: BTreeMap::new(),
+        ports: BTreeMap::new(),
+        edges: BTreeSet::new(),
+        callback_slots: BTreeSet::new(),
+        return_selectors: BTreeMap::new(),
+        contract_references: BTreeSet::new(),
+        reverse_dependencies: BTreeMap::new(),
+        execution: ExecutionPlan::default(),
+    };
+    index_project_declarations(project, &mut snapshot);
+    index_type_dependencies(project, &mut snapshot);
+    index_project_bodies(project, &mut snapshot)?;
+    propagate_region_effects(&mut snapshot);
+    Ok(snapshot)
+}
+
+fn snapshot_revision(project: &Project) -> String {
+    let mut canonical = format!("language={} entry={:?}\n", project.language, project.entry);
+    for module in project.modules.values() {
+        canonical.push_str(&format!("{}={}\n", module.name, semantic_revision(module)));
+    }
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in canonical.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("fnv1a64:{hash:016x}")
+}
+
+fn index_project_declarations(project: &Project, snapshot: &mut ProjectSnapshot) {
+    for module in project.modules.values() {
+        snapshot
+            .module_index
+            .insert(module.name.clone(), module.path.clone());
+        for name in &module.declared_types {
+            let address = DeclarationAddress::Type(TypeAddress {
+                module_path: module.name.clone(),
+                type_name: name.clone(),
+            });
+            snapshot
+                .symbol_index
+                .insert(format!("{}::{name}", module.name), address.clone());
+            snapshot.declarations.insert(
+                address,
+                module
+                    .type_spans
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_else(|| module.source_span.clone()),
+            );
+        }
+        index_signatures(module, &module.functions, false, snapshot);
+        index_signatures(module, &module.external, true, snapshot);
+    }
+}
+
+fn index_signatures(
+    module: &Module,
+    signatures: &[Signature],
+    external: bool,
+    snapshot: &mut ProjectSnapshot,
+) {
+    for signature in signatures {
+        let address = FunctionAddress {
+            module_path: module.name.clone(),
+            function: signature.name.clone(),
+        };
+        let declaration = if external {
+            DeclarationAddress::External(address.clone())
+        } else {
+            DeclarationAddress::Function(address.clone())
+        };
+        let qualified = format!("{}::{}", module.name, signature.name);
+        snapshot.symbol_index.insert(qualified, declaration.clone());
+        snapshot
+            .declarations
+            .insert(declaration, signature.source_span.clone());
+        let body_span = module
+            .bodies
+            .iter()
+            .find(|body| body.function == signature.name)
+            .map(|body| body.source_span.clone());
+        snapshot.functions.insert(
+            address.clone(),
+            FunctionSnapshot {
+                address: address.clone(),
+                signature: signature.clone(),
+                external,
+                body_span,
+            },
+        );
+        for (index, type_name) in signature.arg_types.iter().enumerate() {
+            insert_port(
+                snapshot,
+                PortAddress {
+                    owner: PortOwner::Function(address.clone()),
+                    kind: PortKind::Parameter(index),
+                },
+                Some(canonical_type_for_module(type_name, &module.name)),
+                signature.source_span.clone(),
+            );
+        }
+        insert_port(
+            snapshot,
+            PortAddress {
+                owner: PortOwner::Function(address),
+                kind: PortKind::Return,
+            },
+            Some(canonical_type_for_module(&signature.returns, &module.name)),
+            signature.source_span.clone(),
+        );
+    }
+}
+
+fn canonical_type_for_module(type_name: &str, module_path: &str) -> String {
+    if type_name.contains("::")
+        || matches!(
+            type_name,
+            "Unit" | "Bool" | "Nat" | "U64" | "Text" | "Bytes"
+        )
+    {
+        return type_name.to_owned();
+    }
+    for constructor in ["List", "Result"] {
+        if let Some(parts) = generic_type_arguments(type_name, constructor) {
+            return format!(
+                "{constructor}<{}>",
+                parts
+                    .into_iter()
+                    .map(|part| canonical_type_for_module(part, module_path))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+    }
+    format!("{module_path}::{type_name}")
+}
+
+fn insert_port(
+    snapshot: &mut ProjectSnapshot,
+    address: PortAddress,
+    type_name: Option<String>,
+    source_span: SourceSpan,
+) {
+    snapshot.ports.insert(
+        address.clone(),
+        TypedPort {
+            address,
+            type_name,
+            source_span,
+        },
+    );
+}
+
+fn index_type_dependencies(project: &Project, snapshot: &mut ProjectSnapshot) {
+    for module in project.modules.values() {
+        for signature in module.functions.iter().chain(&module.external) {
+            let dependent = if module
+                .external
+                .iter()
+                .any(|item| item.name == signature.name)
+            {
+                DeclarationAddress::External(FunctionAddress {
+                    module_path: module.name.clone(),
+                    function: signature.name.clone(),
+                })
+            } else {
+                DeclarationAddress::Function(FunctionAddress {
+                    module_path: module.name.clone(),
+                    function: signature.name.clone(),
+                })
+            };
+            for ty in signature
+                .arg_types
+                .iter()
+                .chain(std::iter::once(&signature.returns))
+            {
+                add_type_dependencies(snapshot, &module.name, &dependent, ty);
+            }
+        }
+        for (name, fields) in &module.records {
+            let dependent = DeclarationAddress::Type(TypeAddress {
+                module_path: module.name.clone(),
+                type_name: name.clone(),
+            });
+            for (_, ty) in fields {
+                add_type_dependencies(snapshot, &module.name, &dependent, ty);
+            }
+        }
+    }
+}
+
+fn add_type_dependencies(
+    snapshot: &mut ProjectSnapshot,
+    module_path: &str,
+    dependent: &DeclarationAddress,
+    type_expression: &str,
+) {
+    for item in type_expression.split(['<', ',', '>']) {
+        let item = item.trim();
+        if item.is_empty() || matches!(item, "List" | "Result") {
+            continue;
+        }
+        let qualified = if item.contains("::") {
+            item.to_owned()
+        } else {
+            format!("{module_path}::{item}")
+        };
+        if let Some(target) = snapshot.symbol_index.get(&qualified) {
+            snapshot
+                .reverse_dependencies
+                .entry(target.clone())
+                .or_default()
+                .insert(dependent.clone());
+        }
+    }
+}
+
+fn index_project_bodies(project: &Project, snapshot: &mut ProjectSnapshot) -> Result<(), Error> {
+    for module in project.modules.values() {
+        for clause in &module.contracts {
+            let owner = FunctionAddress {
+                module_path: module.name.clone(),
+                function: clause.owner.clone(),
+            };
+            for reference in &clause.symbol_references {
+                snapshot.contract_references.insert(ContractReference {
+                    owner: owner.clone(),
+                    kind: clause.kind.clone(),
+                    path: reference.path.clone(),
+                    source_span: reference.source_span.clone(),
+                });
+            }
+        }
+        for body in &module.bodies {
+            index_function_body(project, module, body, snapshot)?;
+        }
+    }
+    Ok(())
+}
+
+fn index_function_body(
+    project: &Project,
+    module: &Module,
+    body: &FunctionBody,
+    snapshot: &mut ProjectSnapshot,
+) -> Result<(), Error> {
+    let function = FunctionAddress {
+        module_path: module.name.clone(),
+        function: body.function.clone(),
+    };
+    let region_address = RegionAddress {
+        function: function.clone(),
+    };
+    let signature = module
+        .functions
+        .iter()
+        .find(|signature| signature.name == body.function)
+        .expect("every body has a function signature");
+    let source_ids = body
+        .nodes
+        .iter()
+        .map(|node| NodeAddress {
+            function: function.clone(),
+            node_id: node.id.clone(),
+        })
+        .collect();
+    let transitive_effects = signature
+        .effects
+        .iter()
+        .map(|effect| snapshot_qualified_effect(&module.name, effect))
+        .collect();
+    snapshot.execution.regions.insert(
+        region_address.clone(),
+        ExecutionRegion {
+            address: region_address,
+            domain: ExecutionDomain::Compute,
+            domain_constraints: BTreeSet::from([ExecutionDomain::Compute]),
+            source_ids,
+            plan_types: BTreeMap::new(),
+            transitive_effects,
+        },
+    );
+    index_body_ports_and_edges(project, module, body, snapshot)?;
+    let return_calls = index_return_calls(project, module, body, snapshot)?;
+    snapshot.return_selectors.insert(
+        function.clone(),
+        ReturnSelector {
+            function,
+            expression: body.return_expression.clone(),
+            references: body.return_references.clone(),
+            calls: return_calls,
+            source_span: body.return_source_span.clone(),
+        },
+    );
+    Ok(())
+}
+
+fn snapshot_qualified_effect(module_path: &str, effect: &str) -> String {
+    let Some((operation, resource)) = effect.split_once('(') else {
+        return effect.to_owned();
+    };
+    let resource = resource.trim_end_matches(')').trim();
+    let resource = if resource.contains("::") {
+        resource.to_owned()
+    } else {
+        format!("{module_path}::{resource}")
+    };
+    format!("{operation}({resource})")
+}
+
+fn index_body_ports_and_edges(
+    project: &Project,
+    module: &Module,
+    body: &FunctionBody,
+    snapshot: &mut ProjectSnapshot,
+) -> Result<(), Error> {
+    let function = FunctionAddress {
+        module_path: module.name.clone(),
+        function: body.function.clone(),
+    };
+    for edge in function_edges(body) {
+        let kind = match edge.kind {
+            "data" => SnapshotEdgeKind::Data,
+            "completion" => SnapshotEdgeKind::Completion,
+            _ => SnapshotEdgeKind::ReturnBarrier,
+        };
+        snapshot.edges.insert(SnapshotEdge {
+            function: function.clone(),
+            from: edge.from,
+            to: edge.to,
+            kind,
+        });
+    }
+    for node in &body.nodes {
+        index_explicit_node(project, module, body, node, snapshot)?;
+    }
+    Ok(())
+}
+
+fn index_explicit_node(
+    project: &Project,
+    module: &Module,
+    body: &FunctionBody,
+    node: &GraphNode,
+    snapshot: &mut ProjectSnapshot,
+) -> Result<(), Error> {
+    let function = FunctionAddress {
+        module_path: module.name.clone(),
+        function: body.function.clone(),
+    };
+    let address = NodeAddress {
+        function: function.clone(),
+        node_id: node.id.clone(),
+    };
+    let result_type = infer_expression_type(&project.modules, module, body, node)?
+        .or_else(|| (!node.result_type.is_empty()).then(|| node.result_type.clone()));
+    if let Some(result_type) = &result_type
+        && let Some(region) = snapshot.execution.regions.get_mut(&RegionAddress {
+            function: function.clone(),
+        })
+    {
+        region
+            .plan_types
+            .insert(address.clone(), result_type.clone());
+    }
+    snapshot.nodes.insert(
+        address.clone(),
+        NodeSnapshot {
+            address: address.clone(),
+            callee: node.callee.clone(),
+            result_type: result_type.clone(),
+            source_id: Some(node.id.clone()),
+            source_span: node.source_span.clone(),
+        },
+    );
+    insert_port(
+        snapshot,
+        PortAddress {
+            owner: PortOwner::Node(address.clone()),
+            kind: PortKind::Output,
+        },
+        result_type,
+        node.source_span.clone(),
+    );
+    index_node_inputs(project, module, body, node, &address, snapshot)?;
+    add_operation_call(module, &address, &node.callee, snapshot);
+    index_callbacks(project, module, node, &address, snapshot);
+    for (index, expression) in node
+        .argument_calls
+        .iter()
+        .enumerate()
+        .filter_map(|(index, expression)| expression.as_ref().map(|expression| (index, expression)))
+    {
+        let child = index_expression_tree(project, module, body, expression, snapshot)?;
+        snapshot.edges.insert(SnapshotEdge {
+            function: address.function.clone(),
+            from: format!("@{}", child.node_id),
+            to: format!("@{}.input[{index}]", address.node_id),
+            kind: SnapshotEdgeKind::Data,
+        });
+    }
+    Ok(())
+}
+
+fn index_node_inputs(
+    project: &Project,
+    module: &Module,
+    body: &FunctionBody,
+    node: &GraphNode,
+    address: &NodeAddress,
+    snapshot: &mut ProjectSnapshot,
+) -> Result<(), Error> {
+    let mut types = node_argument_types(&project.modules, module, body, node)?;
+    infer_node_argument_calls(&project.modules, module, body, node, &mut types)?;
+    let callee = find_callback(&project.modules, module, &node.callee);
+    for (index, value) in node.argument_values.iter().enumerate() {
+        if value.starts_with('&') {
+            continue;
+        }
+        let expected = callee
+            .as_ref()
+            .and_then(|signature| signature.arg_types.get(index))
+            .map(|ty| {
+                let origin = node
+                    .callee
+                    .rsplit_once("::")
+                    .map_or(module.name.as_str(), |(path, _)| path);
+                canonical_type(&project.modules, origin, ty)
+            });
+        let type_name = types.get(index).cloned().flatten().or(expected);
+        insert_port(
+            snapshot,
+            PortAddress {
+                owner: PortOwner::Node(address.clone()),
+                kind: PortKind::Input(index),
+            },
+            type_name,
+            node.source_span.clone(),
+        );
+    }
+    Ok(())
+}
+
+fn index_callbacks(
+    project: &Project,
+    module: &Module,
+    node: &GraphNode,
+    address: &NodeAddress,
+    snapshot: &mut ProjectSnapshot,
+) {
+    for (index, callback) in node.callbacks.iter().enumerate() {
+        let signature = find_callback(&project.modules, module, callback);
+        snapshot.callback_slots.insert(CallbackSlot {
+            call_site: address.clone(),
+            index,
+            target: qualify_callee(&module.name, callback),
+            parameter_types: signature
+                .as_ref()
+                .map(|signature| signature.arg_types.clone())
+                .unwrap_or_default(),
+            return_type: signature
+                .map(|signature| signature.returns.clone())
+                .unwrap_or_default(),
+            source_span: node.source_span.clone(),
+        });
+        add_call_site(
+            module,
+            address,
+            CallSiteSlot::Callback(index),
+            callback,
+            SnapshotEdgeKind::Callback,
+            snapshot,
+        );
+    }
+}
+
+fn index_return_calls(
+    project: &Project,
+    module: &Module,
+    body: &FunctionBody,
+    snapshot: &mut ProjectSnapshot,
+) -> Result<Vec<NodeAddress>, Error> {
+    let calls = if let Some(root) = &body.return_call {
+        vec![root]
+    } else {
+        body.return_calls.first().into_iter().collect()
+    };
+    let mut addresses = Vec::new();
+    for call in calls {
+        let address = index_expression_tree(project, module, body, call, snapshot)?;
+        snapshot.edges.insert(SnapshotEdge {
+            function: address.function.clone(),
+            from: format!("@{}", address.node_id),
+            to: "return".into(),
+            kind: SnapshotEdgeKind::Data,
+        });
+        addresses.push(address);
+    }
+    Ok(addresses)
+}
+
+fn index_expression_tree(
+    project: &Project,
+    module: &Module,
+    body: &FunctionBody,
+    expression: &GraphNode,
+    snapshot: &mut ProjectSnapshot,
+) -> Result<NodeAddress, Error> {
+    let address = NodeAddress {
+        function: FunctionAddress {
+            module_path: module.name.clone(),
+            function: body.function.clone(),
+        },
+        node_id: format!("__expr_{}", expression.source_span.byte_start),
+    };
+    let result_type = infer_expression_type(&project.modules, module, body, expression)?
+        .or_else(|| (!expression.result_type.is_empty()).then(|| expression.result_type.clone()));
+    if let Some(result_type) = &result_type
+        && let Some(region) = snapshot.execution.regions.get_mut(&RegionAddress {
+            function: address.function.clone(),
+        })
+    {
+        region
+            .plan_types
+            .insert(address.clone(), result_type.clone());
+    }
+    snapshot.nodes.insert(
+        address.clone(),
+        NodeSnapshot {
+            address: address.clone(),
+            callee: expression.callee.clone(),
+            result_type: result_type.clone(),
+            source_id: None,
+            source_span: expression.source_span.clone(),
+        },
+    );
+    insert_port(
+        snapshot,
+        PortAddress {
+            owner: PortOwner::Node(address.clone()),
+            kind: PortKind::Output,
+        },
+        result_type,
+        expression.source_span.clone(),
+    );
+    if let Some(region) = snapshot.execution.regions.get_mut(&RegionAddress {
+        function: address.function.clone(),
+    }) {
+        region.source_ids.insert(address.clone());
+    }
+    index_node_inputs(project, module, body, expression, &address, snapshot)?;
+    add_operation_call(module, &address, &expression.callee, snapshot);
+    for (index, child) in expression
+        .argument_calls
+        .iter()
+        .enumerate()
+        .filter_map(|(index, child)| child.as_ref().map(|child| (index, child)))
+    {
+        let child_address = index_expression_tree(project, module, body, child, snapshot)?;
+        snapshot.edges.insert(SnapshotEdge {
+            function: address.function.clone(),
+            from: format!("@{}", child_address.node_id),
+            to: format!("@{}.input[{index}]", address.node_id),
+            kind: SnapshotEdgeKind::Data,
+        });
+    }
+    Ok(address)
+}
+
+fn add_operation_call(
+    module: &Module,
+    address: &NodeAddress,
+    callee: &str,
+    snapshot: &mut ProjectSnapshot,
+) {
+    add_call_site(
+        module,
+        address,
+        CallSiteSlot::Operation,
+        callee,
+        SnapshotEdgeKind::Invocation,
+        snapshot,
+    );
+}
+
+fn add_call_site(
+    module: &Module,
+    address: &NodeAddress,
+    slot: CallSiteSlot,
+    callee: &str,
+    edge_kind: SnapshotEdgeKind,
+    snapshot: &mut ProjectSnapshot,
+) {
+    let qualified = qualify_callee(&module.name, callee);
+    let target = snapshot.symbol_index.get(&qualified).cloned();
+    let target_region = target.as_ref().and_then(|target| match target {
+        DeclarationAddress::Function(function)
+            if snapshot
+                .functions
+                .get(function)
+                .is_some_and(|item| !item.external) =>
+        {
+            Some(RegionAddress {
+                function: function.clone(),
+            })
+        }
+        _ => None,
+    });
+    if let Some(target) = target {
+        snapshot
+            .reverse_dependencies
+            .entry(target)
+            .or_default()
+            .insert(DeclarationAddress::Function(address.function.clone()));
+    }
+    snapshot.edges.insert(SnapshotEdge {
+        function: address.function.clone(),
+        from: format!("@{}", address.node_id),
+        to: qualified.clone(),
+        kind: edge_kind,
+    });
+    snapshot
+        .execution
+        .call_sites
+        .insert(CallSiteSpecialization {
+            call_site: address.clone(),
+            slot,
+            callee: qualified,
+            domain: ExecutionDomain::Compute,
+            target_region,
+        });
+}
+
+fn qualify_callee(module_path: &str, callee: &str) -> String {
+    if callee.contains("::") {
+        callee.to_owned()
+    } else {
+        format!("{module_path}::{callee}")
+    }
+}
+
+fn propagate_region_effects(snapshot: &mut ProjectSnapshot) {
+    loop {
+        let prior = snapshot.execution.regions.clone();
+        let mut changed = false;
+        for call_site in &snapshot.execution.call_sites {
+            let Some(target) = call_site.target_region.as_ref() else {
+                continue;
+            };
+            let inherited = prior
+                .get(target)
+                .map(|region| region.transitive_effects.clone())
+                .unwrap_or_default();
+            let caller = snapshot.execution.regions.get_mut(&RegionAddress {
+                function: call_site.call_site.function.clone(),
+            });
+            if let Some(caller) = caller {
+                let before = caller.transitive_effects.len();
+                caller.transitive_effects.extend(inherited);
+                changed |= caller.transitive_effects.len() != before;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
+pub fn affected_declarations(
+    snapshot: &ProjectSnapshot,
+    changed: &BTreeSet<DeclarationAddress>,
+) -> BTreeSet<DeclarationAddress> {
+    let mut affected = changed.clone();
+    let mut pending = changed.iter().cloned().collect::<Vec<_>>();
+    while let Some(declaration) = pending.pop() {
+        for dependent in snapshot
+            .reverse_dependencies
+            .get(&declaration)
+            .into_iter()
+            .flatten()
+        {
+            if affected.insert(dependent.clone()) {
+                pending.push(dependent.clone());
+            }
+        }
+    }
+    affected
 }

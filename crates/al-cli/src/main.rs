@@ -97,7 +97,17 @@ fn run(command: String, args: Vec<String>) -> ExitCode {
             eprintln!("{error}");
             if command == "check" {
                 if json {
-                    println!("{}", serde_json::to_string_pretty(&serde_json::json!({"schema":1,"level":"partial-semantic","valid":false,"error":error.to_string()})).unwrap());
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "schema": 1,
+                            "level": "partial-semantic",
+                            "valid": false,
+                            "error": error.to_string(),
+                            "diagnostic": error.diagnostic().map(diagnostic_json),
+                        }))
+                        .unwrap()
+                    );
                 } else {
                     eprintln!("partial-semantic check failed; not complete validation");
                 }
@@ -105,6 +115,30 @@ fn run(command: String, args: Vec<String>) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn diagnostic_json(diagnostic: &al_core::Diagnostic) -> serde_json::Value {
+    let location_json = |location: &al_core::DiagnosticLocation| {
+        serde_json::json!({
+            "path": location.path.display().to_string(),
+            "span": {
+                "byte_start": location.span.byte_start,
+                "byte_end": location.span.byte_end,
+                "line_start": location.span.line_start,
+                "column_start": location.span.column_start,
+                "line_end": location.span.line_end,
+                "column_end": location.span.column_end,
+            }
+        })
+    };
+    serde_json::json!({
+        "reason_code": diagnostic.reason_code,
+        "message": diagnostic.message,
+        "primary": location_json(&diagnostic.primary),
+        "symbol_path": diagnostic.symbol_path,
+        "node_id": diagnostic.node_id,
+        "related": diagnostic.related.iter().map(location_json).collect::<Vec<_>>(),
+    })
 }
 
 fn run_query(command: &str, args: Vec<String>) -> ExitCode {

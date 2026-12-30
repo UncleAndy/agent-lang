@@ -1,4 +1,7 @@
-use al_core::{callers, impact, load_project};
+use al_core::{
+    DeclarationAddress, ExecutionDomain, FunctionAddress, NodeAddress, SnapshotEdgeKind, callers,
+    impact, load_project, project_snapshot,
+};
 use std::fs;
 use std::path::Path;
 
@@ -1245,6 +1248,31 @@ fn nested_boolean_expression_rejects_mismatched_comparison_inputs() {
 }
 
 #[test]
+fn deeply_nested_core_expressions_are_type_checked() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn run() -> Bool !pure { @value: Bool = core::not(core::eq(core::add(1u64, 2u64), 3u64)); return @value; }\n",
+    )
+    .unwrap();
+    load_project(dir.path()).unwrap();
+}
+
+#[test]
+fn deeply_nested_core_expression_type_mismatch_is_rejected() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn run() -> Bool !pure { @value: Bool = core::not(core::eq(core::add(1u64, 2u64), true)); return @value; }\n",
+    )
+    .unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("type mismatch for core::eq"), "{error}");
+}
+
+#[test]
 fn parenthesized_nested_expression_is_type_checked() {
     let dir = fixture();
     write_manifest(dir.path(), "\"src\"", None);
@@ -1327,4 +1355,211 @@ fn parsed_declarations_nodes_and_references_keep_source_spans() {
         &source_text[callee.source_span.byte_start..callee.source_span.byte_end],
         "core::add"
     );
+}
+
+#[test]
+fn contract_expression_must_have_boolean_type() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn identity(x: U64) -> U64 !pure ensures x; { return x; }\n",
+    )
+    .unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("contract type mismatch"), "{error}");
+}
+
+#[test]
+fn requires_and_ensures_contracts_are_typed_and_retained() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn identity(x: U64) -> U64 !pure requires core::ge(x, 0u64); ensures core::ge(result, x); { return x; }\n",
+    )
+    .unwrap();
+    let project = load_project(dir.path()).unwrap();
+    let contracts = &project.modules["a"].contracts;
+    assert_eq!(contracts.len(), 2);
+    assert_eq!(contracts[0].kind, al_core::ContractKind::Requires);
+    assert_eq!(contracts[1].kind, al_core::ContractKind::Ensures);
+    assert!(
+        contracts[1]
+            .value_references
+            .iter()
+            .any(|reference| reference == "result")
+    );
+}
+
+#[test]
+fn contracts_reject_user_function_calls() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn identity(x: U64) -> U64 !pure ensures core::eq(check(x), x); { return x; }\nfn check(x: U64) -> U64 !pure { return x; }\n",
+    )
+    .unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("unsupported contract operation check"),
+        "{error}"
+    );
+}
+
+#[test]
+fn requires_contract_cannot_reference_result() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn identity(x: U64) -> U64 !pure requires core::eq(result, x); { return x; }\n",
+    )
+    .unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("requires contract cannot reference result"),
+        "{error}"
+    );
+}
+
+#[test]
+fn recursive_record_types_are_rejected_with_a_cross_module_cycle_path() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(dir.path().join("src/a.al"), "agentlang 0.1;\nmodule a;\nrecord A { next: b::B }\nfn unused() -> Unit !pure { return unit; }\n").unwrap();
+    fs::write(dir.path().join("src/b.al"), "agentlang 0.1;\nmodule b;\nrecord B { next: List<a::A> }\nfn unused() -> Unit !pure { return unit; }\n").unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("recursive type cycle"), "{error}");
+    assert!(error.contains("a::A") && error.contains("b::B"), "{error}");
+}
+
+#[test]
+fn snapshot_plan_types_and_node_ports_use_canonical_nominal_types() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nrecord Item { value: U64 }\nfn identity(item: Item) -> Item !pure { return item; }\nfn run(item: Item) -> Item !pure { @copy: Item = identity(item); return @copy; }\n",
+    )
+    .unwrap();
+    let project = load_project(dir.path()).unwrap();
+    let snapshot = project_snapshot(&project).unwrap();
+    let address = NodeAddress {
+        function: FunctionAddress {
+            module_path: "a".into(),
+            function: "run".into(),
+        },
+        node_id: "copy".into(),
+    };
+    assert_eq!(
+        snapshot.nodes[&address].result_type.as_deref(),
+        Some("a::Item")
+    );
+    assert_eq!(
+        snapshot.ports[&al_core::PortAddress {
+            owner: al_core::PortOwner::Node(address.clone()),
+            kind: al_core::PortKind::Output,
+        }]
+            .type_name
+            .as_deref(),
+        Some("a::Item")
+    );
+    let region = snapshot
+        .execution
+        .regions
+        .values()
+        .find(|region| region.address.function.function == "run")
+        .unwrap();
+    assert_eq!(region.plan_types[&address], "a::Item");
+}
+
+#[test]
+fn project_snapshot_indexes_calls_ports_contracts_and_execution_regions() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn high(x: U64) -> Bool !pure ensures core::ge(x, 0u64); { return core::gt(x, 10u64); }\nfn count(xs: List<U64>) -> Nat !pure { @kept: List<U64> = core::filter(xs, &a::high); @size: Nat = core::len(@kept) after @kept; return @size; }\n",
+    )
+    .unwrap();
+    let project = load_project(dir.path()).unwrap();
+    let snapshot = project_snapshot(&project).unwrap();
+    let high = FunctionAddress {
+        module_path: "a".into(),
+        function: "high".into(),
+    };
+    let count = FunctionAddress {
+        module_path: "a".into(),
+        function: "count".into(),
+    };
+    let filter = NodeAddress {
+        function: count.clone(),
+        node_id: "kept".into(),
+    };
+    assert!(snapshot.module_index.contains_key("a"));
+    assert!(snapshot.symbol_index.contains_key("a::high"));
+    assert!(
+        snapshot
+            .callback_slots
+            .iter()
+            .any(|slot| slot.call_site == filter && slot.target == "a::high")
+    );
+    assert!(
+        snapshot.reverse_dependencies[&DeclarationAddress::Function(high.clone())]
+            .contains(&DeclarationAddress::Function(count.clone()))
+    );
+    assert!(
+        snapshot
+            .edges
+            .iter()
+            .any(|edge| edge.kind == SnapshotEdgeKind::Completion
+                && edge.from == "@kept"
+                && edge.to == "@size")
+    );
+    assert!(
+        snapshot
+            .contract_references
+            .iter()
+            .any(|reference| reference.owner == high && reference.path == "core::ge")
+    );
+    assert!(
+        snapshot
+            .ports
+            .values()
+            .any(|port| port.type_name.as_deref() == Some("List<U64>"))
+    );
+    assert!(
+        snapshot
+            .execution
+            .regions
+            .values()
+            .all(|region| region.domain == ExecutionDomain::Compute)
+    );
+    assert!(snapshot.execution.transfer_points.is_empty());
+    assert!(
+        snapshot
+            .execution
+            .call_sites
+            .iter()
+            .all(|call| call.domain == ExecutionDomain::Compute)
+    );
+    let high_region = snapshot
+        .execution
+        .regions
+        .values()
+        .find(|region| region.address.function == high)
+        .unwrap();
+    assert!(high_region.plan_types.values().any(|ty| ty == "Bool"));
+    assert_eq!(high_region.source_ids.len(), high_region.plan_types.len());
+    let count_region = snapshot
+        .execution
+        .regions
+        .values()
+        .find(|region| region.address.function == count)
+        .unwrap();
+    assert_eq!(count_region.plan_types[&filter], "List<U64>");
+    assert!(count_region.plan_types.values().any(|ty| ty == "Nat"));
+    assert_eq!(count_region.source_ids.len(), count_region.plan_types.len());
 }
