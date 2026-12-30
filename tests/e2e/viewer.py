@@ -1,0 +1,158 @@
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from urllib.parse import quote
+
+from selenium import webdriver
+from selenium.webdriver.common.by import By
+from selenium.webdriver.common.keys import Keys
+from selenium.webdriver.firefox.options import Options
+from selenium.webdriver.support.ui import WebDriverWait
+
+
+def wait_for(driver, condition):
+    return WebDriverWait(driver, 12).until(condition)
+
+
+def main():
+    cli = Path(sys.argv[1]).resolve()
+    project = Path(sys.argv[2]).resolve()
+    port_id = "port-" + "alerts::count_high::parameter:0".encode().hex()
+
+    with tempfile.TemporaryDirectory(prefix="agentlang-viewer-e2e-") as temporary:
+        html = Path(temporary) / "split-alerts.html"
+        subprocess.run(
+            [str(cli), "view", "--export", str(project), str(html)],
+            check=True,
+        )
+
+        options = Options()
+        options.add_argument("-headless")
+        driver = webdriver.Firefox(options=options)
+        try:
+            driver.set_window_size(1280, 900)
+            driver.get(f"{html.as_uri()}#{quote(port_id)}")
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script(
+                    "return document.body.dataset.projection"
+                )
+                == "data",
+            )
+            wait_for(
+                driver,
+                lambda browser: "parameter"
+                in browser.find_element(By.ID, "graph-inspector").text,
+            )
+            assert (
+                driver.find_element(
+                    By.CSS_SELECTOR, "button[data-set-projection='data']"
+                ).get_attribute("aria-pressed")
+                == "true"
+            )
+
+            driver.get(html.as_uri())
+            driver.find_element(
+                By.CSS_SELECTOR, "button[data-set-mode='details']"
+            ).click()
+            driver.find_element(
+                By.CSS_SELECTOR, "button[data-set-projection='data']"
+            ).click()
+            initially_open = driver.execute_script(
+                "return [...document.querySelectorAll('details[open]')].map(scope => scope.dataset.scopeAnchor)"
+            )
+            search = driver.find_element(By.ID, "graph-search")
+            search.send_keys("parameter:0")
+            port = wait_for(
+                driver,
+                lambda browser: browser.find_element(
+                    By.CSS_SELECTOR,
+                    "li[data-port='alerts::count_high::parameter:0']",
+                ),
+            )
+            wait_for(driver, lambda _browser: port.is_displayed())
+            search.send_keys(Keys.CONTROL, "a", Keys.BACKSPACE)
+            restored_open = driver.execute_script(
+                "return [...document.querySelectorAll('details[open]')].map(scope => scope.dataset.scopeAnchor)"
+            )
+            assert restored_open == initially_open, (
+                f"search changed disclosure state: before={initially_open}, after={restored_open}"
+            )
+            driver.find_element(
+                By.CSS_SELECTOR, "button[data-set-projection='flow']"
+            ).click()
+            driver.execute_script(
+                "document.querySelectorAll('details').forEach(scope => scope.open = true)"
+            )
+            driver.find_element(
+                By.CSS_SELECTOR, "button[data-set-mode='details']"
+            ).click()
+            link = wait_for(
+                driver,
+                lambda browser: browser.find_element(
+                    By.CSS_SELECTOR, "a[data-call-link='alerts::count_high']"
+                ),
+            )
+            target_anchor = link.get_attribute("href").split("#", 1)[1]
+            link.click()
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script(
+                    "return location.hash.slice(1)"
+                )
+                == target_anchor,
+            )
+            route = driver.execute_script(
+                "return {anchor:history.state.anchor,index:history.state.routeIndex,anchors:history.state.routeAnchors}"
+            )
+            assert route["anchor"] == target_anchor
+            assert route["index"] == 1
+            assert len(route["anchors"]) == 2
+            caller_anchor = route["anchors"][0]
+
+            driver.refresh()
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script(
+                    "return location.hash.slice(1)"
+                )
+                == target_anchor,
+            )
+            restored = driver.execute_script(
+                "return {index:history.state.routeIndex,anchors:history.state.routeAnchors}"
+            )
+            assert restored["index"] == 1
+            assert len(restored["anchors"]) == 2
+            assert (
+                driver.find_element(By.CSS_SELECTOR, "button[data-set-mode='details']")
+                .get_attribute("aria-pressed")
+                == "false"
+            )
+
+            driver.find_element(By.ID, "graph-back").click()
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script(
+                    "return location.hash.slice(1)"
+                )
+                == caller_anchor,
+            )
+            assert driver.find_element(By.ID, "graph-forward").get_attribute("disabled") is None
+            driver.find_element(By.ID, "graph-forward").click()
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script(
+                    "return location.hash.slice(1)"
+                )
+                == target_anchor,
+            )
+            print(
+                "viewer e2e: typed-port search and disclosure restoration, direct typed-port hash, route-state reload, and Back/Forward passed"
+            )
+        finally:
+            driver.quit()
+
+
+if __name__ == "__main__":
+    main()
