@@ -30,6 +30,47 @@ fn callback_changes_invalidate_transitive_callers() {
 }
 
 #[test]
+fn nested_return_callback_is_indexed_as_a_dependency() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("src");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(
+        root.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.1\"\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        source.join("a.al"),
+        "agentlang 0.1;\nmodule a;\nfn count(values: List<U64>) -> Nat !pure { return core::len(core::filter(values, &b::positive)); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        source.join("b.al"),
+        "agentlang 0.1;\nmodule b;\nfn positive(value: U64) -> Bool !pure { return true; }\n",
+    )
+    .unwrap();
+    let project = load_project(root.path()).unwrap();
+    let snapshot = project_snapshot(&project).unwrap();
+    let target = DeclarationAddress::Function(FunctionAddress {
+        module_path: "b".into(),
+        function: "positive".into(),
+    });
+    let caller = DeclarationAddress::Function(FunctionAddress {
+        module_path: "a".into(),
+        function: "count".into(),
+    });
+    assert!(snapshot.reverse_dependencies[&target].contains(&caller));
+    assert!(snapshot.callback_slots.iter().any(|slot| {
+        slot.target == "b::positive"
+            && slot.call_site.function
+                == FunctionAddress {
+                    module_path: "a".into(),
+                    function: "count".into(),
+                }
+    }));
+}
+
+#[test]
 fn record_type_changes_invalidate_typed_functions_and_callers() {
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("src");

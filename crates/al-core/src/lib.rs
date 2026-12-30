@@ -4686,6 +4686,7 @@ fn index_expression_tree(
     }
     index_node_inputs(project, module, body, expression, &address, snapshot)?;
     add_operation_call(module, &address, &expression.callee, snapshot);
+    index_callbacks(project, module, expression, &address, snapshot);
     for (index, child) in expression
         .argument_calls
         .iter()
