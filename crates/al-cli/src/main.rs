@@ -4,7 +4,7 @@ use std::process::ExitCode;
 mod patch_changes;
 mod patch_transaction;
 
-const HELP: &str = "AgentLang 0.1 development tool\nUsage: al <command>\nCommands:\n  modules [PATH]  List modules in an AgentLang project\n  check [PATH]    Check an AgentLang project\n  revisions [--json] [PATH]  Print project-aware semantic revisions\n  patch --dry-run|--stage --old OLD --new NEW [--base-revision REV] [PATH]\n  patch --publish STAGE_ID [--allow-protected] [PATH]\n  patch --recover [--json] [PATH]\n  callers [PATH] MODULE::FUNCTION  List direct call sites\n  impact [PATH] MODULE::FUNCTION   List transitive dependents\n  describe [PATH] MODULE::FUNCTION  Show a function and its nodes\n  graph [PATH] [MODULE::FUNCTION]   Show project or function graph edges\n  notes check [--strict] [PATH]   Validate human notes\n  view --export PATH OUTPUT       Export a local graph page\nOptions:\n  --json       Print JSON\n";
+const HELP: &str = "AgentLang 0.1 development tool\nUsage: al <command>\nCommands:\n  modules [PATH]  List modules in an AgentLang project\n  check [PATH]    Check an AgentLang project\n  revisions [--json] [PATH]  Print project-aware semantic revisions\n  patch --dry-run|--stage --old OLD --new NEW [--base-revision REV] [PATH]\n  patch --dry-run|--stage --edits EDITS.json [--base-revision REV] [PATH]\n  patch --publish STAGE_ID [--allow-protected] [PATH]\n  patch --recover [--json] [PATH]\n  callers [PATH] MODULE::FUNCTION  List direct call sites\n  impact [PATH] MODULE::FUNCTION   List transitive dependents\n  describe [PATH] MODULE::FUNCTION  Show a function and its nodes\n  graph [PATH] [MODULE::FUNCTION]   Show project or function graph edges\n  notes check [--strict] [PATH]   Validate human notes\n  view --export PATH OUTPUT       Export a local graph page\nOptions:\n  --json       Print JSON\n";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -769,7 +769,7 @@ fn stage_manifest_project(
     context: &CandidateContext<'_>,
     staging: tempfile::TempDir,
 ) -> Result<StagedCandidate, String> {
-    let root = prepare_manifest_staging(context, staging.path())?;
+    let root = prepare_manifest_staging(Path::new(context.request.path), staging.path())?;
     let changed_modules = stage_manifest_modules(context, &root, staging.path())?;
     for resource in &context.project.resources {
         copy_staged_file(resource, &root, staging.path())?;
@@ -786,10 +786,9 @@ fn stage_manifest_project(
 }
 
 fn prepare_manifest_staging(
-    context: &CandidateContext<'_>,
+    project_path: &Path,
     staging_root: &Path,
 ) -> Result<std::path::PathBuf, String> {
-    let project_path = Path::new(context.request.path);
     let manifest_path = manifest_path_for(project_path);
     let root = manifest_path
         .parent()
@@ -856,12 +855,12 @@ fn stage_manifest_module(
 }
 
 fn persist_candidate_stage(
-    context: &CandidateContext<'_>,
+    context: &StageContext<'_>,
     candidate: &al_core::Project,
     candidate_revision: &str,
     protected_changes: &[String],
 ) -> Result<String, String> {
-    let root = project_root(Path::new(context.request.path))?;
+    let root = project_root(Path::new(context.path))?;
     ensure_manifest_project(&root)?;
     let files = collect_staged_files(&root, context.project, candidate)?;
     ensure_staged_files(&files)?;
@@ -1125,6 +1124,32 @@ struct PatchRequest {
     output: PatchOutput,
 }
 
+struct SourceEditRequest {
+    path: String,
+    edits_path: String,
+    base_revision: Option<String>,
+    stage_requested: bool,
+    json: bool,
+}
+
+struct SourceEdit {
+    path: String,
+    old: String,
+    new: String,
+}
+
+struct SourceEditContext {
+    project: al_core::Project,
+    snapshot: al_core::ProjectSnapshot,
+    root: std::path::PathBuf,
+}
+
+struct StageContext<'a> {
+    path: &'a str,
+    project: &'a al_core::Project,
+    base_revision: &'a str,
+}
+
 struct PatchReport {
     json: serde_json::Value,
     valid: bool,
@@ -1272,7 +1297,18 @@ fn persist_stage_if_requested(
     if !context.request.stage_requested {
         return Ok(None);
     }
-    persist_candidate_stage(context, candidate, candidate_revision, protected_changes).map(Some)
+    let stage_context = StageContext {
+        path: context.request.path,
+        project: context.project,
+        base_revision: context.base_revision,
+    };
+    persist_candidate_stage(
+        &stage_context,
+        candidate,
+        candidate_revision,
+        protected_changes,
+    )
+    .map(Some)
 }
 
 fn staged_protected_changes(
@@ -1358,6 +1394,7 @@ fn incompatible_contract_error(request: &PatchRequest, context: &PatchContext) -
 
 enum PatchCommand {
     Rewrite(PatchRequest),
+    SourceEdits(SourceEditRequest),
     Publish {
         path: String,
         stage_id: String,
@@ -1380,6 +1417,7 @@ struct PatchParseState {
     path: String,
     old: Option<String>,
     new: Option<String>,
+    edits_path: Option<String>,
     base_revision: Option<String>,
     json: bool,
     dry_run: bool,
@@ -1395,6 +1433,7 @@ impl Default for PatchParseState {
             path: ".".to_string(),
             old: None,
             new: None,
+            edits_path: None,
             base_revision: None,
             json: false,
             dry_run: false,
@@ -1443,6 +1482,7 @@ fn apply_patch_option(
         "--base-revision" => state.base_revision = Some(required_option_value(args, index)?),
         "--old" => state.old = Some(required_option_value(args, index)?),
         "--new" => state.new = Some(required_option_value(args, index)?),
+        "--edits" => state.edits_path = Some(required_option_value(args, index)?),
         value if !value.starts_with("--") => state.path = value.to_string(),
         value => return Err(PatchParseError::UnknownOption(value.to_string())),
     }
@@ -1456,7 +1496,10 @@ fn required_option_value(args: &[String], index: usize) -> Result<String, PatchP
 }
 
 fn option_takes_value(flag: &str) -> bool {
-    matches!(flag, "--publish" | "--base-revision" | "--old" | "--new")
+    matches!(
+        flag,
+        "--publish" | "--base-revision" | "--old" | "--new" | "--edits"
+    )
 }
 
 fn build_patch_command(state: PatchParseState) -> Result<PatchCommand, PatchParseError> {
@@ -1471,6 +1514,9 @@ fn build_patch_command(state: PatchParseState) -> Result<PatchCommand, PatchPars
             path: state.path,
             json: state.json,
         });
+    }
+    if let Some(edits_path) = state.edits_path.clone() {
+        return build_source_edit_command(state, edits_path);
     }
     build_rewrite_command(state)
 }
@@ -1487,6 +1533,24 @@ fn publish_command(state: PatchParseState, stage_id: String) -> PatchCommand {
 fn patch_operations_conflict(state: &PatchParseState) -> bool {
     (state.publish_id.is_some() && state.recover_requested)
         || (state.dry_run && state.stage_requested)
+        || (state.edits_path.is_some() && (state.old.is_some() || state.new.is_some()))
+        || (state.edits_path.is_some() && (state.publish_id.is_some() || state.recover_requested))
+}
+
+fn build_source_edit_command(
+    state: PatchParseState,
+    edits_path: String,
+) -> Result<PatchCommand, PatchParseError> {
+    if !state.dry_run && !state.stage_requested {
+        return Err(PatchParseError::MissingArguments);
+    }
+    Ok(PatchCommand::SourceEdits(SourceEditRequest {
+        path: state.path,
+        edits_path,
+        base_revision: state.base_revision,
+        stage_requested: state.stage_requested,
+        json: state.json,
+    }))
 }
 
 fn build_rewrite_command(state: PatchParseState) -> Result<PatchCommand, PatchParseError> {
@@ -1522,6 +1586,7 @@ fn run_patch(args: Vec<String>) -> ExitCode {
 fn execute_patch_command(command: PatchCommand) -> ExitCode {
     match command {
         PatchCommand::Rewrite(request) => run_patch_request(request),
+        PatchCommand::SourceEdits(request) => run_source_edit_request(request),
         PatchCommand::Publish {
             path,
             stage_id,
@@ -1545,7 +1610,7 @@ fn report_patch_parse_error(error: PatchParseError) -> ExitCode {
         }
         PatchParseError::MissingArguments => {
             eprintln!(
-                "usage: al patch --dry-run|--stage --old OLD --new NEW [--base-revision REV] [PATH]"
+                "usage: al patch --dry-run|--stage (--old OLD --new NEW | --edits EDITS.json) [--base-revision REV] [PATH]"
             );
             ExitCode::from(2)
         }
@@ -1754,6 +1819,384 @@ fn print_patch_sites(sites: &[al_core::CallSite]) {
             site.line
         );
     }
+}
+
+fn run_source_edit_request(request: SourceEditRequest) -> ExitCode {
+    match evaluate_source_edits(&request) {
+        Ok(report) => print_source_edit_report(&request, report),
+        Err(error) => print_patch_error(request.json, error),
+    }
+}
+
+fn evaluate_source_edits(request: &SourceEditRequest) -> Result<serde_json::Value, String> {
+    let context = load_source_edit_context(request)?;
+    let edits = parse_source_edits(Path::new(&request.edits_path))?;
+    let staged = stage_source_edits(&context, &edits)?;
+    build_source_edit_report(request, &context, staged, edits.len())
+}
+
+fn load_source_edit_context(request: &SourceEditRequest) -> Result<SourceEditContext, String> {
+    let project =
+        al_core::load_project(Path::new(&request.path)).map_err(|error| error.to_string())?;
+    let snapshot = al_core::project_snapshot(&project).map_err(|error| error.to_string())?;
+    validate_source_edit_base(request, &snapshot)?;
+    let root = project_root(Path::new(&request.path))?;
+    ensure_manifest_project(&root)?;
+    Ok(SourceEditContext {
+        project,
+        snapshot,
+        root,
+    })
+}
+
+fn validate_source_edit_base(
+    request: &SourceEditRequest,
+    snapshot: &al_core::ProjectSnapshot,
+) -> Result<(), String> {
+    if request
+        .base_revision
+        .as_ref()
+        .is_some_and(|base| base != &snapshot.revision)
+    {
+        return Err(
+            "stale base snapshot: supplied revision does not match the loaded project".into(),
+        );
+    }
+    Ok(())
+}
+
+fn stage_source_edits(
+    context: &SourceEditContext,
+    edits: &[SourceEdit],
+) -> Result<StagedCandidate, String> {
+    let staging = tempfile::tempdir().map_err(|error| error.to_string())?;
+    copy_project_inputs(&context.root, &context.project, staging.path())?;
+    let changed_modules =
+        apply_source_edits(&context.project, &context.root, staging.path(), edits)?;
+    let project = al_core::load_project_incremental(staging.path(), &context.snapshot)
+        .map_err(|error| error.to_string())?;
+    let notes = validate_project_notes(&project);
+    Ok(StagedCandidate {
+        _directory: staging,
+        project,
+        changed_modules,
+        notes,
+    })
+}
+
+fn parse_source_edits(path: &Path) -> Result<Vec<SourceEdit>, String> {
+    let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+    let document: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|error| format!("invalid source edit JSON: {error}"))?;
+    if document.get("schema").and_then(serde_json::Value::as_u64) != Some(1) {
+        return Err("source edit JSON requires schema 1".into());
+    }
+    let edits = document
+        .get("edits")
+        .and_then(serde_json::Value::as_array)
+        .ok_or("source edit JSON requires an edits array")?;
+    if edits.is_empty() {
+        return Err("source edit JSON must contain at least one edit".into());
+    }
+    edits
+        .iter()
+        .enumerate()
+        .map(|(index, edit)| parse_source_edit(edit, index))
+        .collect()
+}
+
+fn parse_source_edit(value: &serde_json::Value, index: usize) -> Result<SourceEdit, String> {
+    let field = |name| {
+        value
+            .get(name)
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| format!("source edit {index} requires string field {name:?}"))
+    };
+    Ok(SourceEdit {
+        path: field("path")?.to_owned(),
+        old: field("old")?.to_owned(),
+        new: field("new")?.to_owned(),
+    })
+}
+
+struct SourceEditBatch<'a> {
+    project: &'a al_core::Project,
+    root: &'a Path,
+    staging_root: &'a Path,
+    sources: std::collections::BTreeMap<std::path::PathBuf, String>,
+    changed_modules: std::collections::BTreeSet<String>,
+}
+
+impl<'a> SourceEditBatch<'a> {
+    fn new(project: &'a al_core::Project, root: &'a Path, staging_root: &'a Path) -> Self {
+        Self {
+            project,
+            root,
+            staging_root,
+            sources: Default::default(),
+            changed_modules: Default::default(),
+        }
+    }
+
+    fn apply(&mut self, edit: &SourceEdit) -> Result<(), String> {
+        if edit.old.is_empty() || edit.old == edit.new {
+            return Err("source edit old text must be nonempty and differ from new text".into());
+        }
+        let (module, relative) = resolve_edit_target(self.project, self.root, &edit.path)?;
+        let source = self.load_source(&relative)?;
+        replace_unique_text(source, edit)?;
+        self.changed_modules.insert(module.name.clone());
+        Ok(())
+    }
+
+    fn load_source(&mut self, relative: &Path) -> Result<&mut String, String> {
+        if !self.sources.contains_key(relative) {
+            let source = std::fs::read_to_string(self.staging_root.join(relative))
+                .map_err(|error| error.to_string())?;
+            self.sources.insert(relative.to_path_buf(), source);
+        }
+        self.sources
+            .get_mut(relative)
+            .ok_or("staged source was not loaded".into())
+    }
+
+    fn write(self) -> Result<std::collections::BTreeSet<String>, String> {
+        for (relative, source) in self.sources {
+            std::fs::write(self.staging_root.join(relative), source)
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(self.changed_modules)
+    }
+}
+
+fn apply_source_edits(
+    project: &al_core::Project,
+    root: &Path,
+    staging_root: &Path,
+    edits: &[SourceEdit],
+) -> Result<std::collections::BTreeSet<String>, String> {
+    let mut batch = SourceEditBatch::new(project, root, staging_root);
+    for edit in edits {
+        batch.apply(edit)?;
+    }
+    batch.write()
+}
+
+fn resolve_edit_target<'a>(
+    project: &'a al_core::Project,
+    root: &Path,
+    requested: &str,
+) -> Result<(&'a al_core::Module, std::path::PathBuf), String> {
+    let relative = safe_edit_relative_path(requested)?;
+    let target = canonical_edit_target(root, &relative, requested)?;
+    let module = project
+        .modules
+        .values()
+        .find(|module| module.path == target)
+        .ok_or_else(|| format!("source edit target is not a declared module: {requested:?}"))?;
+    let relative = target
+        .strip_prefix(root)
+        .map_err(|error| error.to_string())?
+        .to_path_buf();
+    Ok((module, relative))
+}
+
+fn safe_edit_relative_path(requested: &str) -> Result<std::path::PathBuf, String> {
+    let relative = Path::new(requested);
+    if relative.is_absolute()
+        || !safe_relative_source(relative)
+        || relative
+            .extension()
+            .is_none_or(|extension| extension != "al")
+    {
+        return Err(format!(
+            "source edit path must be a safe relative .al file: {requested:?}"
+        ));
+    }
+    Ok(relative.to_path_buf())
+}
+
+fn canonical_edit_target(
+    root: &Path,
+    relative: &Path,
+    requested: &str,
+) -> Result<std::path::PathBuf, String> {
+    let mut target = root.to_path_buf();
+    for component in relative.components() {
+        target.push(component);
+        let metadata = std::fs::symlink_metadata(&target).map_err(|error| error.to_string())?;
+        if metadata.file_type().is_symlink() {
+            return Err(format!("source edit path is a symlink: {requested:?}"));
+        }
+    }
+    let target = target.canonicalize().map_err(|error| error.to_string())?;
+    if !target.starts_with(root) {
+        return Err(format!(
+            "source edit path escapes the project: {requested:?}"
+        ));
+    }
+    Ok(target)
+}
+
+fn safe_relative_source(path: &Path) -> bool {
+    path.components()
+        .all(|component| matches!(component, std::path::Component::Normal(_)))
+}
+
+fn replace_unique_text(source: &mut String, edit: &SourceEdit) -> Result<(), String> {
+    let mut matches = source.match_indices(&edit.old);
+    let Some((start, _)) = matches.next() else {
+        return Err(format!("source edit text not found in {:?}", edit.path));
+    };
+    if matches.next().is_some() {
+        return Err(format!("source edit text is ambiguous in {:?}", edit.path));
+    }
+    source.replace_range(start..start + edit.old.len(), &edit.new);
+    Ok(())
+}
+
+struct SourceEditReport {
+    base_revision: String,
+    candidate_revision: String,
+    stage_id: Option<String>,
+    edit_count: usize,
+    changed_modules: std::collections::BTreeSet<String>,
+    protected_changes: Vec<String>,
+    notes_changed: bool,
+    notes: Result<Vec<String>, String>,
+}
+
+struct SourceEditMetadata {
+    base_revision: String,
+    snapshot: al_core::ProjectSnapshot,
+    notes_changed: bool,
+    protected_changes: Vec<String>,
+}
+
+fn source_edit_metadata(
+    context: &SourceEditContext,
+    staged: &StagedCandidate,
+) -> Result<SourceEditMetadata, String> {
+    let snapshot = al_core::project_snapshot(&staged.project).map_err(|error| error.to_string())?;
+    let notes_changed = validate_project_notes(&context.project) != staged.notes;
+    let protected_changes =
+        patch_changes::protected_changes(&context.snapshot, &snapshot, notes_changed);
+    Ok(SourceEditMetadata {
+        base_revision: context.snapshot.revision.clone(),
+        snapshot,
+        notes_changed,
+        protected_changes,
+    })
+}
+
+impl SourceEditMetadata {
+    fn into_report(
+        self,
+        staged: StagedCandidate,
+        edit_count: usize,
+        stage_id: Option<String>,
+    ) -> SourceEditReport {
+        SourceEditReport {
+            base_revision: self.base_revision,
+            candidate_revision: self.snapshot.revision,
+            stage_id,
+            edit_count,
+            changed_modules: staged.changed_modules,
+            protected_changes: self.protected_changes,
+            notes_changed: self.notes_changed,
+            notes: staged.notes,
+        }
+    }
+}
+
+fn build_source_edit_report(
+    request: &SourceEditRequest,
+    context: &SourceEditContext,
+    staged: StagedCandidate,
+    edit_count: usize,
+) -> Result<serde_json::Value, String> {
+    let metadata = source_edit_metadata(context, &staged)?;
+    let stage = SourceEditStage::new(
+        &staged.project,
+        &metadata.snapshot.revision,
+        &metadata.protected_changes,
+    );
+    let stage_id = source_edit_stage_id(request, context, stage)?;
+    Ok(source_edit_report_json(
+        metadata.into_report(staged, edit_count, stage_id),
+    ))
+}
+
+struct SourceEditStage<'a> {
+    candidate: &'a al_core::Project,
+    candidate_revision: &'a str,
+    protected_changes: &'a [String],
+}
+
+impl<'a> SourceEditStage<'a> {
+    fn new(
+        candidate: &'a al_core::Project,
+        candidate_revision: &'a str,
+        protected_changes: &'a [String],
+    ) -> Self {
+        Self {
+            candidate,
+            candidate_revision,
+            protected_changes,
+        }
+    }
+}
+
+fn source_edit_stage_id(
+    request: &SourceEditRequest,
+    context: &SourceEditContext,
+    candidate: SourceEditStage<'_>,
+) -> Result<Option<String>, String> {
+    if !request.stage_requested {
+        return Ok(None);
+    }
+    let stage_context = StageContext {
+        path: &request.path,
+        project: &context.project,
+        base_revision: &context.snapshot.revision,
+    };
+    persist_candidate_stage(
+        &stage_context,
+        candidate.candidate,
+        candidate.candidate_revision,
+        candidate.protected_changes,
+    )
+    .map(Some)
+}
+
+fn source_edit_report_json(report: SourceEditReport) -> serde_json::Value {
+    let note_error = report.notes.as_ref().err();
+    let note_warnings = report.notes.as_ref().ok();
+    serde_json::json!({
+        "schema": 1, "valid": true, "candidate_valid": true,
+        "base_revision": report.base_revision, "candidate_revision": report.candidate_revision,
+        "stage_id": report.stage_id, "edit_count": report.edit_count,
+        "changes": {
+            "implementation": {"modules": report.changed_modules},
+            "contracts": report.protected_changes.contains(&"contracts".to_owned()),
+            "effects": report.protected_changes.contains(&"effects".to_owned()),
+            "domains": report.protected_changes.contains(&"domains".to_owned()),
+            "notes": {"changed": report.notes_changed, "warnings": note_warnings, "error": note_error}
+        },
+        "protected_changes": report.protected_changes
+    })
+}
+
+fn print_source_edit_report(request: &SourceEditRequest, report: serde_json::Value) -> ExitCode {
+    if request.json {
+        println!("{}", report);
+    } else {
+        println!("validated source edits; candidate was not written to project files");
+        if let Some(stage_id) = report["stage_id"].as_str() {
+            println!("staged as {stage_id}");
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 fn run_patch_request(request: PatchRequest) -> ExitCode {

@@ -532,3 +532,175 @@ fn patch_parser_requires_option_values() {
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("unknown option \"--publish\""));
 }
+
+fn write_source_edits(project: &tempfile::TempDir, edits: serde_json::Value) -> std::path::PathBuf {
+    let path = project.path().join("candidate-edits.json");
+    let document = serde_json::json!({"schema": 1, "edits": edits});
+    std::fs::write(&path, document.to_string()).unwrap();
+    path
+}
+
+fn run_source_edit_json(
+    project: &tempfile::TempDir,
+    mode: &str,
+    edits: serde_json::Value,
+) -> std::process::Output {
+    let path = write_source_edits(project, edits);
+    run_al(&[
+        "patch",
+        mode,
+        "--json",
+        "--edits",
+        path.to_str().unwrap(),
+        project.path().to_str().unwrap(),
+    ])
+}
+
+fn stage_source_edits_json(project: &tempfile::TempDir, edits: serde_json::Value) -> String {
+    let output = run_source_edit_json(project, "--stage", edits);
+    assert!(output.status.success(), "{:?}", output);
+    serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()["stage_id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn publish_source_stage(
+    project: &tempfile::TempDir,
+    stage_id: &str,
+    extra_options: &[&str],
+) -> std::process::Output {
+    let mut arguments = vec!["patch", "--publish", stage_id];
+    arguments.extend_from_slice(extra_options);
+    arguments.push("--json");
+    arguments.push(project.path().to_str().unwrap());
+    run_al(&arguments)
+}
+
+fn source_pair(project: &tempfile::TempDir) -> (String, String) {
+    let filters = std::fs::read_to_string(project.path().join("src/filters.al")).unwrap();
+    let alerts = std::fs::read_to_string(project.path().join("src/alerts.al")).unwrap();
+    (filters, alerts)
+}
+
+#[test]
+fn source_edit_dry_run_reports_candidate_without_mutating_sources() {
+    let project = project_with_replacement("");
+    let before = source_pair(&project);
+    let output = run_source_edit_json(
+        &project,
+        "--dry-run",
+        serde_json::json!([
+            {"path":"src/filters.al","old":"return true;","new":"return false;"}
+        ]),
+    );
+    assert!(output.status.success(), "{:?}", output);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["stage_id"], serde_json::Value::Null);
+    assert_eq!(source_pair(&project), before);
+}
+
+#[test]
+fn source_edit_rejects_paths_with_parent_traversal() {
+    let project = project_with_replacement("");
+    let output = run_source_edit_json(
+        &project,
+        "--dry-run",
+        serde_json::json!([
+            {"path":"../outside.al","old":"return true;","new":"return false;"}
+        ]),
+    );
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("safe relative .al"));
+}
+
+#[test]
+fn source_edit_rejects_invalid_candidate_without_mutating_sources() {
+    let project = project_with_replacement("");
+    let before = source_pair(&project);
+    let output = run_source_edit_json(
+        &project,
+        "--dry-run",
+        serde_json::json!([
+            {"path":"src/filters.al","old":"return true;","new":"return ("}
+        ]),
+    );
+    assert!(!output.status.success());
+    assert_eq!(source_pair(&project), before);
+}
+
+#[test]
+fn source_edit_rejects_a_stale_base_revision() {
+    let project = project_with_replacement("");
+    let edits = write_source_edits(
+        &project,
+        serde_json::json!([
+            {"path":"src/filters.al","old":"return true;","new":"return false;"}
+        ]),
+    );
+    let output = run_al(&[
+        "patch",
+        "--dry-run",
+        "--json",
+        "--base-revision",
+        "stale",
+        "--edits",
+        edits.to_str().unwrap(),
+        project.path().to_str().unwrap(),
+    ]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("stale base snapshot"));
+}
+
+#[test]
+fn source_edit_rejects_ambiguous_old_text() {
+    let project = project_with_replacement("fn duplicate() -> Bool !pure { return true; }");
+    let output = run_source_edit_json(
+        &project,
+        "--dry-run",
+        serde_json::json!([
+            {"path":"src/filters.al","old":"return true;","new":"return false;"}
+        ]),
+    );
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("ambiguous"));
+}
+
+#[test]
+fn staged_source_edits_require_protected_permission_for_multi_file_candidate() {
+    let project = project_with_replacement("");
+    let before = source_pair(&project);
+    let stage_id = stage_source_edits_json(
+        &project,
+        serde_json::json!([
+            {"path":"src/filters.al","old":"return true;","new":"return false;"},
+            {"path":"src/alerts.al","old":"return @result;","new":"return core::not(@result);"}
+        ]),
+    );
+    let denied = publish_source_stage(&project, &stage_id, &[]);
+    assert!(!denied.status.success());
+    assert_eq!(source_pair(&project), before);
+    let allowed = publish_source_stage(&project, &stage_id, &["--allow-protected"]);
+    assert!(allowed.status.success(), "{:?}", allowed);
+    let published = source_pair(&project);
+    assert!(published.0.contains("return false;"));
+    assert!(published.1.contains("return core::not(@result);"));
+}
+
+#[test]
+fn staged_arbitrary_source_edit_validates_and_publishes_only_after_approval() {
+    let project = project_with_replacement("");
+    let before = source_pair(&project);
+    let stage_id = stage_source_edits_json(
+        &project,
+        serde_json::json!([
+            {"path":"src/filters.al","old":"return true;","new":"return false;"}
+        ]),
+    );
+    assert_eq!(source_pair(&project), before);
+    let published = publish_source_stage(&project, &stage_id, &[]);
+    assert!(published.status.success(), "{:?}", published);
+    let after = source_pair(&project);
+    assert!(after.0.contains("return false;"));
+    assert_eq!(after.1, before.1);
+}

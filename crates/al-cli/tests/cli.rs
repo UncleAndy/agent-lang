@@ -9,7 +9,9 @@ fn al(args: &[&str]) -> Output {
 fn interface() {
     let help = al(&["--help"]);
     assert!(help.status.success());
-    assert!(String::from_utf8(help.stdout).unwrap().contains("check"));
+    let help_text = String::from_utf8(help.stdout).unwrap();
+    assert!(help_text.contains("check"));
+    assert!(help_text.contains("--edits EDITS.json"));
     let version = al(&["--version"]);
     assert!(version.status.success());
     assert!(
