@@ -1234,6 +1234,34 @@ fn fold_rejects_wrong_output_annotation() {
 }
 
 #[test]
+fn fold_infers_nested_seed_from_step_callback_type() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nexternal step(acc: Result<U64, Text>, item: U64) -> Result<U64, Text> !pure stable once;\nfn run(xs: List<U64>) -> Result<U64, Text> !pure { @value: Result<U64, Text> = core::fold(xs, core::ok(7u64), &step); return @value; }\n",
+    )
+    .unwrap();
+    load_project(dir.path()).unwrap();
+}
+
+#[test]
+fn fold_rejects_nested_seed_payload_mismatch() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nexternal step(acc: Result<U64, Text>, item: U64) -> Result<U64, Text> !pure stable once;\nfn run(xs: List<U64>) -> Result<U64, Text> !pure { @value: Result<U64, Text> = core::fold(xs, core::ok(true), &step); return @value; }\n",
+    )
+    .unwrap();
+
+    let error = load_project(dir.path()).unwrap_err();
+    let diagnostic = error.diagnostic().expect("structured Result diagnostic");
+    assert_eq!(diagnostic.reason_code, "AL3001");
+    assert!(diagnostic.message.contains("type mismatch for core::ok"));
+}
+
+#[test]
 fn fold_accepts_qualified_step_callback() {
     let dir = fixture();
     write_manifest(dir.path(), "\"src\"", None);

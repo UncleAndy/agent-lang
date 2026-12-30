@@ -1559,19 +1559,34 @@ fn validate_result_injection(
     Ok(())
 }
 
+fn callback_parameter_types(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    callback_name: &str,
+) -> Option<Vec<String>> {
+    let callback = find_callback(modules, module, callback_name)?;
+    let origin = callback_name
+        .rsplit_once("::")
+        .map_or(module.name.as_str(), |(path, _)| path);
+    Some(
+        callback
+            .arg_types
+            .iter()
+            .map(|input| canonical_type(modules, origin, input))
+            .collect(),
+    )
+}
+
 fn callback_input_type(
     modules: &BTreeMap<String, Module>,
     module: &Module,
     callback_name: &str,
 ) -> Option<String> {
-    let callback = find_callback(modules, module, callback_name)?;
-    let [input] = callback.arg_types.as_slice() else {
+    let parameters = callback_parameter_types(modules, module, callback_name)?;
+    let [input] = parameters.as_slice() else {
         return None;
     };
-    let origin = callback_name
-        .rsplit_once("::")
-        .map_or(module.name.as_str(), |(path, _)| path);
-    Some(canonical_type(modules, origin, input))
+    Some(input.clone())
 }
 
 fn case_result_callback_payloads(
@@ -1798,34 +1813,69 @@ fn validate_iterate_while_node(
     Ok(())
 }
 
+fn fold_seed_type(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    node: &GraphNode,
+) -> Option<String> {
+    let [callback_name] = node.callbacks.as_slice() else {
+        return None;
+    };
+    let parameters = callback_parameter_types(modules, module, callback_name)?;
+    let [seed, _element] = parameters.as_slice() else {
+        return None;
+    };
+    (callback_output_type(modules, module, callback_name)?.as_str() == seed).then(|| seed.clone())
+}
+
 fn validate_fold_node(
     modules: &BTreeMap<String, Module>,
     module: &Module,
     body: &FunctionBody,
     node: &GraphNode,
 ) -> Result<(), Error> {
-    let actual = node_argument_types(modules, module, body, node)?;
+    let mut actual = node_argument_types(modules, module, body, node)?;
+    if let (Some(expected), Some(Some(nested)), Some(seed)) = (
+        fold_seed_type(modules, module, node),
+        node.argument_calls.get(1),
+        actual.get_mut(1),
+    ) {
+        *seed = infer_return_expression_type(
+            ReturnExpressionContext {
+                modules,
+                module,
+                body,
+                expected: &expected,
+            },
+            nested,
+        )?;
+    }
+    infer_node_argument_calls(modules, module, body, node, &mut actual)?;
     let element = actual
         .first()
         .and_then(Option::as_deref)
-        .and_then(|ty| ty.strip_prefix("List<"))
-        .and_then(|ty| ty.strip_suffix('>'));
-    let seed = actual.get(1).and_then(Option::as_deref);
-    let callback = node
-        .callbacks
-        .first()
-        .and_then(|name| find_callback(modules, module, name));
+        .and_then(|ty| generic_type_arguments(ty, "List"))
+        .and_then(|parts| parts.first().copied())
+        .map(|ty| canonical_type(modules, &module.name, ty));
+    let seed = actual
+        .get(1)
+        .and_then(Option::as_deref)
+        .map(|ty| canonical_type(modules, &module.name, ty));
+    let callback_matches = node.callbacks.first().is_some_and(|name| {
+        callback_parameter_types(modules, module, name).is_some_and(|parameters| {
+            parameters.len() == 2
+                && Some(parameters[0].as_str()) == seed.as_deref()
+                && Some(parameters[1].as_str()) == element.as_deref()
+                && callback_output_type(modules, module, name).as_ref() == seed.as_ref()
+        })
+    });
     let valid = node.argument_count == 3
         && node.callbacks.len() == 1
         && element.is_some()
         && seed.is_some()
-        && callback.is_some_and(|step| {
-            step.arg_types.len() == 2
-                && step.arg_types[0] == seed.unwrap_or_default()
-                && step.arg_types[1] == element.unwrap_or_default()
-                && step.returns == seed.unwrap_or_default()
-        })
-        && Some(node.result_type.as_str()) == seed;
+        && callback_matches
+        && seed.as_deref()
+            == Some(canonical_type(modules, &module.name, &node.result_type).as_str());
     if !valid {
         return Err(Error::Semantic(format!(
             "{}:{}: callback signature mismatch for core::fold in {}: list element {:?}, seed {:?}, callback {:?}, result {}",
