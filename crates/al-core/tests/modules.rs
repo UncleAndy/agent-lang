@@ -2092,6 +2092,31 @@ fn parenthesized_nested_expression_argument_is_type_checked() {
 }
 
 #[test]
+fn nested_direct_call_result_can_feed_a_core_boolean_operator() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn is_positive(x: U64) -> Bool !pure { return core::gt(x, 0u64); }\nfn run(x: U64) -> Bool !pure { return core::not(is_positive(x)); }\n",
+    )
+    .unwrap();
+    load_project(dir.path()).unwrap();
+}
+
+#[test]
+fn nested_direct_call_argument_type_is_checked_inside_a_core_operator() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn is_positive(x: U64) -> Bool !pure { return core::gt(x, 0u64); }\nfn run() -> Bool !pure { return core::not(is_positive(true)); }\n",
+    )
+    .unwrap();
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("type mismatch for nested call"), "{error}");
+}
+
+#[test]
 fn nested_direct_call_rejects_wrong_argument_type() {
     let dir = fixture();
     write_manifest(dir.path(), "\"src\"", None);
