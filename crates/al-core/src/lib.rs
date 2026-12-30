@@ -2678,11 +2678,15 @@ fn validate_boolean_node(
     node: &GraphNode,
 ) -> Result<(), Error> {
     let expected_arity = if node.callee == "core::not" { 1 } else { 2 };
-    let mut argument_types = node
-        .argument_values
-        .iter()
-        .map(|value| simple_value_type(body, value))
-        .collect::<Vec<_>>();
+    let mut argument_types = Vec::with_capacity(node.argument_values.len());
+    for value in &node.argument_values {
+        let value = unparenthesized(value);
+        let inferred = simple_value_type(body, value);
+        argument_types.push(match inferred {
+            Some(ty) => Some(ty),
+            None => projected_value_type(modules, module, body, value)?,
+        });
+    }
     for (index, nested) in node.argument_calls.iter().enumerate() {
         if argument_types.get(index).is_some_and(Option::is_none)
             && let Some(nested) = nested
@@ -3935,6 +3939,57 @@ fn boolean_field_projection(expression: &str) -> Option<&str> {
         .then_some(parameter)
 }
 
+fn is_relational_boolean_projection(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    body: &FunctionBody,
+    expression: &str,
+) -> bool {
+    let expression = unparenthesized(expression);
+    if expression == "true" || expression == "false" {
+        return true;
+    }
+    if expression == body.parameters[0] {
+        return canonical_type(modules, &module.name, &body.parameter_types[0]) == "Bool";
+    }
+    let Some(parameter) = boolean_field_projection(expression) else {
+        return false;
+    };
+    parameter == body.parameters[0]
+        && projected_value_type(modules, module, body, expression)
+            .ok()
+            .flatten()
+            .is_some_and(|ty| canonical_type(modules, &module.name, &ty) == "Bool")
+}
+
+fn is_relational_boolean_expression(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    body: &FunctionBody,
+    expression: &GraphNode,
+) -> bool {
+    let arity = match expression.callee.as_str() {
+        "core::not" => 1,
+        "core::and" | "core::or" | "core::implies" => 2,
+        _ => return false,
+    };
+    expression.result_type == "Bool"
+        && expression.argument_count == arity
+        && expression.argument_values.len() == arity
+        && expression.argument_calls.len() == arity
+        && expression.callbacks.is_empty()
+        && expression
+            .argument_values
+            .iter()
+            .zip(&expression.argument_calls)
+            .all(|(value, nested)| {
+                nested.as_ref().map_or_else(
+                    || is_relational_boolean_projection(modules, module, body, value),
+                    |nested| is_relational_boolean_expression(modules, module, body, nested),
+                )
+            })
+}
+
 fn is_relationally_specializable_boolean_projection(
     modules: &BTreeMap<String, Module>,
     caller_module: &Module,
@@ -3949,8 +4004,6 @@ fn is_relationally_specializable_boolean_projection(
         || !signature.effects.is_empty()
         || canonical_type(modules, &target_module.name, &signature.returns) != "Bool"
         || !body.nodes.is_empty()
-        || body.return_call.is_some()
-        || !body.return_calls.is_empty()
         || target_module
             .contracts
             .iter()
@@ -3960,15 +4013,11 @@ fn is_relationally_specializable_boolean_projection(
     {
         return false;
     }
-    let expression = body.return_expression.trim().trim_matches(['(', ')']);
-    let Some(parameter) = boolean_field_projection(expression) else {
-        return false;
-    };
-    body.parameters[0] == parameter
-        && projected_value_type(modules, target_module, body, expression)
-            .ok()
-            .flatten()
-            .is_some_and(|ty| canonical_type(modules, &target_module.name, &ty) == "Bool")
+    if let Some(expression) = &body.return_call {
+        is_relational_boolean_expression(modules, target_module, body, expression)
+    } else {
+        is_relational_boolean_projection(modules, target_module, body, &body.return_expression)
+    }
 }
 
 fn validate_cross_domain_boundaries(modules: &BTreeMap<String, Module>) -> Result<(), Error> {

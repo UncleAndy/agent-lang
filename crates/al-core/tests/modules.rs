@@ -2694,3 +2694,42 @@ fn relational_plan_cannot_be_passed_to_core_filter_as_a_host_list() {
         "unexpected diagnostic: {error}"
     );
 }
+
+#[test]
+fn relational_caller_specializes_non_null_boolean_core_expression() {
+    let dir = fixture();
+    fs::write(
+        dir.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.2\"\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/model.al"),
+        "agentlang 0.2;\nmodule model;\nrecord Entry { published: Bool, archived: Bool }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/rules.al"),
+        "agentlang 0.2;\nmodule rules;\nfn is_unpublished(entry: model::Entry) -> Bool !pure { return core::and(entry.published, core::or(entry.archived, core::implies(entry.published, core::not(entry.archived)))); }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/query.al"),
+        "agentlang 0.2;\nmodule query;\nfn predicate(entry: model::Entry) -> Bool !pure domain relational { @visible: Bool = rules::is_unpublished(entry); return @visible; }\n",
+    )
+    .unwrap();
+
+    let project = load_project(dir.path()).unwrap();
+    let snapshot = project_snapshot(&project).unwrap();
+    let predicate = snapshot
+        .execution
+        .regions
+        .values()
+        .find(|region| region.address.function.function == "is_unpublished")
+        .unwrap();
+    assert_eq!(predicate.domain, ExecutionDomain::Compute);
+    assert_eq!(
+        predicate.domain_constraints,
+        [ExecutionDomain::Compute, ExecutionDomain::Relational].into()
+    );
+}
