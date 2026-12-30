@@ -211,6 +211,14 @@ fn function_dom_id(module_path: &str, function: &str) -> String {
     id
 }
 
+fn module_dom_id(module_path: &str) -> String {
+    let mut id = String::from("module-");
+    for byte in module_path.bytes() {
+        let _ = write!(id, "{byte:02x}");
+    }
+    id
+}
+
 fn node_dom_id(module_path: &str, function: &str, node_id: &str) -> String {
     format!(
         "node-{}-{}-{}",
@@ -548,6 +556,9 @@ code{font:14px/1.5 ui-monospace,monospace}ol{padding-left:1.5rem}
 </style></head><body data-mode="prose" data-projection="flow"><header><h1>AgentLang</h1><p>Project overview · choose a module to explore</p></header>
 <nav aria-label="Graph controls"><label class="search">Search <input id="graph-search" type="search" aria-label="Search by title or symbol"></label>
 <span id="search-status" role="status" aria-live="polite"></span>
+<button type="button" id="graph-up" aria-label="Up to containing scope" disabled>Up</button>
+<button type="button" id="graph-back" aria-label="Back" disabled>Back</button>
+<button type="button" id="graph-forward" aria-label="Forward" disabled>Forward</button>
 <button type="button" data-set-mode="prose" aria-pressed="true">Explanations only</button>
 <button type="button" data-set-mode="details" aria-pressed="false">Explanations + code and details</button>
 <button type="button" data-set-projection="flow" aria-pressed="true">Flow</button>
@@ -562,6 +573,10 @@ code{font:14px/1.5 ui-monospace,monospace}ol{padding-left:1.5rem}
             rationale(&context, &module.name, "module"),
             escaped(&module.name)
         );
+        html.push_str(&format!(
+            "<span class=\"module-anchor\" id=\"{}\"></span>",
+            escaped(&module_dom_id(&module.name))
+        ));
         function_html(&mut html, project, module, snapshot, &context);
         html.push_str("</details>");
     }
@@ -575,12 +590,45 @@ for(const button of document.querySelectorAll('button[data-set-mode],button[data
    peer.setAttribute('aria-pressed',String(peer===button));
  });
 }
+const upButton=document.getElementById('graph-up');
+const backButton=document.getElementById('graph-back');
+const forwardButton=document.getElementById('graph-forward');
+let routeAnchors=[];
+let routeIndex=-1;
 function restoreLocation(anchor){
  const target=document.getElementById(anchor);
  if(!target)return;
  for(let parent=target.parentElement;parent;parent=parent.parentElement)
   if(parent instanceof HTMLDetailsElement) parent.open=true;
  target.scrollIntoView({block:'center'});
+}
+function updateNavigationControls(){
+ backButton.disabled=routeIndex<=0;
+ forwardButton.disabled=routeIndex<0||routeIndex>=routeAnchors.length-1;
+ const current=routeIndex<0?null:document.getElementById(routeAnchors[routeIndex]);
+ const moduleScope=current?.closest('details.module');
+ const functionScope=current?.closest('details.function');
+ const functionAnchor=functionScope?.querySelector(':scope > .function-anchor');
+ const moduleAnchor=moduleScope?.querySelector(':scope > .module-anchor');
+ const upTarget=functionAnchor&&current!==functionAnchor?functionAnchor:moduleAnchor;
+ upButton.disabled=!upTarget||upTarget.id===current?.id;
+ upButton.dataset.target=upTarget?.id??'';
+}
+function replaceCurrentRoute(anchor){
+ if(routeIndex<0){routeAnchors=[anchor];routeIndex=0;}
+ else routeAnchors[routeIndex]=anchor;
+ routeAnchors=routeAnchors.slice(0,routeIndex+1);
+ history.replaceState({anchor,routeIndex},'', '#'+anchor);
+ updateNavigationControls();
+}
+function navigateTo(anchor){
+ if(!anchor)return;
+ routeAnchors=routeAnchors.slice(0,routeIndex+1);
+ routeAnchors.push(anchor);
+ routeIndex=routeAnchors.length-1;
+ history.pushState({anchor,routeIndex},'', '#'+anchor);
+ restoreLocation(anchor);
+ updateNavigationControls();
 }
 for(const link of document.querySelectorAll('a[data-callback-link],a[data-call-link]')){
  link.addEventListener('click',event=>{
@@ -589,16 +637,34 @@ for(const link of document.querySelectorAll('a[data-callback-link],a[data-call-l
   const callerId=document.body.dataset.projection==='data'
    ? link.dataset.callSiteDataId : link.dataset.callSiteId;
   const caller=document.getElementById(callerId);
-  if(caller&&location.hash!=='#'+caller.id)
-   history.replaceState({anchor:caller.id},'', '#'+caller.id);
-  history.pushState({anchor:targetId},'', '#'+targetId);
-  restoreLocation(targetId);
+  if(caller) replaceCurrentRoute(caller.id);
+  navigateTo(targetId);
  });
 }
+upButton.addEventListener('click',()=>navigateTo(upButton.dataset.target));
+backButton.addEventListener('click',()=>history.back());
+forwardButton.addEventListener('click',()=>history.forward());
 window.addEventListener('popstate',event=>{
- restoreLocation(event.state?.anchor??location.hash.slice(1));
+ if(Number.isInteger(event.state?.routeIndex)){
+  routeIndex=event.state.routeIndex;
+  restoreLocation(event.state.anchor);
+ }else if(location.hash){
+  routeAnchors=[location.hash.slice(1)];
+  routeIndex=0;
+  restoreLocation(routeAnchors[0]);
+ }else{
+  routeAnchors=[];
+  routeIndex=-1;
+ }
+ updateNavigationControls();
 });
-if(location.hash) restoreLocation(location.hash.slice(1));
+if(location.hash){
+ routeAnchors=[location.hash.slice(1)];
+ routeIndex=0;
+ history.replaceState({anchor:routeAnchors[0],routeIndex},'',location.hash);
+ restoreLocation(routeAnchors[0]);
+}
+updateNavigationControls();
 const search=document.getElementById('graph-search');
 const searchStatus=document.getElementById('search-status');
 let openBeforeSearch=null;

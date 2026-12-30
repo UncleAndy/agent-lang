@@ -395,6 +395,22 @@ fn function_links_preserve_the_call_site_in_browser_history() {
 }
 
 #[test]
+fn viewer_exposes_accessible_up_back_and_forward_controls() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let html = render_project(&project, &load_notes(&project).unwrap());
+
+    assert!(html.contains("id=\"graph-up\""));
+    assert!(html.contains("aria-label=\"Up to containing scope\""));
+    assert!(html.contains("id=\"graph-back\""));
+    assert!(html.contains("id=\"graph-forward\""));
+    assert!(html.contains("id=\"module-616c65727473\""));
+    assert!(html.contains("history.back()"));
+    assert!(html.contains("history.forward()"));
+    assert!(html.contains("routeAnchors"));
+}
+
+#[test]
 fn exports_stable_node_identity_for_every_published_example() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1/examples");
     for name in ["alerts.al", "euclid.al", "order.al", "peak.al"] {
