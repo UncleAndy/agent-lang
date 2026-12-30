@@ -360,6 +360,33 @@ mod tests {
     }
 
     #[test]
+    fn staged_path_traversal_is_rejected_before_publication() {
+        let container = tempfile::tempdir().unwrap();
+        let root = container.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let outside = container.path().join("outside.al");
+        std::fs::write(&outside, "outside source").unwrap();
+        create_stage(
+            &root,
+            "patch-escape",
+            "base-rev",
+            "candidate-rev",
+            &[StagedFile {
+                path: "../outside.al".into(),
+                before: "outside source".into(),
+                after: "modified source".into(),
+            }],
+        )
+        .unwrap();
+
+        let denied = publish(&root, "patch-escape", "base-rev", false, None);
+
+        assert!(denied.unwrap_err().contains("unsafe staged path"));
+        assert_eq!(std::fs::read_to_string(outside).unwrap(), "outside source");
+        assert!(!root.join(".agentlang/publication.json").exists());
+    }
+
+    #[test]
     fn interrupted_multi_file_publication_recovers_one_consistent_revision() {
         let project = tempfile::tempdir().unwrap();
         std::fs::create_dir(project.path().join("src")).unwrap();
