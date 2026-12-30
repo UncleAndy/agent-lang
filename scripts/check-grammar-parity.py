@@ -20,6 +20,8 @@ def main() -> int:
     repo = options.repo.resolve()
     grammar = (repo / "docs/v0.1/agentlang.lark").read_text(encoding="utf-8")
     parser = Lark(grammar, parser="lalr")
+    grammar_02 = (repo / "docs/v0.2/agentlang.lark").read_text(encoding="utf-8")
+    parser_02 = Lark(grammar_02, parser="lalr")
 
     examples = repo / "docs/v0.1/examples"
     baseline = [examples / name for name in ("alerts.al", "euclid.al", "order.al", "peak.al")]
@@ -33,6 +35,23 @@ def main() -> int:
     for path in split_sources:
         parser.parse(path.read_text(encoding="utf-8"))
     check_cli(options.al, split_root, accepted=True)
+
+    v02_examples = [repo / "docs/v0.2/examples/domains.al"]
+    for path in v02_examples:
+        source = path.read_text(encoding="utf-8")
+        parser_02.parse(source)
+        check_cli(options.al, path, accepted=True)
+
+    v01_domain_mutation = v02_examples[0].read_text(encoding="utf-8").replace(
+        "agentlang 0.2;", "agentlang 0.1;", 1
+    )
+    if not rejects_lark(parser, v01_domain_mutation):
+        raise AssertionError("v0.1 grammar accepted a v0.2 domain clause")
+    with tempfile.TemporaryDirectory(prefix="agentlang-grammar-version-") as directory:
+        path = Path(directory) / "domain-in-v01.al"
+        path.write_text(v01_domain_mutation, encoding="utf-8")
+        if cli_accepts(options.al, path):
+            raise AssertionError("executable parser accepted a v0.2 domain clause in v0.1")
 
     reference = baseline[0].read_text(encoding="utf-8")
     mutations = {
@@ -52,7 +71,11 @@ def main() -> int:
                     f"{label}: expected both parsers to reject; "
                     f"Lark rejected={lark_rejected}, executable rejected={cli_rejected}"
                 )
-    print(f"grammar parity: {len(baseline)} baseline modules + {len(split_sources)} split modules accepted; {len(mutations)} negative mutations rejected by both")
+    print(
+        f"grammar parity: {len(baseline)} v0.1 baseline modules + {len(split_sources)} split modules + "
+        f"{len(v02_examples)} v0.2 module accepted; {len(mutations)} negative mutations rejected by both; "
+        "v0.1 rejects the v0.2 domain clause"
+    )
     return 0
 
 

@@ -109,11 +109,220 @@ fn symlink_source_is_rejected() {
 }
 
 #[test]
-fn rejects_unsupported_language_and_bad_sources() {
+fn version_02_domain_annotations_are_retained_in_execution_regions() {
     let dir = fixture();
     fs::write(
         dir.path().join("AgentLang.toml"),
         "[project]\nlanguage = \"0.2\"\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.2;\nmodule a;\nfn local() -> Unit !pure domain compute { return unit; }\nfn query() -> Unit !pure domain relational { return unit; }\n",
+    )
+    .unwrap();
+
+    let project = load_project(dir.path()).unwrap();
+    assert_eq!(project.language, "0.2");
+    let snapshot = project_snapshot(&project).unwrap();
+    let domain = |function: &str| {
+        snapshot
+            .execution
+            .regions
+            .values()
+            .find(|region| region.address.function.function == function)
+            .unwrap()
+            .domain
+    };
+    assert_eq!(domain("local"), ExecutionDomain::Compute);
+    assert_eq!(domain("query"), ExecutionDomain::Relational);
+}
+
+#[test]
+fn version_02_unannotated_functions_default_to_compute() {
+    let dir = fixture();
+    fs::write(
+        dir.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.2\"\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.2;\nmodule a;\nfn local() -> Unit !pure { return unit; }\n",
+    )
+    .unwrap();
+
+    let project = load_project(dir.path()).unwrap();
+    let snapshot = project_snapshot(&project).unwrap();
+    assert_eq!(
+        snapshot.execution.regions.values().next().unwrap().domain,
+        ExecutionDomain::Compute
+    );
+}
+
+#[test]
+fn version_02_relational_operators_infer_a_relational_region() {
+    let dir = fixture();
+    fs::write(
+        dir.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.2\"\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.2;\nmodule rel;\nexternal scan() -> Unit !pure stable once;\nfn query() -> Unit !pure { @rows: Unit = rel::scan(); return @rows; }\n",
+    )
+    .unwrap();
+
+    let project = load_project(dir.path()).unwrap();
+    let snapshot = project_snapshot(&project).unwrap();
+    let region = snapshot
+        .execution
+        .regions
+        .values()
+        .find(|region| region.address.function.function == "query")
+        .unwrap();
+    assert_eq!(region.domain, ExecutionDomain::Relational);
+    assert_eq!(
+        region.domain_constraints,
+        [ExecutionDomain::Relational].into()
+    );
+    assert!(snapshot.execution.call_sites.iter().any(|call| {
+        call.call_site.function.function == "query"
+            && call.callee == "rel::scan"
+            && call.domain == ExecutionDomain::Relational
+    }));
+}
+
+#[test]
+fn version_02_explicit_compute_rejects_relational_operators() {
+    let dir = fixture();
+    fs::write(
+        dir.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.2\"\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.2;\nmodule rel;\nexternal scan() -> Unit !pure stable once;\nfn query() -> Unit !pure domain compute { @rows: Unit = rel::scan(); return @rows; }\n",
+    )
+    .unwrap();
+
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("AL4001"), "unexpected diagnostic: {error}");
+}
+
+#[test]
+fn explicit_relational_materialization_creates_a_transfer_point() {
+    let dir = fixture();
+    fs::write(
+        dir.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.2\"\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.2;\nmodule rel;\nexternal collect() -> Result<List<U64>, Unit> !{read(rows)} stable once;\nfn query() -> Result<List<U64>, Unit> !{read(rows)} domain relational { @rows: Result<List<U64>, Unit> = rel::collect(); return @rows; }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/b.al"),
+        "agentlang 0.2;\nmodule app;\nfn run() -> Result<List<U64>, Unit> !{read(rel::rows)} { @rows: Result<List<U64>, Unit> = rel::query(); return @rows; }\n",
+    )
+    .unwrap();
+
+    let project = load_project(dir.path()).unwrap();
+    let snapshot = project_snapshot(&project).unwrap();
+    assert_eq!(snapshot.execution.transfer_points.len(), 1);
+    let transfer = &snapshot.execution.transfer_points[0];
+    assert_eq!(transfer.source.function.function, "query");
+    assert_eq!(transfer.source.node_id, "rows");
+    assert_eq!(transfer.from.function.function, "query");
+    assert_eq!(transfer.to.function.function, "run");
+    assert!(transfer.value_type.contains("List<U64>"));
+}
+
+#[test]
+fn relational_plan_cannot_cross_into_compute_without_materialization() {
+    let dir = fixture();
+    fs::write(
+        dir.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.2\"\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.2;\nmodule rel;\nopaque Relation;\nexternal scan() -> Relation<U64> !pure stable once;\nfn query() -> Relation<U64> !pure domain relational { @plan: Relation<U64> = rel::scan(); return @plan; }\nfn run() -> Relation<U64> !pure { @plan: Relation<U64> = rel::query(); return @plan; }\n",
+    )
+    .unwrap();
+
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("AL4002"), "unexpected diagnostic: {error}");
+}
+
+#[test]
+fn version_01_rejects_execution_domain_annotations() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn local() -> Unit !pure domain compute { return unit; }\n",
+    )
+    .unwrap();
+
+    assert!(
+        load_project(dir.path())
+            .unwrap_err()
+            .to_string()
+            .contains("0.1")
+    );
+}
+
+#[test]
+fn version_01_rel_namespace_does_not_change_compute_placement() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule rel;\nexternal filter() -> Unit !pure stable once;\nfn local() -> Unit !pure { @value: Unit = rel::filter(); return @value; }\n",
+    )
+    .unwrap();
+
+    let project = load_project(dir.path()).unwrap();
+    let snapshot = project_snapshot(&project).unwrap();
+    assert!(snapshot.execution.regions.values().all(|region| {
+        region.domain == ExecutionDomain::Compute
+            && region.domain_constraints == [ExecutionDomain::Compute].into()
+    }));
+}
+
+#[test]
+fn project_manifest_and_module_versions_must_match() {
+    let dir = fixture();
+    fs::write(
+        dir.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.2\"\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn local() -> Unit !pure { return unit; }\n",
+    )
+    .unwrap();
+
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("manifest selects 0.2"),
+        "unexpected error: {error}"
+    );
+}
+
+#[test]
+fn rejects_unsupported_language_and_bad_sources() {
+    let dir = fixture();
+    fs::write(
+        dir.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.3\"\nsources = [\"src\"]\n",
     )
     .unwrap();
     assert!(

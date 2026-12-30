@@ -1,6 +1,6 @@
 # Text, navigation and review across domains
 
-**Design draft 0.2.** The [architecture](README.md) and [relational rules](relational.md) define the requirements. The notation below is a candidate, not a released grammar. It does not change the meaning or acceptance of any 0.1 file.
+**Accepted 0.2 design.** The `domain compute` and `domain relational` clause syntax and placement shown here are accepted. The current parser implements those clauses and preserves 0.1 compatibility. The relational operators and schema fragments below remain design examples; they are not yet a runnable relational implementation.
 
 ## Keep the query in its own module
 
@@ -44,7 +44,7 @@ fn recent(n: U64) -> Result<List<guestbook::schema::Entry>, guestbook::schema::D
 
 `newest_first` stands for a checked ordering specification: `created_at` descending, then unique `id` descending. It is not a host comparator invoked per row. The page size bound of 100 is an example contract, not a language constant. A compute caller must check it before calling. The source, filter, ordering and limit are plan operations; `collect` executes the read. Changing the deployment from SQLite to PostgreSQL requires no change to these modules.
 
-The proposed grammar change for an ordinary function is an optional `domain` clause after its effects and before its contracts. The clauses `domain compute` and `domain relational` refer to semantics, never to a physical target such as `rust` or `postgres`. A compatible unannotated pure helper may be specialized at a relational call site. Schema declarations, ordering keys, transaction regions and the full grammar require their own review before version 0.2 can be accepted as syntax.
+The accepted grammar change for an ordinary function is an optional `domain` clause after its effects and before its contracts. The clauses `domain compute` and `domain relational` refer to semantics, never to a physical target such as `rust` or `postgres`. A relational operator requires a relational region; an unannotated function containing one is inferred as relational. A compatible unannotated pure helper may be specialized at a relational call site. Schema declarations, ordering keys, transaction regions and their syntax are not specified by this grammar and remain outside the implemented subset.
 
 ## What an agent edits
 

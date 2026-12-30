@@ -89,6 +89,7 @@ pub struct ContractClause {
 
 #[derive(Debug, Clone)]
 pub struct Module {
+    pub language: String,
     pub name: String,
     pub path: PathBuf,
     pub source_span: SourceSpan,
@@ -107,6 +108,7 @@ pub struct Module {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionBody {
     pub function: String,
+    pub domain: Option<ExecutionDomain>,
     pub line: usize,
     pub source_span: SourceSpan,
     pub return_type: String,
@@ -145,6 +147,8 @@ pub struct GraphEdge {
 
 pub fn semantic_revision(module: &Module) -> String {
     let mut canonical = String::new();
+    canonical.push_str(&module.language);
+    canonical.push('\n');
     canonical.push_str(&module.name);
     canonical.push('\n');
     for signature in &module.functions {
@@ -177,8 +181,8 @@ pub fn semantic_revision(module: &Module) -> String {
     ));
     for body in &module.bodies {
         canonical.push_str(&format!(
-            "body {} params={:?}/{:?}\n",
-            body.function, body.parameters, body.parameter_types
+            "body {} domain={:?} params={:?}/{:?}\n",
+            body.function, body.domain, body.parameters, body.parameter_types
         ));
         for node in &body.nodes {
             canonical.push_str(&format!(
@@ -383,11 +387,12 @@ pub fn load_project(path: &Path) -> Result<Project, Error> {
         let text = fs::read_to_string(&canonical)?;
         let module =
             parse_module(&canonical, &text).map_err(|e| Error::Syntax(canonical.clone(), e))?;
+        let language = module.language.clone();
         let mut modules = BTreeMap::new();
         modules.insert(module.name.clone(), module);
         validate_semantics(&modules)?;
         return Ok(Project {
-            language: "0.1".into(),
+            language,
             modules,
             entry: None,
             resources: Vec::new(),
@@ -427,9 +432,9 @@ pub fn load_project(path: &Path) -> Result<Project, Error> {
         .get("language")
         .and_then(|v| v.as_str())
         .ok_or_else(|| Error::Manifest("language is required".into()))?;
-    if language != "0.1" {
+    if !matches!(language, "0.1" | "0.2") {
         return Err(Error::Manifest(format!(
-            "unsupported language {language:?}; expected 0.1"
+            "unsupported language {language:?}; expected 0.1 or 0.2"
         )));
     }
     let root = manifest_path
@@ -540,6 +545,15 @@ pub fn load_project(path: &Path) -> Result<Project, Error> {
     for file in &files {
         let text = fs::read_to_string(file)?;
         let module = parse_module(file, &text).map_err(|e| Error::Syntax(file.clone(), e))?;
+        if module.language != language {
+            return Err(Error::Syntax(
+                file.clone(),
+                format!(
+                    "source declares AgentLang {}, but the project manifest selects {language}",
+                    module.language
+                ),
+            ));
+        }
         if modules.insert(module.name.clone(), module).is_some() {
             return Err(Error::Semantic(format!(
                 "duplicate module declared for {:?}",
@@ -635,6 +649,7 @@ fn collect_sources(
 fn parse_module(path: &Path, text: &str) -> Result<Module, String> {
     let mut pairs = Grammar::parse(Rule::source, text).map_err(|e| e.to_string())?;
     let source = pairs.next().unwrap();
+    let mut language = None;
     let mut name = None;
     let mut module_span = None;
     let mut functions = Vec::new();
@@ -652,8 +667,10 @@ fn parse_module(path: &Path, text: &str) -> Result<Module, String> {
             Rule::header => {
                 module_span = Some(SourceSpan::from_pest(pair.as_span()));
                 for child in pair.into_inner() {
-                    if child.as_rule() == Rule::path {
-                        name = Some(child.as_str().to_string());
+                    match child.as_rule() {
+                        Rule::version => language = Some(child.as_str().to_owned()),
+                        Rule::path => name = Some(child.as_str().to_owned()),
+                        _ => {}
                     }
                 }
             }
@@ -719,8 +736,13 @@ fn parse_module(path: &Path, text: &str) -> Result<Module, String> {
             _ => {}
         }
     }
+    let language = language.ok_or_else(|| "missing language version".to_string())?;
     let name = name.ok_or_else(|| "missing module declaration".to_string())?;
+    if language == "0.1" && bodies.iter().any(|body| body.domain.is_some()) {
+        return Err("language 0.1 does not support Execution Domain annotations".into());
+    }
     Ok(Module {
+        language,
         name,
         path: path.to_path_buf(),
         source_span: module_span.ok_or_else(|| "missing module header span".to_string())?,
@@ -779,22 +801,37 @@ fn parse_function(pair: pest::iterators::Pair<Rule>) -> Result<(Signature, Funct
     let mut return_source_span = None;
     let mut return_call = None;
     let mut return_calls = Vec::new();
+    let mut domain = None;
     for child in pair.into_inner() {
-        if child.as_rule() == Rule::node {
-            nodes.push(parse_graph_node(child)?);
-        } else if child.as_rule() == Rule::expr {
-            return_source_span = Some(SourceSpan::from_pest(child.as_span()));
-            return_expression = child.as_str().trim().to_owned();
-            collect_value_references(child.clone(), &mut return_references);
-            let (root_call, nested_calls) = parse_expression_calls(child)?;
-            return_call = root_call;
-            return_calls = nested_calls;
+        match child.as_rule() {
+            Rule::domain_clause => {
+                let value = child
+                    .into_inner()
+                    .next()
+                    .ok_or("domain clause is missing its domain")?;
+                domain = Some(match value.as_str() {
+                    "compute" => ExecutionDomain::Compute,
+                    "relational" => ExecutionDomain::Relational,
+                    other => return Err(format!("unknown execution domain {other:?}")),
+                });
+            }
+            Rule::node => nodes.push(parse_graph_node(child)?),
+            Rule::expr => {
+                return_source_span = Some(SourceSpan::from_pest(child.as_span()));
+                return_expression = child.as_str().trim().to_owned();
+                collect_value_references(child.clone(), &mut return_references);
+                let (root_call, nested_calls) = parse_expression_calls(child)?;
+                return_call = root_call;
+                return_calls = nested_calls;
+            }
+            _ => {}
         }
     }
     Ok((
         signature.clone(),
         FunctionBody {
             function: signature.name,
+            domain,
             line,
             source_span,
             return_type,
@@ -1152,6 +1189,7 @@ fn validate_contracts(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
                 .expect("contract is attached to a parsed declaration");
             let fallback_body = FunctionBody {
                 function: signature.name.clone(),
+                domain: None,
                 line: clause.source_span.line_start,
                 source_span: signature.source_span.clone(),
                 return_type: signature.returns.clone(),
@@ -2610,6 +2648,78 @@ fn record_type_location(modules: &BTreeMap<String, Module>, symbol: &str) -> Dia
     }
 }
 
+fn is_relational_operator(callee: &str) -> bool {
+    matches!(
+        callee.strip_prefix("rel::"),
+        Some(
+            "scan"
+                | "filter"
+                | "project"
+                | "join"
+                | "group"
+                | "aggregate"
+                | "distinct"
+                | "order_by"
+                | "limit"
+                | "collect"
+                | "insert"
+                | "update"
+                | "delete"
+        )
+    )
+}
+
+fn relational_operation(node: &GraphNode) -> Option<&GraphNode> {
+    if is_relational_operator(&node.callee) {
+        return Some(node);
+    }
+    node.nested_calls
+        .iter()
+        .chain(node.argument_calls.iter().flatten())
+        .find_map(relational_operation)
+}
+
+fn body_relational_operation(body: &FunctionBody) -> Option<&GraphNode> {
+    body.nodes
+        .iter()
+        .find_map(relational_operation)
+        .or_else(|| body.return_call.as_ref().and_then(relational_operation))
+        .or_else(|| body.return_calls.iter().find_map(relational_operation))
+}
+
+fn body_execution_domain(module: &Module, body: &FunctionBody) -> ExecutionDomain {
+    body.domain.unwrap_or_else(|| {
+        if module.language == "0.2" && body_relational_operation(body).is_some() {
+            ExecutionDomain::Relational
+        } else {
+            ExecutionDomain::Compute
+        }
+    })
+}
+
+fn validate_domain_placement(module: &Module, body: &FunctionBody) -> Result<(), Error> {
+    if body.domain != Some(ExecutionDomain::Compute) {
+        return Ok(());
+    }
+    let Some(operation) = body_relational_operation(body) else {
+        return Ok(());
+    };
+    Err(Error::Diagnostic(Box::new(Diagnostic {
+        reason_code: "AL4001".into(),
+        message: format!(
+            "relational operation {} requires the relational execution domain",
+            operation.callee
+        ),
+        primary: DiagnosticLocation {
+            path: module.path.clone(),
+            span: operation.source_span.clone(),
+        },
+        symbol_path: Some(format!("{}::{}", module.name, body.function)),
+        node_id: Some(operation.id.clone()),
+        related: Vec::new(),
+    })))
+}
+
 fn validate_record_type_cycles(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
     let mut graph = BTreeMap::<String, BTreeSet<String>>::new();
     for module in modules.values() {
@@ -2848,6 +2958,7 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
             }
         }
         for body in &module.bodies {
+            validate_domain_placement(module, body)?;
             let mut ids = HashSet::new();
             for node in &body.nodes {
                 if !ids.insert(node.id.clone()) {
@@ -3154,6 +3265,151 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
     }
     validate_contracts(modules)?;
     validate_call_cycles(modules)?;
+    validate_cross_domain_boundaries(modules)?;
+    Ok(())
+}
+
+fn type_contains_constructor(type_name: &str, constructors: &[&str]) -> bool {
+    let type_name = type_name.trim();
+    let (head, arguments) = type_name
+        .split_once('<')
+        .map(|(head, arguments)| (head.trim(), Some(arguments.trim_end_matches('>').trim())))
+        .unwrap_or((type_name, None));
+    let constructor = head.rsplit("::").next().unwrap_or(head);
+    constructors.contains(&constructor)
+        || arguments.is_some_and(|arguments| {
+            let mut depth = 0usize;
+            let mut start = 0usize;
+            for (index, character) in arguments.char_indices() {
+                match character {
+                    '<' => depth += 1,
+                    '>' => depth = depth.saturating_sub(1),
+                    ',' if depth == 0 => {
+                        if type_contains_constructor(&arguments[start..index], constructors) {
+                            return true;
+                        }
+                        start = index + 1;
+                    }
+                    _ => {}
+                }
+            }
+            type_contains_constructor(&arguments[start..], constructors)
+        })
+}
+
+fn returned_collect(body: &FunctionBody) -> Option<&GraphNode> {
+    if let Some(call) = &body.return_call
+        && call.callee == "rel::collect"
+    {
+        return Some(call);
+    }
+    let expression = body.return_expression.trim().trim_matches(['(', ')']);
+    let reference = expression.strip_prefix('@')?;
+    let node_id = reference.split('.').next()?;
+    body.nodes
+        .iter()
+        .find(|node| node.id == node_id && node.callee == "rel::collect")
+}
+
+fn function_body_for<'a>(
+    modules: &'a BTreeMap<String, Module>,
+    current_module: &Module,
+    callee: &str,
+) -> Option<(&'a Module, &'a Signature, &'a FunctionBody)> {
+    let qualified = qualify_callee(&current_module.name, callee);
+    let (module_name, function_name) = qualified.rsplit_once("::")?;
+    let module = modules.get(module_name)?;
+    let signature = module
+        .functions
+        .iter()
+        .find(|signature| signature.name == function_name)?;
+    let body = module
+        .bodies
+        .iter()
+        .find(|body| body.function == function_name)?;
+    Some((module, signature, body))
+}
+
+fn append_graph_nodes<'a>(
+    node: &'a GraphNode,
+    seen: &mut HashSet<String>,
+    calls: &mut Vec<&'a GraphNode>,
+) {
+    if !seen.insert(node.id.clone()) {
+        return;
+    }
+    calls.push(node);
+    for child in node
+        .argument_calls
+        .iter()
+        .flatten()
+        .chain(&node.nested_calls)
+    {
+        append_graph_nodes(child, seen, calls);
+    }
+}
+
+fn body_call_nodes(body: &FunctionBody) -> Vec<&GraphNode> {
+    let mut seen = HashSet::new();
+    let mut calls = Vec::new();
+    for node in &body.nodes {
+        append_graph_nodes(node, &mut seen, &mut calls);
+    }
+    if let Some(call) = &body.return_call {
+        append_graph_nodes(call, &mut seen, &mut calls);
+    }
+    for call in &body.return_calls {
+        append_graph_nodes(call, &mut seen, &mut calls);
+    }
+    calls
+}
+
+fn validate_cross_domain_boundaries(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
+    for module in modules.values() {
+        for body in &module.bodies {
+            if body_execution_domain(module, body) != ExecutionDomain::Compute {
+                continue;
+            }
+            for node in body_call_nodes(body) {
+                let Some((target_module, signature, target_body)) =
+                    function_body_for(modules, module, &node.callee)
+                else {
+                    continue;
+                };
+                if body_execution_domain(target_module, target_body) != ExecutionDomain::Relational
+                {
+                    continue;
+                }
+                let returned_relation =
+                    type_contains_constructor(&signature.returns, &["Relation", "OrderedRelation"]);
+                let returned_list = type_contains_constructor(&signature.returns, &["List"]);
+                if returned_relation || (returned_list && returned_collect(target_body).is_none()) {
+                    let reason = if returned_relation {
+                        "a relational plan cannot cross into compute; materialize it with rel::collect"
+                    } else {
+                        "a list returned from a relational region requires explicit rel::collect materialization"
+                    };
+                    return Err(Error::Diagnostic(Box::new(Diagnostic {
+                        reason_code: "AL4002".into(),
+                        message: format!(
+                            "{reason} at {}::{}",
+                            target_module.name, target_body.function
+                        ),
+                        primary: DiagnosticLocation {
+                            path: module.path.clone(),
+                            span: node.source_span.clone(),
+                        },
+                        symbol_path: Some(format!("{}::{}", module.name, body.function)),
+                        node_id: Some(node.id.clone()),
+                        related: vec![DiagnosticLocation {
+                            path: target_module.path.clone(),
+                            span: target_body.source_span.clone(),
+                        }],
+                    })));
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -3178,8 +3434,57 @@ pub fn project_snapshot(project: &Project) -> Result<ProjectSnapshot, Error> {
     index_project_declarations(project, &mut snapshot);
     index_type_dependencies(project, &mut snapshot);
     index_project_bodies(project, &mut snapshot)?;
+    index_domain_transfers(project, &mut snapshot);
     propagate_region_effects(&mut snapshot);
     Ok(snapshot)
+}
+
+fn index_domain_transfers(project: &Project, snapshot: &mut ProjectSnapshot) {
+    let mut transfers = Vec::new();
+    for call_site in &snapshot.execution.call_sites {
+        let Some(from) = call_site.target_region.as_ref() else {
+            continue;
+        };
+        let Some(from_region) = snapshot.execution.regions.get(from) else {
+            continue;
+        };
+        let Some(to_region) = snapshot.execution.regions.get(&RegionAddress {
+            function: call_site.call_site.function.clone(),
+        }) else {
+            continue;
+        };
+        if from_region.domain != ExecutionDomain::Relational
+            || to_region.domain != ExecutionDomain::Compute
+        {
+            continue;
+        }
+        let Some(caller_module) = project
+            .modules
+            .get(&call_site.call_site.function.module_path)
+        else {
+            continue;
+        };
+        let Some((target_module, signature, target_body)) =
+            function_body_for(&project.modules, caller_module, &call_site.callee)
+        else {
+            continue;
+        };
+        let Some(materialization) = returned_collect(target_body) else {
+            continue;
+        };
+        transfers.push(TransferPoint {
+            source: NodeAddress {
+                function: from.function.clone(),
+                node_id: materialization.id.clone(),
+            },
+            from: from.clone(),
+            to: RegionAddress {
+                function: call_site.call_site.function.clone(),
+            },
+            value_type: canonical_type_for_module(&signature.returns, &target_module.name),
+        });
+    }
+    snapshot.execution.transfer_points = transfers;
 }
 
 fn snapshot_revision(project: &Project) -> String {
@@ -3438,12 +3743,13 @@ fn index_function_body(
         .iter()
         .map(|effect| snapshot_qualified_effect(&module.name, effect))
         .collect();
+    let domain = body_execution_domain(module, body);
     snapshot.execution.regions.insert(
         region_address.clone(),
         ExecutionRegion {
             address: region_address,
-            domain: ExecutionDomain::Compute,
-            domain_constraints: BTreeSet::from([ExecutionDomain::Compute]),
+            domain,
+            domain_constraints: BTreeSet::from([domain]),
             source_ids,
             plan_types: BTreeMap::new(),
             transitive_effects,
@@ -3788,6 +4094,14 @@ fn add_call_site(
         to: qualified.clone(),
         kind: edge_kind,
     });
+    let call_domain = snapshot
+        .execution
+        .regions
+        .get(&RegionAddress {
+            function: address.function.clone(),
+        })
+        .map(|region| region.domain)
+        .unwrap_or(ExecutionDomain::Compute);
     snapshot
         .execution
         .call_sites
@@ -3795,7 +4109,7 @@ fn add_call_site(
             call_site: address.clone(),
             slot,
             callee: qualified,
-            domain: ExecutionDomain::Compute,
+            domain: call_domain,
             target_region,
         });
 }
