@@ -1839,8 +1839,11 @@ fn return_rejects_mismatched_nested_result_injection() {
     )
     .unwrap();
 
-    let error = load_project(dir.path()).unwrap_err().to_string();
-    assert!(error.contains("type mismatch for core::ok"), "{error}");
+    let error = load_project(dir.path()).unwrap_err();
+    let diagnostic = error.diagnostic().expect("structured result diagnostic");
+    assert_eq!(diagnostic.reason_code, "AL3001");
+    assert_eq!(diagnostic.node_id.as_deref(), Some("__return_core_ok"));
+    assert!(diagnostic.message.contains("type mismatch for core::ok"));
 }
 
 #[test]

@@ -1865,7 +1865,18 @@ fn infer_return_expression_type(
     if matches!(expression.callee.as_str(), "core::ok" | "core::err") {
         let mut constrained = expression.clone();
         constrained.result_type = context.expected.to_owned();
-        validate_result_injection(context.modules, context.module, context.body, &constrained)?;
+        validate_result_injection(context.modules, context.module, context.body, &constrained)
+            .map_err(|error| {
+                node_validation_error(
+                    error,
+                    NodeDiagnosticContext {
+                        modules: context.modules,
+                        module: context.module,
+                        body: context.body,
+                        node: &constrained,
+                    },
+                )
+            })?;
         return Ok(Some(context.expected.to_owned()));
     }
     infer_expression_type(context.modules, context.module, context.body, expression)
