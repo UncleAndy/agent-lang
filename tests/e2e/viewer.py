@@ -138,7 +138,16 @@ def main():
                 ),
             )
             target_anchor = link.get_attribute("href").split("#", 1)[1]
-            link.click()
+            node_button = driver.execute_script(
+                "return arguments[0].closest('[data-node]').querySelector(':scope > button[data-select-node]')",
+                link,
+            )
+            driver.execute_script(
+                "arguments[0].scrollIntoView({block:'center'}); arguments[0].focus({preventScroll:true});",
+                node_button,
+            )
+            caller_scroll_y = driver.execute_script("return window.scrollY")
+            node_button.send_keys(Keys.ENTER)
             wait_for(
                 driver,
                 lambda browser: browser.execute_script(
@@ -147,11 +156,12 @@ def main():
                 == target_anchor,
             )
             route = driver.execute_script(
-                "return {anchor:history.state.anchor,index:history.state.routeIndex,anchors:history.state.routeAnchors}"
+                "return {anchor:history.state.anchor,index:history.state.routeIndex,anchors:history.state.routeAnchors,callerScroll:history.state.routeViews[0].scrollY}"
             )
             assert route["anchor"] == target_anchor
             assert route["index"] == 1
             assert len(route["anchors"]) == 2
+            assert route["callerScroll"] > 0
             caller_anchor = route["anchors"][0]
 
             driver.refresh()
@@ -181,6 +191,13 @@ def main():
                 )
                 == caller_anchor,
             )
+            wait_for(
+                driver,
+                lambda browser: abs(
+                    browser.execute_script("return window.scrollY") - route["callerScroll"]
+                )
+                <= 1,
+            )
             assert driver.find_element(By.ID, "graph-forward").get_attribute("disabled") is None
             driver.find_element(By.ID, "graph-forward").click()
             wait_for(
@@ -192,7 +209,8 @@ def main():
             )
             print(
                 "viewer e2e: mode visibility and selection across projection switch; "
-                "typed-port search/disclosure restoration, direct hash, reload, and Back/Forward passed"
+                "typed-port search/disclosure restoration, direct hash, keyboard drill-down, "
+                "viewport restoration, reload, and Back/Forward passed"
             )
         finally:
             driver.quit()
