@@ -344,6 +344,7 @@ fn callback_slots_are_not_rendered_as_direct_calls() {
     );
     assert!(html.contains("data-edge-kind=\"callback\""));
     assert!(html.contains("data-call-site=\"alerts::count_high::kept\""));
+    assert!(html.contains("data-call-site-id=\"node-616c65727473-636f756e745f68696768-6b657074\""));
     assert!(html.contains("data-callback-link=\"filters::high\""));
     assert!(html.contains("href=\"#function-66696c74657273-68696768\""));
     assert!(html.contains("id=\"function-66696c74657273-68696768\""));
@@ -373,6 +374,24 @@ fn search_control_is_accessible_and_filters_graph_symbols_and_notes() {
     assert!(html.contains("id=\"search-status\" role=\"status\""));
     assert!(html.contains("search.addEventListener('input'"));
     assert!(html.contains("node.hidden = Boolean"));
+}
+
+#[test]
+fn function_links_preserve_the_call_site_in_browser_history() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let html = render_project(&project, &load_notes(&project).unwrap());
+
+    let call_site = "node-616c65727473-636f756e745f68696768-6b657074";
+    let data_call_site = "node-data-616c65727473-636f756e745f68696768-6b657074";
+    assert!(html.contains(&format!("id=\"{call_site}\"")));
+    assert!(html.contains(&format!("id=\"{data_call_site}\"")));
+    assert!(html.contains(&format!("data-call-site-id=\"{call_site}\"")));
+    assert!(html.contains(&format!("data-call-site-data-id=\"{data_call_site}\"")));
+    assert!(html.contains("window.addEventListener('popstate'"));
+    assert!(html.contains("history.replaceState"));
+    assert!(html.contains("history.pushState"));
+    assert!(html.contains("restoreLocation"));
 }
 
 #[test]

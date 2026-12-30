@@ -107,12 +107,19 @@ fn node_html(
         let address = format!("{}::{}::{}", module.name, body.function, node.id);
         let _ = write!(
             html,
-            "<li class=\"node\" data-node=\"{}\"><span class=\"prose\">{node_label}</span>\
+            "<li class=\"node\" id=\"{}\" data-node=\"{}\"><span class=\"prose\">{node_label}</span>\
             <small class=\"prose\">{node_why}</small><code class=\"technical\">@{}: {} = {}({})</code></li>",
+            escaped(&node_dom_id(&module.name, &body.function, &node.id)),
             escaped(&address),
             escaped(&node.id),
             escaped(&node.result_type),
-            call_target_html(project, &module.name, &node.callee),
+            call_target_html(
+                project,
+                &module.name,
+                &body.function,
+                &node.id,
+                &node.callee
+            ),
             escaped(&node.argument_values.join(", "))
         );
     }
@@ -204,6 +211,42 @@ fn function_dom_id(module_path: &str, function: &str) -> String {
     id
 }
 
+fn node_dom_id(module_path: &str, function: &str, node_id: &str) -> String {
+    format!(
+        "node-{}-{}-{}",
+        module_path
+            .bytes()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>(),
+        function
+            .bytes()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>(),
+        node_id
+            .bytes()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    )
+}
+
+fn data_node_dom_id(module_path: &str, function: &str, node_id: &str) -> String {
+    format!(
+        "node-data-{}-{}-{}",
+        module_path
+            .bytes()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>(),
+        function
+            .bytes()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>(),
+        node_id
+            .bytes()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    )
+}
+
 fn callback_target_dom_id(target: &str) -> Option<String> {
     let (module_path, function) = target.rsplit_once("::")?;
     Some(function_dom_id(module_path, function))
@@ -231,15 +274,24 @@ fn resolve_function_target(
         })
 }
 
-fn call_target_html(project: &Project, current_module: &str, callee: &str) -> String {
+fn call_target_html(
+    project: &Project,
+    current_module: &str,
+    current_function: &str,
+    node_id: &str,
+    callee: &str,
+) -> String {
     let Some(target) = resolve_function_target(project, current_module, callee) else {
         return escaped(callee);
     };
     let identity = function_identity(&target);
     let anchor = function_dom_id(&target.module_path, &target.function);
+    let call_site_id = node_dom_id(current_module, current_function, node_id);
     format!(
-        "<a class=\"call-link\" data-call-link=\"{}\" href=\"#{}\">{}</a>",
+        "<a class=\"call-link\" data-call-link=\"{}\" data-call-site-id=\"{}\" data-call-site-data-id=\"{}\" href=\"#{}\">{}</a>",
         escaped(&identity),
+        escaped(&call_site_id),
+        escaped(&data_node_dom_id(current_module, current_function, node_id)),
         escaped(&anchor),
         escaped(callee)
     )
@@ -361,10 +413,21 @@ fn callback_slot_html(html: &mut String, slot: &al_core::CallbackSlot) {
     );
     let target_anchor = callback_target_dom_id(&slot.target)
         .expect("resolved callback targets must use a qualified function path");
+    let call_site_anchor = node_dom_id(
+        &slot.call_site.function.module_path,
+        &slot.call_site.function.function,
+        &slot.call_site.node_id,
+    );
     let _ = write!(
         html,
-        "<a class=\"technical callback-slot\" data-edge-kind=\"callback\" data-call-site=\"{}\" data-callback-index=\"{}\" data-callback-target=\"{}\" data-callback-link=\"{}\" href=\"#{}\">callback slot {}: {} ({}) → {}</a>",
+        "<a class=\"technical callback-slot\" data-edge-kind=\"callback\" data-call-site=\"{}\" data-call-site-id=\"{}\" data-call-site-data-id=\"{}\" data-callback-index=\"{}\" data-callback-target=\"{}\" data-callback-link=\"{}\" href=\"#{}\">callback slot {}: {} ({}) → {}</a>",
         escaped(&call_site),
+        escaped(&call_site_anchor),
+        escaped(&data_node_dom_id(
+            &slot.call_site.function.module_path,
+            &slot.call_site.function.function,
+            &slot.call_site.node_id,
+        )),
         slot.index,
         escaped(&slot.target),
         escaped(&slot.target),
@@ -440,7 +503,8 @@ fn function_html(
             for node in ordered_nodes(body) {
                 let _ = write!(
                     html,
-                    "<li data-node=\"{}\">{}<span class=\"technical\"> — inputs: {}; after: {}</span></li>",
+                    "<li id=\"{}\" data-node=\"{}\">{}<span class=\"technical\"> — inputs: {}; after: {}</span></li>",
+                    escaped(&data_node_dom_id(&module.name, name, &node.id)),
                     escaped(&format!("{}::{name}::{}", module.name, node.id)),
                     label(context, &module.name, &format!("{name}/@{}", node.id)),
                     escaped(&node.arguments.join(", ")),
@@ -511,13 +575,30 @@ for(const button of document.querySelectorAll('button[data-set-mode],button[data
    peer.setAttribute('aria-pressed',String(peer===button));
  });
 }
+function restoreLocation(anchor){
+ const target=document.getElementById(anchor);
+ if(!target)return;
+ for(let parent=target.parentElement;parent;parent=parent.parentElement)
+  if(parent instanceof HTMLDetailsElement) parent.open=true;
+ target.scrollIntoView({block:'center'});
+}
 for(const link of document.querySelectorAll('a[data-callback-link],a[data-call-link]')){
- link.addEventListener('click',()=>{
-  const target=document.getElementById(link.getAttribute('href').slice(1));
-  for(let parent=target?.parentElement;parent;parent=parent.parentElement)
-   if(parent instanceof HTMLDetailsElement) parent.open=true;
+ link.addEventListener('click',event=>{
+  event.preventDefault();
+  const targetId=link.getAttribute('href').slice(1);
+  const callerId=document.body.dataset.projection==='data'
+   ? link.dataset.callSiteDataId : link.dataset.callSiteId;
+  const caller=document.getElementById(callerId);
+  if(caller&&location.hash!=='#'+caller.id)
+   history.replaceState({anchor:caller.id},'', '#'+caller.id);
+  history.pushState({anchor:targetId},'', '#'+targetId);
+  restoreLocation(targetId);
  });
 }
+window.addEventListener('popstate',event=>{
+ restoreLocation(event.state?.anchor??location.hash.slice(1));
+});
+if(location.hash) restoreLocation(location.hash.slice(1));
 const search=document.getElementById('graph-search');
 const searchStatus=document.getElementById('search-status');
 let openBeforeSearch=null;
