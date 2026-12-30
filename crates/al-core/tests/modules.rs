@@ -3098,6 +3098,40 @@ fn direct_return_accepts_higher_order_operations_with_inferred_result_types() {
 }
 
 #[test]
+fn direct_return_rejects_map_with_wrong_result_type() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn convert(value: U64) -> U64 !pure { return value; }\nfn run(values: List<U64>) -> List<Nat> !pure { return core::map(values, &convert); }\n",
+    )
+    .unwrap();
+
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("return type mismatch in run: expected List<Nat>, found List<U64>"),
+        "{error}"
+    );
+}
+
+#[test]
+fn direct_return_rejects_filter_with_wrong_result_type() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn keep(value: U64) -> Bool !pure { return true; }\nfn run(values: List<U64>) -> List<Nat> !pure { return core::filter(values, &keep); }\n",
+    )
+    .unwrap();
+
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("return type mismatch in run: expected List<Nat>, found List<U64>"),
+        "{error}"
+    );
+}
+
+#[test]
 fn direct_return_rejects_fold_with_wrong_result_type() {
     let dir = fixture();
     write_manifest(dir.path(), "\"src\"", None);
