@@ -224,3 +224,73 @@ fn note_metadata_rejects_newlines_while_explanation_allows_them() {
         "{warnings:?}"
     );
 }
+
+#[test]
+fn explicit_anchor_rename_maps_a_note_to_the_declared_new_node() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("a.al");
+    fs::write(
+        &source,
+        "agentlang 0.1;\nmodule a;\nfn id(x: Unit) -> Unit !pure { return x; }\nfn f() -> Unit !pure { @current: Unit = id(unit); return @current; }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("a.hum"),
+        "version = 1\nmodule = \"a\"\n[[note]]\ntarget = \"f/@old\"\nlocale = \"en\"\nauthor = \"human\"\ntitle = \"Current result\"\nwhy = \"The current node returns the value.\"\n\n[[rename]]\nfrom = \"f/@old\"\nto = \"f/@current\"\n",
+    )
+    .unwrap();
+    let project = load_project(&source).unwrap();
+    let notes = load_notes(&project).unwrap();
+    assert_eq!(notes[0].target, "f/@current");
+    assert!(
+        validate_notes(&project, &notes)
+            .iter()
+            .all(|warning| !warning.contains("orphan"))
+    );
+}
+
+#[test]
+fn duplicate_anchor_rename_sources_are_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("a.al");
+    fs::write(
+        &source,
+        "agentlang 0.1;\nmodule a;\nfn f() -> Unit !pure { return unit; }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("a.hum"),
+        "version = 1\nmodule = \"a\"\n[[rename]]\nfrom = \"f/@old\"\nto = \"f\"\n\n[[rename]]\nfrom = \"f/@old\"\nto = \"f\"\n",
+    )
+    .unwrap();
+    let project = load_project(&source).unwrap();
+    assert!(
+        load_notes(&project)
+            .unwrap_err()
+            .to_string()
+            .contains("duplicate anchor rename")
+    );
+}
+
+#[test]
+fn note_without_revision_uses_unverified_note_diagnostic() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("a.al");
+    fs::write(
+        &source,
+        "agentlang 0.1;\nmodule a;\nfn f() -> Unit !pure { return unit; }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("a.hum"),
+        "version = 1\nmodule = \"a\"\n[[note]]\ntarget = \"f\"\nlocale = \"en\"\nauthor = \"agent\"\ntitle = \"Function\"\nwhy = \"Returns unit.\"\n",
+    )
+    .unwrap();
+    let project = load_project(&source).unwrap();
+    let warnings = validate_notes(&project, &load_notes(&project).unwrap());
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning == "unverified note a:f")
+    );
+}

@@ -74,6 +74,16 @@ Explanations are not executable specifications. If a note is missing or stale, m
 
 Sidecar `title` and `why` values are plain text, not HTML or Markdown. The viewer renders them as text and escapes markup characters; tags and links are never interpreted or fetched. Prose fields may use line feeds and tabs; metadata fields reject all control characters. Other disallowed control characters are reported by `al notes check` and fail strict note validation. Explanations remain display-only and cannot affect semantic checking or generated program inputs.
 
+An anchor rename must be explicit in the same `.hum` file. For example:
+
+```toml
+[[rename]]
+from = "publish/@old_check"
+to = "publish/@visible_check"
+```
+
+The loader applies an exact `from` → `to` mapping to note targets in memory only; it does not rewrite the sidecar or infer a nearby target. Duplicate sources, empty paths and no-op mappings are invalid. A destination that does not exist remains an orphan warning. The mapped note still needs a current semantic revision before it is considered verified.
+
 ## What counts as evidence
 
 The proof-of-concept exercise is an **example implementation of an HTTP server with a guestbook**. Build the same application graph against both database targets. Verify its behavior through a browser, then use the graph to explain which rule controls visibility. Keep the engine comparison, human navigation exercise, agent editing trial and cross-language provider experiment as separate results. This is an acceptance scenario, not a claim that a server or editor is available.
