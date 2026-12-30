@@ -106,6 +106,19 @@ fn details_mode_contains_exact_source_for_every_declaration() {
 }
 
 #[test]
+fn typed_ports_are_keyboard_selectable_navigation_anchors() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let html = render_project(&project, &load_notes(&project).unwrap());
+
+    assert!(html.contains("class=\"port-select\" type=\"button\""));
+    assert!(html.contains("data-select-port=\"alerts::count_high::parameter:0\""));
+    assert!(html.contains("let selectedPort=null"));
+    assert!(html.contains("selectedPort=portButton"));
+    assert!(html.contains("if(target)navigateTo(target.id)"));
+}
+
+#[test]
 fn both_projections_identify_the_same_nodes() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
     let project = load_project(&root).unwrap();
@@ -546,19 +559,11 @@ fn assert_project_port_identities(path: &Path) {
 
 fn assert_port_exported(html: &str, port: &al_core::TypedPort) {
     let identity = port_identity(&port.address);
-    let marker = format!(
-        r#"<li class="port" data-port="{}" data-port-type=""#,
-        escaped_for_test(&identity)
-    );
-    let element = html
-        .split(&marker)
-        .nth(1)
-        .and_then(|rest| rest.split("</li>").next())
-        .unwrap_or_else(|| panic!("missing port {identity}"));
+    let escaped_identity = escaped_for_test(&identity);
     let expected_type = escaped_for_test(port.type_name.as_deref().unwrap_or("unknown"));
-    assert!(
-        element.starts_with(&format!(r#"{expected_type}">"#)),
-        "{identity}"
+    let marker = format!(
+        r#"data-port="{}" data-port-type="{}"><button class="port-select" type="button" data-select-port="{}" aria-controls="graph-inspector" aria-pressed="false">{}: {}</button></li>"#,
+        escaped_identity, expected_type, escaped_identity, escaped_identity, expected_type
     );
     assert_eq!(html.matches(&marker).count(), 1, "{identity}");
 }

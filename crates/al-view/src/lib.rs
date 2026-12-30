@@ -155,6 +155,16 @@ pub fn port_identity(address: &PortAddress) -> String {
     format!("{owner}::{kind}")
 }
 
+fn port_dom_id(identity: &str) -> String {
+    format!(
+        "port-{}",
+        identity
+            .bytes()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    )
+}
+
 fn port_function(owner: &PortOwner) -> &FunctionAddress {
     match owner {
         PortOwner::Function(function) => function,
@@ -170,12 +180,15 @@ fn function_ports_html(html: &mut String, snapshot: &ProjectSnapshot, function: 
         .filter(|port| port_function(&port.address.owner) == function)
     {
         let identity = port_identity(&port.address);
+        let dom_id = port_dom_id(&identity);
         let type_name = port.type_name.as_deref().unwrap_or("unknown");
         let _ = write!(
             html,
-            "<li class=\"port\" data-port=\"{}\" data-port-type=\"{}\">{}: {}</li>",
+            "<li class=\"port\" id=\"{}\" data-port=\"{}\" data-port-type=\"{}\"><button class=\"port-select\" type=\"button\" data-select-port=\"{}\" aria-controls=\"graph-inspector\" aria-pressed=\"false\">{}: {}</button></li>",
+            escaped(&dom_id),
             escaped(&identity),
             escaped(type_name),
+            escaped(&identity),
             escaped(&identity),
             escaped(type_name)
         );
@@ -658,6 +671,9 @@ function breadcrumbLabel(target,anchor){
  const node=target.matches('[data-node]')?target:target.closest('[data-node]');
  const nodeButton=node?.querySelector(':scope > button[data-select-node]');
  if(nodeButton)return nodeButton.textContent.trim();
+ const portTarget=target.matches('[data-port]')?target:target.closest('[data-port]');
+ const portButton=portTarget?.querySelector(':scope > button[data-select-port]');
+ if(portButton)return portButton.textContent.trim();
  const scope=target.closest('details.function,details.module');
  return scope?.querySelector(':scope > summary .prose')?.textContent.trim()??'Graph location';
 }
@@ -778,9 +794,10 @@ const inspectorTechnical=document.getElementById('inspector-technical');
 const inspectorCode=inspectorTechnical.querySelector('code');
 let selectedButton=null;
 let selectedScope=null;
+let selectedPort=null;
 let staleAnchor=null;
 function updateInspector(){
- const hasSelection=Boolean(selectedButton||selectedScope||staleAnchor);
+ const hasSelection=Boolean(selectedButton||selectedScope||selectedPort||staleAnchor);
  inspectorTechnical.hidden=!hasSelection||document.body.dataset.mode!=='details';
  if(staleAnchor){
   inspectorTitle.textContent='Stale graph location';
@@ -793,6 +810,12 @@ function updateInspector(){
   inspectorTitle.textContent=selectedButton.textContent.trim();
   inspectorRationale.textContent=selectedButton.dataset.selectionRationale||'No current explanation is available.';
   inspectorCode.textContent=node?.querySelector(':scope > .technical')?.textContent.trim()??'';
+  return;
+ }
+ if(selectedPort){
+  inspectorTitle.textContent=selectedPort.dataset.selectPort;
+  inspectorRationale.textContent='This typed port connects a function or node to its input or output.';
+  inspectorCode.textContent=`${selectedPort.dataset.selectPort}: ${selectedPort.closest('[data-port]')?.dataset.portType??'unknown'}`;
   return;
  }
  if(selectedScope){
@@ -813,16 +836,22 @@ function updateInspector(){
 function showStaleLocation(anchor){
  selectedButton=null;
  selectedScope=null;
+ selectedPort=null;
  staleAnchor=anchor;
  for(const peer of document.querySelectorAll('button[data-select-node]'))
+  peer.setAttribute('aria-pressed','false');
+ for(const peer of document.querySelectorAll('button[data-select-port]'))
   peer.setAttribute('aria-pressed','false');
  updateInspector();
 }
 function selectScope(scope){
  selectedButton=null;
  selectedScope=scope;
+ selectedPort=null;
  staleAnchor=null;
  for(const peer of document.querySelectorAll('button[data-select-node]'))
+  peer.setAttribute('aria-pressed','false');
+ for(const peer of document.querySelectorAll('button[data-select-port]'))
   peer.setAttribute('aria-pressed','false');
  updateInspector();
 }
@@ -831,9 +860,12 @@ function selectModule(moduleScope){selectScope(moduleScope);}
 function selectNode(button){
  selectedButton=button;
  selectedScope=null;
+ selectedPort=null;
  staleAnchor=null;
  for(const peer of document.querySelectorAll('button[data-select-node]'))
   peer.setAttribute('aria-pressed',String(peer===button));
+ for(const peer of document.querySelectorAll('button[data-select-port]'))
+  peer.setAttribute('aria-pressed','false');
  updateInspector();
 }
 function drillNode(button){
@@ -846,9 +878,20 @@ function drillNode(button){
 function selectInspectorFromAnchor(anchor){
  const target=document.getElementById(anchor);
  if(!target)return;
+ const portTarget=target.matches('[data-port]')?target:target.closest('[data-port]');
+ const portButton=portTarget?.querySelector(':scope > button[data-select-port]');
+ if(portButton){
+  selectedButton=null;selectedScope=null;selectedPort=portButton;staleAnchor=null;
+  for(const peer of document.querySelectorAll('button[data-select-node]'))
+   peer.setAttribute('aria-pressed','false');
+  for(const peer of document.querySelectorAll('button[data-select-port]'))
+   peer.setAttribute('aria-pressed',String(peer===portButton));
+  updateInspector();
+  return;
+ }
  const nodeContainer=target.matches('[data-node]')?target:target.closest('[data-node]');
  const nodeButton=nodeContainer?.querySelector(':scope > button[data-select-node]');
- if(nodeButton){selectedButton=nodeButton;selectedScope=null;staleAnchor=null;}
+ if(nodeButton){selectedButton=nodeButton;selectedScope=null;selectedPort=null;staleAnchor=null;}
  else{
   const functionScope=target.closest('details.function');
   const moduleScope=target.closest('details.module');
@@ -867,6 +910,12 @@ for(const button of document.querySelectorAll('button[data-select-node]')){
   if(event.key==='Enter'&&button.dataset.drillTarget){event.preventDefault();drillNode(button);}
  });
  button.addEventListener('dblclick',()=>drillNode(button));
+}
+for(const button of document.querySelectorAll('button[data-select-port]')){
+ button.addEventListener('click',()=>{
+  const target=button.closest('[data-port]');
+  if(target)navigateTo(target.id);
+ });
 }
 for(const scope of document.querySelectorAll('details.module,details.function')){
  scope.querySelector(':scope > summary')?.addEventListener('click',()=>{
