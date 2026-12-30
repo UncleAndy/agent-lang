@@ -426,3 +426,27 @@ fn malformed_human_notes_are_reported_without_invalidating_graph_candidate() {
         "version = [bad toml"
     );
 }
+
+#[test]
+fn patch_parser_rejects_conflicting_operations_before_loading_project() {
+    let output = run_al(&[
+        "patch",
+        "--stage",
+        "--dry-run",
+        "--old",
+        "old::symbol",
+        "--new",
+        "new::symbol",
+    ]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("one operation at a time"));
+}
+
+#[test]
+fn patch_parser_requires_option_values() {
+    let output = run_al(&["patch", "--publish"]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unknown option \"--publish\""));
+}

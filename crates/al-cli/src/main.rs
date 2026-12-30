@@ -1037,6 +1037,12 @@ fn print_patch_error(json: bool, error: String) -> ExitCode {
     ExitCode::FAILURE
 }
 
+#[derive(Clone, Copy)]
+enum PatchOutput {
+    Human,
+    Json,
+}
+
 struct PatchRequest {
     path: String,
     old: String,
@@ -1044,185 +1050,429 @@ struct PatchRequest {
     base_revision: Option<String>,
     dry_run: bool,
     stage_requested: bool,
-    json: bool,
+    output: PatchOutput,
 }
 
-fn run_patch(args: Vec<String>) -> ExitCode {
-    let mut old = None;
-    let mut new = None;
-    let mut base_revision = None;
-    let mut json = false;
-    let mut dry_run = false;
-    let mut stage_requested = false;
-    let mut publish_id = None;
-    let mut recover_requested = false;
-    let mut allow_protected = false;
-    let mut path = ".".to_string();
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--json" => json = true,
-            "--dry-run" => dry_run = true,
-            "--stage" => stage_requested = true,
-            "--recover" => recover_requested = true,
-            "--allow-protected" => allow_protected = true,
-            "--publish" if i + 1 < args.len() => {
-                publish_id = Some(args[i + 1].clone());
-                i += 1;
-            }
-            "--base-revision" if i + 1 < args.len() => {
-                base_revision = Some(args[i + 1].clone());
-                i += 1;
-            }
-            "--old" if i + 1 < args.len() => {
-                old = Some(args[i + 1].clone());
-                i += 1;
-            }
-            "--new" if i + 1 < args.len() => {
-                new = Some(args[i + 1].clone());
-                i += 1;
-            }
-            arg if !arg.starts_with("--") => path = arg.to_string(),
-            arg => {
-                eprintln!("unknown option {arg:?}");
-                return ExitCode::from(2);
-            }
+struct PatchReport {
+    json: serde_json::Value,
+    valid: bool,
+    stage_id: Option<String>,
+}
+
+struct PatchContext {
+    project: al_core::Project,
+    snapshot: al_core::ProjectSnapshot,
+    sites: Vec<al_core::CallSite>,
+    affected: Vec<String>,
+}
+
+struct CandidateEvaluation {
+    error: Option<String>,
+    candidate_valid: bool,
+    candidate_revision: Option<String>,
+    changed_modules: std::collections::BTreeSet<String>,
+    base_revisions: std::collections::BTreeMap<String, String>,
+    candidate_revisions: std::collections::BTreeMap<String, String>,
+    notes: Result<Vec<String>, String>,
+    stage_id: Option<String>,
+}
+
+impl CandidateEvaluation {
+    fn new(error: Option<String>) -> Self {
+        Self {
+            error,
+            candidate_valid: false,
+            candidate_revision: None,
+            changed_modules: std::collections::BTreeSet::new(),
+            base_revisions: std::collections::BTreeMap::new(),
+            candidate_revisions: std::collections::BTreeMap::new(),
+            notes: Ok(Vec::new()),
+            stage_id: None,
         }
-        i += 1;
     }
-    if publish_id.is_some() && recover_requested || (dry_run && stage_requested) {
-        eprintln!("patch accepts one operation at a time");
-        return ExitCode::from(2);
+}
+
+struct CandidateRequest<'a> {
+    path: &'a str,
+    old: &'a str,
+    new: &'a str,
+    stage_requested: bool,
+}
+
+struct CandidateContext<'a> {
+    request: CandidateRequest<'a>,
+    project: &'a al_core::Project,
+    base_revision: &'a str,
+    affected: &'a [String],
+}
+
+fn evaluate_candidate(context: CandidateContext<'_>, error: Option<String>) -> CandidateEvaluation {
+    match error {
+        Some(message) => CandidateEvaluation::new(Some(message)),
+        None => evaluate_valid_candidate(&context),
     }
-    if let Some(stage_id) = publish_id {
-        return run_publish(Path::new(&path), &stage_id, json, allow_protected);
+}
+
+fn evaluate_valid_candidate(context: &CandidateContext<'_>) -> CandidateEvaluation {
+    match prepare_staged_candidate(context) {
+        Ok(staged) => evaluate_staged_candidate(context, staged),
+        Err(message) => CandidateEvaluation::new(Some(message)),
     }
-    if recover_requested {
-        return run_recovery(Path::new(&path), json);
+}
+
+fn prepare_staged_candidate(context: &CandidateContext<'_>) -> Result<StagedCandidate, String> {
+    stage_candidate(
+        Path::new(context.request.path),
+        context.project,
+        context.request.old,
+        context.request.new,
+    )
+    .map_err(|message| format!("candidate validation failed: {message}"))
+}
+
+fn evaluate_staged_candidate(
+    context: &CandidateContext<'_>,
+    staged: StagedCandidate,
+) -> CandidateEvaluation {
+    let notes = staged.notes.clone();
+    match al_core::project_snapshot(&staged.project) {
+        Ok(snapshot) => record_staged_candidate(context, staged, snapshot),
+        Err(message) => evaluation_error(format!("candidate snapshot failed: {message}"), notes),
     }
-    if !dry_run && !stage_requested || old.is_none() || new.is_none() {
-        eprintln!(
-            "usage: al patch --dry-run|--stage --old OLD --new NEW [--base-revision REV] [PATH]"
-        );
-        return ExitCode::from(2);
+}
+
+fn record_staged_candidate(
+    context: &CandidateContext<'_>,
+    staged: StagedCandidate,
+    snapshot: al_core::ProjectSnapshot,
+) -> CandidateEvaluation {
+    let (base_revisions, candidate_revisions) = candidate_revision_maps(context, &staged);
+    let (stage_id, error) = stage_persistence_state(context, &staged, &snapshot.revision);
+    CandidateEvaluation {
+        error,
+        candidate_valid: true,
+        candidate_revision: Some(snapshot.revision),
+        changed_modules: staged.changed_modules,
+        base_revisions,
+        candidate_revisions,
+        notes: staged.notes,
+        stage_id,
     }
-    run_patch_request(PatchRequest {
-        path,
-        old: old.unwrap(),
-        new: new.unwrap(),
-        base_revision,
-        dry_run,
-        stage_requested,
-        json,
+}
+
+fn candidate_revision_maps(
+    context: &CandidateContext<'_>,
+    staged: &StagedCandidate,
+) -> (
+    std::collections::BTreeMap<String, String>,
+    std::collections::BTreeMap<String, String>,
+) {
+    let scope = affected_module_names(context.affected, &staged.changed_modules);
+    (
+        revision_map(context.project, &scope),
+        revision_map(&staged.project, &scope),
+    )
+}
+
+fn stage_persistence_state(
+    context: &CandidateContext<'_>,
+    staged: &StagedCandidate,
+    candidate_revision: &str,
+) -> (Option<String>, Option<String>) {
+    match persist_stage_if_requested(context, &staged.project, candidate_revision) {
+        Ok(stage_id) => (stage_id, None),
+        Err(message) => (None, Some(message)),
+    }
+}
+
+fn persist_stage_if_requested(
+    context: &CandidateContext<'_>,
+    candidate: &al_core::Project,
+    candidate_revision: &str,
+) -> Result<Option<String>, String> {
+    if !context.request.stage_requested {
+        return Ok(None);
+    }
+    persist_candidate_stage(
+        Path::new(context.request.path),
+        context.project,
+        candidate,
+        context.base_revision,
+        candidate_revision,
+    )
+    .map(Some)
+}
+
+fn evaluation_error(message: String, notes: Result<Vec<String>, String>) -> CandidateEvaluation {
+    let mut evaluation = CandidateEvaluation::new(Some(message));
+    evaluation.notes = notes;
+    evaluation
+}
+
+fn load_patch_context(path: &str, target: &str) -> Result<PatchContext, String> {
+    let project = al_core::load_project(Path::new(path)).map_err(|error| error.to_string())?;
+    let snapshot = al_core::project_snapshot(&project)
+        .map_err(|error| format!("cannot create base snapshot: {error}"))?;
+    Ok(PatchContext {
+        sites: al_core::callers(&project, target),
+        affected: al_core::impact(&project, target),
+        project,
+        snapshot,
     })
 }
 
-fn run_patch_request(request: PatchRequest) -> ExitCode {
-    let PatchRequest {
-        path,
-        old,
-        new,
-        base_revision,
-        dry_run,
-        stage_requested,
-        json,
-    } = request;
-    let project = match al_core::load_project(Path::new(&path)) {
-        Ok(project) => project,
-        Err(error) => {
-            eprintln!("{error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let snapshot = match al_core::project_snapshot(&project) {
-        Ok(snapshot) => snapshot,
-        Err(error) => {
-            eprintln!("cannot create base snapshot: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let snapshot_revision = snapshot.revision.clone();
-    let sites = al_core::callers(&project, &old);
-    let affected = al_core::impact(&project, &old);
-    let old_signature = callable_signature(&project, &old);
-    let new_signature = callable_signature(&project, &new);
-    let old_contracts = callable_contracts(&project, &old);
-    let new_contracts = callable_contracts(&project, &new);
-    let mut error = if base_revision
-        .as_ref()
-        .is_some_and(|requested| requested != &snapshot_revision)
-    {
-        Some(format!(
-            "stale base snapshot: expected {}, loaded {}",
-            base_revision.as_deref().unwrap(),
-            snapshot_revision
-        ))
-    } else if old_signature.is_none() {
-        Some(format!("target symbol {old} does not resolve"))
-    } else if new_signature.is_none() {
-        Some(format!("replacement symbol {new} does not resolve"))
-    } else if !signatures_compatible(&project, &snapshot, &old, &new) {
-        Some(format!(
-            "replacement {new} has an incompatible callable signature"
-        ))
-    } else if old_contracts != new_contracts {
-        Some(format!("replacement {new} has incompatible contracts"))
-    } else {
-        None
-    };
-    let mut candidate_valid = false;
-    let mut candidate_snapshot_revision = None;
-    let mut candidate_modules = std::collections::BTreeSet::new();
-    let mut base_revisions = std::collections::BTreeMap::new();
-    let mut candidate_revisions = std::collections::BTreeMap::new();
-    let mut note_report = Ok(Vec::new());
-    let mut stage_id = None;
-    if error.is_none() {
-        match stage_candidate(Path::new(&path), &project, &old, &new) {
-            Ok(staged) => {
-                note_report = staged.notes;
-                match al_core::project_snapshot(&staged.project) {
-                    Ok(candidate_snapshot) => {
-                        candidate_valid = true;
-                        candidate_snapshot_revision = Some(candidate_snapshot.revision.clone());
-                        candidate_modules = staged.changed_modules;
-                        let revision_scope = affected_module_names(&affected, &candidate_modules);
-                        base_revisions = revision_map(&project, &revision_scope);
-                        candidate_revisions = revision_map(&staged.project, &revision_scope);
-                        if stage_requested {
-                            match persist_candidate_stage(
-                                Path::new(&path),
-                                &project,
-                                &staged.project,
-                                &snapshot_revision,
-                                &candidate_snapshot.revision,
-                            ) {
-                                Ok(identifier) => stage_id = Some(identifier),
-                                Err(message) => {
-                                    error = Some(format!("cannot persist stage: {message}"))
-                                }
-                            }
-                        }
-                    }
-                    Err(message) => {
-                        error = Some(format!("candidate snapshot failed: {message}"));
-                    }
-                }
-            }
-            Err(message) => error = Some(format!("candidate validation failed: {message}")),
+fn patch_request_error(request: &PatchRequest, context: &PatchContext) -> Option<String> {
+    stale_base_error(request, context).or_else(|| incompatible_replacement_error(request, context))
+}
+
+fn stale_base_error(request: &PatchRequest, context: &PatchContext) -> Option<String> {
+    let expected = request.base_revision.as_ref()?;
+    (expected != &context.snapshot.revision).then(|| {
+        format!(
+            "stale base snapshot: expected {expected}, loaded {}",
+            context.snapshot.revision
+        )
+    })
+}
+
+fn incompatible_replacement_error(
+    request: &PatchRequest,
+    context: &PatchContext,
+) -> Option<String> {
+    unresolved_replacement_error(request, context)
+        .or_else(|| incompatible_signature_error(request, context))
+        .or_else(|| incompatible_contract_error(request, context))
+}
+
+fn unresolved_replacement_error(request: &PatchRequest, context: &PatchContext) -> Option<String> {
+    if callable_signature(&context.project, &request.old).is_none() {
+        return Some(format!("target symbol {} does not resolve", request.old));
+    }
+    callable_signature(&context.project, &request.new)
+        .is_none()
+        .then(|| format!("replacement symbol {} does not resolve", request.new))
+}
+
+fn incompatible_signature_error(request: &PatchRequest, context: &PatchContext) -> Option<String> {
+    (!signatures_compatible(
+        &context.project,
+        &context.snapshot,
+        &request.old,
+        &request.new,
+    ))
+    .then(|| {
+        format!(
+            "replacement {} has an incompatible callable signature",
+            request.new
+        )
+    })
+}
+
+fn incompatible_contract_error(request: &PatchRequest, context: &PatchContext) -> Option<String> {
+    let previous = callable_contracts(&context.project, &request.old);
+    let replacement = callable_contracts(&context.project, &request.new);
+    (previous != replacement)
+        .then(|| format!("replacement {} has incompatible contracts", request.new))
+}
+
+enum PatchCommand {
+    Rewrite(PatchRequest),
+    Publish {
+        path: String,
+        stage_id: String,
+        json: bool,
+        allow_protected: bool,
+    },
+    Recover {
+        path: String,
+        json: bool,
+    },
+}
+
+enum PatchParseError {
+    UnknownOption(String),
+    ConflictingOperations,
+    MissingArguments,
+}
+
+struct PatchParseState {
+    path: String,
+    old: Option<String>,
+    new: Option<String>,
+    base_revision: Option<String>,
+    json: bool,
+    dry_run: bool,
+    stage_requested: bool,
+    publish_id: Option<String>,
+    recover_requested: bool,
+    allow_protected: bool,
+}
+
+impl Default for PatchParseState {
+    fn default() -> Self {
+        Self {
+            path: ".".to_string(),
+            old: None,
+            new: None,
+            base_revision: None,
+            json: false,
+            dry_run: false,
+            stage_requested: false,
+            publish_id: None,
+            recover_requested: false,
+            allow_protected: false,
         }
     }
-    let affected_domains = affected_domain_names(&snapshot, &sites);
-    let valid = error.is_none()
-        && sites
-            .iter()
-            .all(|site| project.modules.contains_key(&site.module));
-    let dependent_symbols = affected
-        .iter()
-        .filter(|symbol| symbol.as_str() != old)
+}
+
+fn parse_patch_command(args: &[String]) -> Result<PatchCommand, PatchParseError> {
+    let mut state = PatchParseState::default();
+    let mut index = 0;
+    while index < args.len() {
+        let (next_index, parsed_state) = parse_patch_option(args, index, state)?;
+        index = next_index;
+        state = parsed_state;
+    }
+    build_patch_command(state)
+}
+
+fn parse_patch_option(
+    args: &[String],
+    index: usize,
+    state: PatchParseState,
+) -> Result<(usize, PatchParseState), PatchParseError> {
+    let flag = args[index].as_str();
+    let parsed_state = apply_patch_option(args, index, state)?;
+    let next_index = index + if option_takes_value(flag) { 2 } else { 1 };
+    Ok((next_index, parsed_state))
+}
+
+fn apply_patch_option(
+    args: &[String],
+    index: usize,
+    mut state: PatchParseState,
+) -> Result<PatchParseState, PatchParseError> {
+    match args[index].as_str() {
+        "--json" => state.json = true,
+        "--dry-run" => state.dry_run = true,
+        "--stage" => state.stage_requested = true,
+        "--recover" => state.recover_requested = true,
+        "--allow-protected" => state.allow_protected = true,
+        "--publish" => state.publish_id = Some(required_option_value(args, index)?),
+        "--base-revision" => state.base_revision = Some(required_option_value(args, index)?),
+        "--old" => state.old = Some(required_option_value(args, index)?),
+        "--new" => state.new = Some(required_option_value(args, index)?),
+        value if !value.starts_with("--") => state.path = value.to_string(),
+        value => return Err(PatchParseError::UnknownOption(value.to_string())),
+    }
+    Ok(state)
+}
+
+fn required_option_value(args: &[String], index: usize) -> Result<String, PatchParseError> {
+    args.get(index + 1)
         .cloned()
-        .collect::<Vec<_>>();
-    let site_details = sites
+        .ok_or_else(|| PatchParseError::UnknownOption(args[index].clone()))
+}
+
+fn option_takes_value(flag: &str) -> bool {
+    matches!(flag, "--publish" | "--base-revision" | "--old" | "--new")
+}
+
+fn build_patch_command(state: PatchParseState) -> Result<PatchCommand, PatchParseError> {
+    if patch_operations_conflict(&state) {
+        return Err(PatchParseError::ConflictingOperations);
+    }
+    if let Some(stage_id) = state.publish_id.clone() {
+        return Ok(publish_command(state, stage_id));
+    }
+    if state.recover_requested {
+        return Ok(PatchCommand::Recover {
+            path: state.path,
+            json: state.json,
+        });
+    }
+    build_rewrite_command(state)
+}
+
+fn publish_command(state: PatchParseState, stage_id: String) -> PatchCommand {
+    PatchCommand::Publish {
+        path: state.path,
+        stage_id,
+        json: state.json,
+        allow_protected: state.allow_protected,
+    }
+}
+
+fn patch_operations_conflict(state: &PatchParseState) -> bool {
+    (state.publish_id.is_some() && state.recover_requested)
+        || (state.dry_run && state.stage_requested)
+}
+
+fn build_rewrite_command(state: PatchParseState) -> Result<PatchCommand, PatchParseError> {
+    if !state.dry_run && !state.stage_requested {
+        return Err(PatchParseError::MissingArguments);
+    }
+    let (old, new) = state
+        .old
+        .zip(state.new)
+        .ok_or(PatchParseError::MissingArguments)?;
+    Ok(PatchCommand::Rewrite(PatchRequest {
+        path: state.path,
+        old,
+        new,
+        base_revision: state.base_revision,
+        dry_run: state.dry_run,
+        stage_requested: state.stage_requested,
+        output: if state.json {
+            PatchOutput::Json
+        } else {
+            PatchOutput::Human
+        },
+    }))
+}
+
+fn run_patch(args: Vec<String>) -> ExitCode {
+    match parse_patch_command(&args) {
+        Ok(command) => execute_patch_command(command),
+        Err(error) => report_patch_parse_error(error),
+    }
+}
+
+fn execute_patch_command(command: PatchCommand) -> ExitCode {
+    match command {
+        PatchCommand::Rewrite(request) => run_patch_request(request),
+        PatchCommand::Publish {
+            path,
+            stage_id,
+            json,
+            allow_protected,
+        } => run_publish(Path::new(&path), &stage_id, json, allow_protected),
+        PatchCommand::Recover { path, json } => run_recovery(Path::new(&path), json),
+    }
+}
+
+fn report_patch_parse_error(error: PatchParseError) -> ExitCode {
+    match error {
+        PatchParseError::UnknownOption(option) => {
+            eprintln!("unknown option {option:?}");
+            print!("{HELP}");
+            ExitCode::from(2)
+        }
+        PatchParseError::ConflictingOperations => {
+            eprintln!("patch accepts one operation at a time");
+            ExitCode::from(2)
+        }
+        PatchParseError::MissingArguments => {
+            eprintln!(
+                "usage: al patch --dry-run|--stage --old OLD --new NEW [--base-revision REV] [PATH]"
+            );
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn patch_site_details(sites: &[al_core::CallSite]) -> Vec<serde_json::Value> {
+    sites
         .iter()
         .map(|site| {
             serde_json::json!({
@@ -1233,69 +1483,224 @@ fn run_patch_request(request: PatchRequest) -> ExitCode {
                 "callback": site.callback
             })
         })
-        .collect::<Vec<_>>();
-    let changes = serde_json::json!({
-        "implementation": {"references": site_details, "modules": candidate_modules},
-        "contracts": {"target": old_contracts, "replacement": new_contracts},
-        "effects": {
-            "target": old_signature.map(|signature| &signature.effects),
-            "replacement": new_signature.map(|signature| &signature.effects)
-        },
-        "notes": {
-            "rewritten": [],
-            "warnings": note_report.as_ref().ok(),
-            "error": note_report
-                .as_ref()
-                .err()
-                .map(|message| format!("invalid note: {message}"))
-        }
-    });
-    let response = serde_json::json!({
-        "schema": 1,
-        "dry_run": dry_run,
-        "staged": stage_id.is_some(),
-        "stage_id": stage_id.as_deref(),
-        "valid": valid,
-        "candidate_valid": candidate_valid,
-        "error": error,
-        "base_revision": snapshot_revision,
-        "candidate_revision": candidate_snapshot_revision,
-        "target": old,
-        "replacement": new,
-        "sites": site_details,
-        "affected": affected,
-        "dependents": dependent_symbols,
-        "affected_domains": affected_domains,
-        "base_revisions": base_revisions,
-        "candidate_revisions": candidate_revisions,
-        "changes": changes
-    });
-    if json {
-        println!("{}", serde_json::to_string_pretty(&response).unwrap());
-    } else if let Some(identifier) = &stage_id {
-        println!(
-            "validated and staged patch {old} -> {new} as {identifier}; source files were not changed"
-        );
-    } else {
-        println!(
-            "dry-run for {old} -> {new}: {} site(s), {} affected symbol(s); no files were changed",
-            sites.len(),
-            affected.len()
-        );
-        for site in &sites {
-            println!(
-                "  {}::{} @{} {}:{}",
-                site.module,
-                site.function,
-                site.node,
-                if site.callback { "callback" } else { "direct" },
-                site.line
-            );
-        }
+        .collect()
+}
+
+fn patch_change_summary(
+    request: &PatchRequest,
+    context: &PatchContext,
+    evaluation: &CandidateEvaluation,
+) -> serde_json::Value {
+    serde_json::json!({
+        "implementation": patch_implementation_summary(context, evaluation),
+        "contracts": patch_contract_summary(request, context),
+        "effects": patch_effect_summary(request, context),
+        "notes": patch_note_summary(evaluation)
+    })
+}
+
+fn patch_implementation_summary(
+    context: &PatchContext,
+    evaluation: &CandidateEvaluation,
+) -> serde_json::Value {
+    serde_json::json!({
+        "references": patch_site_details(&context.sites),
+        "modules": evaluation.changed_modules
+    })
+}
+
+fn patch_contract_summary(request: &PatchRequest, context: &PatchContext) -> serde_json::Value {
+    serde_json::json!({
+        "target": callable_contracts(&context.project, &request.old),
+        "replacement": callable_contracts(&context.project, &request.new)
+    })
+}
+
+fn patch_effect_summary(request: &PatchRequest, context: &PatchContext) -> serde_json::Value {
+    let target = callable_signature(&context.project, &request.old);
+    let replacement = callable_signature(&context.project, &request.new);
+    serde_json::json!({
+        "target": target.map(|signature| &signature.effects),
+        "replacement": replacement.map(|signature| &signature.effects)
+    })
+}
+
+fn patch_note_summary(evaluation: &CandidateEvaluation) -> serde_json::Value {
+    serde_json::json!({
+        "rewritten": [],
+        "warnings": evaluation.notes.as_ref().ok(),
+        "error": evaluation.notes.as_ref().err()
+            .map(|message| format!("invalid note: {message}"))
+    })
+}
+
+fn build_patch_report(
+    request: &PatchRequest,
+    context: &PatchContext,
+    evaluation: CandidateEvaluation,
+) -> PatchReport {
+    let valid = patch_candidate_is_valid(context, &evaluation);
+    let stage_id = evaluation.stage_id.clone();
+    let json = patch_report_json(request, context, &evaluation, valid);
+    PatchReport {
+        json,
+        valid,
+        stage_id,
     }
-    if valid {
+}
+
+fn patch_candidate_is_valid(context: &PatchContext, evaluation: &CandidateEvaluation) -> bool {
+    evaluation.error.is_none()
+        && context
+            .sites
+            .iter()
+            .all(|site| context.project.modules.contains_key(&site.module))
+}
+
+fn patch_report_json(
+    request: &PatchRequest,
+    context: &PatchContext,
+    evaluation: &CandidateEvaluation,
+    valid: bool,
+) -> serde_json::Value {
+    let mut response = patch_report_status(request, evaluation, valid);
+    for section in [
+        patch_report_scope(request, context),
+        patch_report_revisions(context, evaluation),
+    ] {
+        let fields = response.as_object_mut().expect("patch report is an object");
+        let section = section
+            .as_object()
+            .expect("patch report section is an object");
+        fields.extend(
+            section
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone())),
+        );
+    }
+    response["changes"] = patch_change_summary(request, context, evaluation);
+    response
+}
+
+fn patch_report_status(
+    request: &PatchRequest,
+    evaluation: &CandidateEvaluation,
+    valid: bool,
+) -> serde_json::Value {
+    serde_json::json!({
+        "schema": 1,
+        "dry_run": request.dry_run,
+        "staged": evaluation.stage_id.is_some(),
+        "stage_id": evaluation.stage_id,
+        "valid": valid,
+        "candidate_valid": evaluation.candidate_valid,
+        "error": evaluation.error
+    })
+}
+
+fn patch_report_scope(request: &PatchRequest, context: &PatchContext) -> serde_json::Value {
+    let dependents = context
+        .affected
+        .iter()
+        .filter(|symbol| symbol.as_str() != request.old)
+        .cloned()
+        .collect::<Vec<_>>();
+    serde_json::json!({
+        "target": request.old,
+        "replacement": request.new,
+        "sites": patch_site_details(&context.sites),
+        "affected": context.affected,
+        "dependents": dependents,
+        "affected_domains": affected_domain_names(&context.snapshot, &context.sites)
+    })
+}
+
+fn patch_report_revisions(
+    context: &PatchContext,
+    evaluation: &CandidateEvaluation,
+) -> serde_json::Value {
+    serde_json::json!({
+        "base_revision": context.snapshot.revision,
+        "candidate_revision": evaluation.candidate_revision,
+        "base_revisions": evaluation.base_revisions,
+        "candidate_revisions": evaluation.candidate_revisions
+    })
+}
+
+fn print_patch_report(
+    request: &PatchRequest,
+    context: &PatchContext,
+    report: PatchReport,
+) -> ExitCode {
+    match request.output {
+        PatchOutput::Json => println!("{}", serde_json::to_string_pretty(&report.json).unwrap()),
+        PatchOutput::Human => print_human_patch_report(request, context, &report),
+    }
+    if report.valid {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
     }
+}
+
+fn print_human_patch_report(request: &PatchRequest, context: &PatchContext, report: &PatchReport) {
+    if let Some(identifier) = &report.stage_id {
+        println!(
+            "validated and staged patch {} -> {} as {identifier}; source files were not changed",
+            request.old, request.new
+        );
+        return;
+    }
+    println!(
+        "dry-run for {} -> {}: {} site(s), {} affected symbol(s); no files were changed",
+        request.old,
+        request.new,
+        context.sites.len(),
+        context.affected.len()
+    );
+    print_patch_sites(&context.sites);
+}
+
+fn print_patch_sites(sites: &[al_core::CallSite]) {
+    for site in sites {
+        println!(
+            "  {}::{} @{} {}:{}",
+            site.module,
+            site.function,
+            site.node,
+            if site.callback { "callback" } else { "direct" },
+            site.line
+        );
+    }
+}
+
+fn run_patch_request(request: PatchRequest) -> ExitCode {
+    let context = match load_patch_context(&request.path, &request.old) {
+        Ok(context) => context,
+        Err(message) => {
+            eprintln!("{message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let evaluation = evaluate_patch_request(&request, &context);
+    let report = build_patch_report(&request, &context, evaluation);
+    print_patch_report(&request, &context, report)
+}
+
+fn evaluate_patch_request(request: &PatchRequest, context: &PatchContext) -> CandidateEvaluation {
+    let error = patch_request_error(request, context);
+    evaluate_candidate(
+        CandidateContext {
+            request: CandidateRequest {
+                path: &request.path,
+                old: &request.old,
+                new: &request.new,
+                stage_requested: request.stage_requested,
+            },
+            project: &context.project,
+            base_revision: &context.snapshot.revision,
+            affected: &context.affected,
+        },
+        error,
+    )
 }
