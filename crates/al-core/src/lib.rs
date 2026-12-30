@@ -1559,6 +1559,21 @@ fn validate_result_injection(
     Ok(())
 }
 
+fn callback_input_type(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    callback_name: &str,
+) -> Option<String> {
+    let callback = find_callback(modules, module, callback_name)?;
+    let [input] = callback.arg_types.as_slice() else {
+        return None;
+    };
+    let origin = callback_name
+        .rsplit_once("::")
+        .map_or(module.name.as_str(), |(path, _)| path);
+    Some(canonical_type(modules, origin, input))
+}
+
 fn case_result_callback_payloads(
     modules: &BTreeMap<String, Module>,
     module: &Module,
@@ -1567,21 +1582,23 @@ fn case_result_callback_payloads(
     let [success_name, failure_name] = node.callbacks.as_slice() else {
         return None;
     };
-    let success = find_callback(modules, module, success_name)?;
-    let failure = find_callback(modules, module, failure_name)?;
-    if success.arg_types.len() != 1 || failure.arg_types.len() != 1 {
-        return None;
-    }
-    let success_origin = success_name
-        .rsplit_once("::")
-        .map_or(module.name.as_str(), |(path, _)| path);
-    let failure_origin = failure_name
-        .rsplit_once("::")
-        .map_or(module.name.as_str(), |(path, _)| path);
     Some([
-        canonical_type(modules, success_origin, &success.arg_types[0]),
-        canonical_type(modules, failure_origin, &failure.arg_types[0]),
+        callback_input_type(modules, module, success_name)?,
+        callback_input_type(modules, module, failure_name)?,
     ])
+}
+
+fn choose_callback_input_type(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    node: &GraphNode,
+) -> Option<String> {
+    let [true_name, false_name] = node.callbacks.as_slice() else {
+        return None;
+    };
+    let true_input = callback_input_type(modules, module, true_name)?;
+    let false_input = callback_input_type(modules, module, false_name)?;
+    (true_input == false_input).then_some(true_input)
 }
 
 fn validate_case_result_node(
@@ -1648,11 +1665,29 @@ fn validate_choose_node(
     body: &FunctionBody,
     node: &GraphNode,
 ) -> Result<(), Error> {
-    let actual = node_argument_types(modules, module, body, node)?;
+    let mut actual = node_argument_types(modules, module, body, node)?;
+    if let (Some(expected), Some(Some(nested)), Some(value_type)) = (
+        choose_callback_input_type(modules, module, node),
+        node.argument_calls.get(1),
+        actual.get_mut(1),
+    ) {
+        *value_type = infer_return_expression_type(
+            ReturnExpressionContext {
+                modules,
+                module,
+                body,
+                expected: &expected,
+            },
+            nested,
+        )?;
+    }
+    infer_node_argument_calls(modules, module, body, node, &mut actual)?;
     let payload = actual.get(1).and_then(Option::as_deref);
     let branches_match = node.callbacks.iter().all(|name| {
+        let expected = payload.map(|ty| canonical_type(modules, &module.name, ty));
         find_callback(modules, module, name).is_some_and(|branch| {
-            payload.is_some_and(|ty| branch.arg_types.as_slice() == [ty])
+            branch.arg_types.len() == 1
+                && callback_input_type(modules, module, name).as_deref() == expected.as_deref()
                 && branch.returns == node.result_type
         })
     });

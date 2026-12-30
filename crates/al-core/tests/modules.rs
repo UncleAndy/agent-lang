@@ -1516,6 +1516,35 @@ fn result_node_consumed_by_return_is_valid() {
 }
 
 #[test]
+fn choose_infers_nested_result_argument_from_callback_types() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nexternal yes(value: Result<U64, Text>) -> U64 !pure stable once;\nfn run() -> U64 !pure { @value: U64 = core::choose(true, core::ok(core::add(3u64, 4u64)), &yes, &yes); return @value; }\n",
+    )
+    .unwrap();
+    load_project(dir.path()).unwrap();
+}
+
+#[test]
+fn choose_rejects_nested_result_when_branch_input_types_differ() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nexternal number(value: Result<U64, Unit>) -> U64 !pure stable once;\nexternal text(value: Result<Text, Unit>) -> U64 !pure stable once;\nfn run() -> U64 !pure { @value: U64 = core::choose(true, core::ok(7u64), &number, &text); return @value; }\n",
+    )
+    .unwrap();
+
+    let error = load_project(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("callback signature mismatch for core::choose"),
+        "{error}"
+    );
+}
+
+#[test]
 fn choose_callbacks_consume_result_payload() {
     let dir = fixture();
     write_manifest(dir.path(), "\"src\"", None);
