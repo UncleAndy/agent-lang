@@ -21,6 +21,13 @@ fn completion_only_write_is_visible_in_both_views() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1/examples/order.al");
     let project = load_project(&source).unwrap();
     let html = render_project(&project, &[]);
+    let body = project.modules["order"]
+        .bodies
+        .iter()
+        .find(|body| body.function == "snapshot")
+        .unwrap();
+    assert_eq!(body.return_expression, "@before");
+    assert!(!body.return_expression.contains("@marked"));
     assert_eq!(
         html.matches("data-node=\"order::snapshot::marked\"")
             .count(),
