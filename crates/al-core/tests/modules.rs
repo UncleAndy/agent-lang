@@ -192,6 +192,44 @@ fn version_02_relational_caller_specializes_pure_boolean_field_predicate() {
 }
 
 #[test]
+fn version_02_relational_caller_specializes_nested_boolean_field_path() {
+    let dir = fixture();
+    fs::write(
+        dir.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.2\"\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/model.al"),
+        "agentlang 0.2;\nmodule model;\nrecord Profile { published: Bool }\nrecord Entry { profile: Profile }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/rules.al"),
+        "agentlang 0.2;\nmodule rules;\nfn is_published(entry: model::Entry) -> Bool !pure { return entry.profile.published; }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/query.al"),
+        "agentlang 0.2;\nmodule query;\nfn predicate(entry: model::Entry) -> Bool !pure domain relational { @visible: Bool = rules::is_published(entry); return @visible; }\n",
+    )
+    .unwrap();
+
+    let project = load_project(dir.path()).unwrap();
+    let snapshot = project_snapshot(&project).unwrap();
+    let predicate = snapshot
+        .execution
+        .regions
+        .values()
+        .find(|region| region.address.function.function == "is_published")
+        .unwrap();
+    assert_eq!(
+        predicate.domain_constraints,
+        [ExecutionDomain::Compute, ExecutionDomain::Relational].into()
+    );
+}
+
+#[test]
 fn version_02_explicit_compute_helper_is_not_specialized_for_relational_caller() {
     let dir = fixture();
     fs::write(

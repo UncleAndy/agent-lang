@@ -3759,12 +3759,12 @@ fn body_call_nodes(body: &FunctionBody) -> Vec<&GraphNode> {
     calls
 }
 
-fn boolean_field_projection(expression: &str) -> Option<(&str, &str)> {
+fn boolean_field_projection(expression: &str) -> Option<&str> {
     let mut parts = expression.split('.');
     let parameter = parts.next()?;
-    let field = parts.next()?;
-    (!parameter.is_empty() && !field.is_empty() && parts.next().is_none())
-        .then_some((parameter, field))
+    let fields = parts.collect::<Vec<_>>();
+    (!parameter.is_empty() && !fields.is_empty() && fields.iter().all(|field| !field.is_empty()))
+        .then_some(parameter)
 }
 
 fn is_relationally_specializable_boolean_projection(
@@ -3793,7 +3793,7 @@ fn is_relationally_specializable_boolean_projection(
         return false;
     }
     let expression = body.return_expression.trim().trim_matches(['(', ')']);
-    let Some((parameter, _)) = boolean_field_projection(expression) else {
+    let Some(parameter) = boolean_field_projection(expression) else {
         return false;
     };
     body.parameters[0] == parameter
