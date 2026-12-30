@@ -355,7 +355,7 @@ pub fn callers(project: &Project, target: &str) -> Vec<CallSite> {
     let mut sites = Vec::new();
     for module in project.modules.values() {
         for body in &module.bodies {
-            for node in &body.nodes {
+            for node in body_call_nodes(body) {
                 let targets = std::iter::once((&node.callee, false))
                     .chain(node.callbacks.iter().map(|callback| (callback, true)));
                 for (callee, callback) in targets {
@@ -368,7 +368,15 @@ pub fn callers(project: &Project, target: &str) -> Vec<CallSite> {
                         sites.push(CallSite {
                             module: module.name.clone(),
                             function: body.function.clone(),
-                            node: node.id.clone(),
+                            node: if body
+                                .nodes
+                                .iter()
+                                .any(|source_node| source_node.source_span == node.source_span)
+                            {
+                                node.id.clone()
+                            } else {
+                                format!("{}@{}", node.id, node.source_span.byte_start)
+                            },
                             line: node.line,
                             callback,
                         });
@@ -3855,10 +3863,10 @@ fn external_signature_for<'a>(
 
 fn append_graph_nodes<'a>(
     node: &'a GraphNode,
-    seen: &mut HashSet<String>,
+    seen: &mut HashSet<(String, usize)>,
     calls: &mut Vec<&'a GraphNode>,
 ) {
-    if !seen.insert(node.id.clone()) {
+    if !seen.insert((node.id.clone(), node.source_span.byte_start)) {
         return;
     }
     calls.push(node);

@@ -1134,6 +1134,44 @@ fn split_alerts_fixture_resolves_moved_callback() {
 }
 
 #[test]
+fn callers_includes_callbacks_nested_in_return_expressions() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn count(values: List<U64>) -> Nat !pure { return core::len(core::filter(values, &b::positive)); }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/b.al"),
+        "agentlang 0.1;\nmodule b;\nfn positive(value: U64) -> Bool !pure { return true; }\n",
+    )
+    .unwrap();
+    let project = load_project(dir.path()).unwrap();
+    let sites = callers(&project, "b::positive");
+    assert_eq!(sites.len(), 1);
+    assert_eq!(sites[0].module, "a");
+    assert_eq!(sites[0].function, "count");
+    assert!(sites[0].callback);
+    assert_eq!(impact(&project, "b::positive"), ["a::count", "b::positive"]);
+}
+
+#[test]
+fn callers_keeps_repeated_nested_calls_distinct() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn check() -> Bool !pure { return true; }\nfn combine() -> Bool !pure { return core::and(check(), check()); }\n",
+    )
+    .unwrap();
+    let project = load_project(dir.path()).unwrap();
+    let sites = callers(&project, "a::check");
+    assert_eq!(sites.len(), 2);
+    assert_ne!(sites[0].node, sites[1].node);
+}
+
+#[test]
 fn callers_keep_each_call_site_distinct() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
     let project = load_project(&root).unwrap();
