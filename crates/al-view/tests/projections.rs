@@ -407,6 +407,32 @@ fn browser_history_restores_the_inspector_to_its_node_or_function_anchor() {
 }
 
 #[test]
+fn missing_browser_history_target_is_reported_as_a_stale_location() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let html = render_project(&project, &load_notes(&project).unwrap());
+
+    assert!(html.contains("function showStaleLocation(anchor)"));
+    assert!(html.contains("if(!target){showStaleLocation(anchor);return;}"));
+    assert!(html.contains("Stale graph location"));
+    assert!(html.contains("This location is no longer present in the current graph."));
+    assert!(html.contains("staleAnchor"));
+}
+
+#[test]
+fn browser_route_exposes_clickable_accessible_breadcrumbs() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let html = render_project(&project, &load_notes(&project).unwrap());
+
+    assert!(html.contains("id=\"graph-breadcrumbs\""));
+    assert!(html.contains("aria-label=\"Navigation breadcrumb\""));
+    assert!(html.contains("function updateBreadcrumbs()"));
+    assert!(html.contains("history.go(index-routeIndex)"));
+    assert!(html.contains("breadcrumbLabel(target,anchor)"));
+}
+
+#[test]
 fn node_selection_opens_a_mode_aware_accessible_inspector() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
     let project = load_project(&root).unwrap();

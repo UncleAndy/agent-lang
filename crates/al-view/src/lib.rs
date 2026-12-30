@@ -559,7 +559,7 @@ button[aria-pressed=true]{border-color:#8fdcd7;background:#22545c}button.node-se
 summary{cursor:pointer;font-size:1.15rem;font-weight:650}.function{margin-left:1rem;background:#1e2e41}.node{padding:.7rem;margin:.5rem 0;background:#24344a;border-left:3px solid #8fdcd7;border-radius:.3rem}#graph-inspector{border:1px solid #62748e;border-radius:.6rem;padding:.7rem 1rem;margin:.8rem 0;background:#182438}#graph-inspector h2{font-size:1rem;margin:.1rem 0 .4rem}
 small{display:block;color:#b7c2d2}.unverified{font-size:.7em;color:#ffd08a;margin-left:.5em}.stale{font-size:.7em;color:#ff9a9a;margin-left:.5em}.technical{display:none;color:#9ed7ee;white-space:pre-wrap;overflow-wrap:anywhere}
 body[data-mode="details"] .technical{display:block}body[data-projection="flow"] .data,body[data-projection="data"] .flow{display:none}
-code{font:14px/1.5 ui-monospace,monospace}ol{padding-left:1.5rem}[hidden]{display:none!important}
+code{font:14px/1.5 ui-monospace,monospace}ol{padding-left:1.5rem}#graph-breadcrumbs ol{display:flex;flex-wrap:wrap;gap:.4rem;list-style:none;padding:0;margin:0}#graph-breadcrumbs button{padding:.25rem .5rem}[hidden]{display:none!important}
 </style></head><body data-mode="prose" data-projection="flow"><header><h1>AgentLang</h1><p>Project overview · choose a module to explore</p></header>
 <nav aria-label="Graph controls"><label class="search">Search <input id="graph-search" type="search" aria-label="Search by title or symbol"></label>
 <span id="search-status" role="status" aria-live="polite"></span>
@@ -569,7 +569,8 @@ code{font:14px/1.5 ui-monospace,monospace}ol{padding-left:1.5rem}[hidden]{displa
 <button type="button" data-set-mode="prose" aria-pressed="true">Explanations only</button>
 <button type="button" data-set-mode="details" aria-pressed="false">Explanations + code and details</button>
 <button type="button" data-set-projection="flow" aria-pressed="true">Flow</button>
-<button type="button" data-set-projection="data" aria-pressed="false">Data</button></nav><main>
+<button type="button" data-set-projection="data" aria-pressed="false">Data</button></nav>
+<nav id="graph-breadcrumbs" aria-label="Navigation breadcrumb"><ol></ol></nav><main>
 <aside id="graph-inspector" aria-labelledby="inspector-heading" aria-live="polite"><h2 id="inspector-heading">Selection</h2>
 <p id="inspector-title">Select a graph block.</p><p id="inspector-rationale"></p>
 <pre id="inspector-technical" class="technical" hidden><code></code></pre></aside>"#,
@@ -604,11 +605,33 @@ for(const button of document.querySelectorAll('button[data-set-mode],button[data
 const upButton=document.getElementById('graph-up');
 const backButton=document.getElementById('graph-back');
 const forwardButton=document.getElementById('graph-forward');
+const breadcrumbs=document.querySelector('#graph-breadcrumbs ol');
 let routeAnchors=[];
 let routeIndex=-1;
+function breadcrumbLabel(target,anchor){
+ if(!target)return 'Stale location';
+ const node=target.matches('[data-node]')?target:target.closest('[data-node]');
+ const nodeButton=node?.querySelector(':scope > button[data-select-node]');
+ if(nodeButton)return nodeButton.textContent.trim();
+ const scope=target.closest('details.function,details.module');
+ return scope?.querySelector(':scope > summary .prose')?.textContent.trim()??'Graph location';
+}
+function updateBreadcrumbs(){
+ breadcrumbs.replaceChildren();
+ routeAnchors.forEach((anchor,index)=>{
+  const item=document.createElement('li');
+  const button=document.createElement('button');
+  button.type='button';
+  button.textContent=breadcrumbLabel(document.getElementById(anchor),anchor);
+  button.disabled=index===routeIndex;
+  button.addEventListener('click',()=>history.go(index-routeIndex));
+  item.append(button);
+  breadcrumbs.append(item);
+ });
+}
 function restoreLocation(anchor){
  const target=document.getElementById(anchor);
- if(!target)return;
+ if(!target){showStaleLocation(anchor);return;}
  for(let parent=target.parentElement;parent;parent=parent.parentElement)
   if(parent instanceof HTMLDetailsElement) parent.open=true;
  selectInspectorFromAnchor(anchor);
@@ -625,6 +648,7 @@ function updateNavigationControls(){
  const upTarget=functionAnchor&&current!==functionAnchor?functionAnchor:moduleAnchor;
  upButton.disabled=!upTarget||upTarget.id===current?.id;
  upButton.dataset.target=upTarget?.id??'';
+ updateBreadcrumbs();
 }
 function replaceCurrentRoute(anchor){
  if(routeIndex<0){routeAnchors=[anchor];routeIndex=0;}
@@ -677,9 +701,16 @@ const inspectorTechnical=document.getElementById('inspector-technical');
 const inspectorCode=inspectorTechnical.querySelector('code');
 let selectedButton=null;
 let selectedScope=null;
+let staleAnchor=null;
 function updateInspector(){
- const hasSelection=Boolean(selectedButton||selectedScope);
+ const hasSelection=Boolean(selectedButton||selectedScope||staleAnchor);
  inspectorTechnical.hidden=!hasSelection||document.body.dataset.mode!=='details';
+ if(staleAnchor){
+  inspectorTitle.textContent='Stale graph location';
+  inspectorRationale.textContent='This location is no longer present in the current graph.';
+  inspectorCode.textContent=staleAnchor;
+  return;
+ }
  if(selectedButton){
   const node=selectedButton.closest('[data-node]');
   inspectorTitle.textContent=selectedButton.textContent.trim();
@@ -702,9 +733,18 @@ function updateInspector(){
  inspectorRationale.textContent='';
  inspectorCode.textContent='';
 }
+function showStaleLocation(anchor){
+ selectedButton=null;
+ selectedScope=null;
+ staleAnchor=anchor;
+ for(const peer of document.querySelectorAll('button[data-select-node]'))
+  peer.setAttribute('aria-pressed','false');
+ updateInspector();
+}
 function selectScope(scope){
  selectedButton=null;
  selectedScope=scope;
+ staleAnchor=null;
  for(const peer of document.querySelectorAll('button[data-select-node]'))
   peer.setAttribute('aria-pressed','false');
  updateInspector();
@@ -714,6 +754,7 @@ function selectModule(moduleScope){selectScope(moduleScope);}
 function selectNode(button){
  selectedButton=button;
  selectedScope=null;
+ staleAnchor=null;
  for(const peer of document.querySelectorAll('button[data-select-node]'))
   peer.setAttribute('aria-pressed',String(peer===button));
  updateInspector();
@@ -723,7 +764,7 @@ function selectInspectorFromAnchor(anchor){
  if(!target)return;
  const nodeContainer=target.matches('[data-node]')?target:target.closest('[data-node]');
  const nodeButton=nodeContainer?.querySelector(':scope > button[data-select-node]');
- if(nodeButton){selectedButton=nodeButton;selectedScope=null;}
+ if(nodeButton){selectedButton=nodeButton;selectedScope=null;staleAnchor=null;}
  else{
   const functionScope=target.closest('details.function');
   const moduleScope=target.closest('details.module');
