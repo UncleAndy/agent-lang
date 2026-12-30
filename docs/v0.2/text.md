@@ -84,6 +84,8 @@ to = "publish/@visible_check"
 
 The loader applies an exact `from` → `to` mapping to note targets in memory only; it does not rewrite the sidecar or infer a nearby target. Duplicate sources, empty paths and no-op mappings are invalid. A destination that does not exist remains an orphan warning. The mapped note still needs a current semantic revision before it is considered verified.
 
+`al notes diff CURRENT.hum PROPOSED.hum` prints a read-only line diff between two caller-supplied files. It does not generate explanations, validate anchors, merge the proposal or rewrite either file. After reviewing and applying a proposal, run `al notes check` against its project.
+
 ## What counts as evidence
 
 The proof-of-concept exercise is an **example implementation of an HTTP server with a guestbook**. Build the same application graph against both database targets. Verify its behavior through a browser, then use the graph to explain which rule controls visibility. Keep the engine comparison, human navigation exercise, agent editing trial and cross-language provider experiment as separate results. This is an acceptance scenario, not a claim that a server or editor is available.

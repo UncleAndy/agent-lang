@@ -1,10 +1,11 @@
 use std::path::Path;
 use std::process::ExitCode;
 
+mod notes_diff;
 mod patch_changes;
 mod patch_transaction;
 
-const HELP: &str = "AgentLang 0.1 development tool\nUsage: al <command>\nCommands:\n  modules [PATH]  List modules in an AgentLang project\n  check [PATH]    Check an AgentLang project\n  revisions [--json] [PATH]  Print project-aware semantic revisions\n  patch --dry-run|--stage --old OLD --new NEW [--base-revision REV] [PATH]\n  patch --dry-run|--stage --edits EDITS.json [--base-revision REV] [PATH]\n  patch --publish STAGE_ID [--allow-protected] [PATH]\n  patch --recover [--json] [PATH]\n  callers [PATH] MODULE::FUNCTION  List direct call sites\n  impact [PATH] MODULE::FUNCTION   List transitive dependents\n  describe [PATH] MODULE::FUNCTION  Show a function and its nodes\n  graph [PATH] [MODULE::FUNCTION]   Show project or function graph edges\n  notes check [--strict] [PATH]   Validate human notes\n  view --export PATH OUTPUT       Export a local graph page\nOptions:\n  --json       Print JSON\n";
+const HELP: &str = "AgentLang 0.1 development tool\nUsage: al <command>\nCommands:\n  modules [PATH]  List modules in an AgentLang project\n  check [PATH]    Check an AgentLang project\n  revisions [--json] [PATH]  Print project-aware semantic revisions\n  patch --dry-run|--stage --old OLD --new NEW [--base-revision REV] [PATH]\n  patch --dry-run|--stage --edits EDITS.json [--base-revision REV] [PATH]\n  patch --publish STAGE_ID [--allow-protected] [PATH]\n  patch --recover [--json] [PATH]\n  callers [PATH] MODULE::FUNCTION  List direct call sites\n  impact [PATH] MODULE::FUNCTION   List transitive dependents\n  describe [PATH] MODULE::FUNCTION  Show a function and its nodes\n  graph [PATH] [MODULE::FUNCTION]   Show project or function graph edges\n  notes check [--strict] [--json] [PATH]  Validate human notes\n  notes diff CURRENT.hum PROPOSED.hum  Compare note files without editing them\n  view --export PATH OUTPUT       Export a local graph page\nOptions:\n  --json       Print JSON\n";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -361,8 +362,13 @@ fn graph_json(body: &al_core::FunctionBody, target: &str) -> serde_json::Value {
 }
 
 fn run_notes(args: Vec<String>) -> ExitCode {
+    if args.first().is_some_and(|subcommand| subcommand == "diff") {
+        return run_notes_diff(args.into_iter().skip(1).collect());
+    }
     if args.first().is_none_or(|subcommand| subcommand != "check") {
-        eprintln!("usage: al notes check [--strict] [--json] [PATH]");
+        eprintln!(
+            "usage: al notes check [--strict] [--json] [PATH] | notes diff CURRENT.hum PROPOSED.hum"
+        );
         return ExitCode::from(2);
     }
     let mut strict = false;
@@ -415,6 +421,31 @@ fn run_notes(args: Vec<String>) -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
+}
+
+fn run_notes_diff(args: Vec<String>) -> ExitCode {
+    if args.len() != 2 {
+        eprintln!("usage: al notes diff CURRENT.hum PROPOSED.hum");
+        return ExitCode::from(2);
+    }
+    let current = match std::fs::read_to_string(&args[0]) {
+        Ok(text) => text,
+        Err(error) => return note_read_error(&args[0], error),
+    };
+    let proposed = match std::fs::read_to_string(&args[1]) {
+        Ok(text) => text,
+        Err(error) => return note_read_error(&args[1], error),
+    };
+    print!(
+        "{}",
+        notes_diff::render(&args[0], &current, &args[1], &proposed)
+    );
+    ExitCode::SUCCESS
+}
+
+fn note_read_error(path: &str, error: std::io::Error) -> ExitCode {
+    eprintln!("cannot read note file {path:?}: {error}");
+    ExitCode::FAILURE
 }
 
 fn run_view(args: Vec<String>) -> ExitCode {

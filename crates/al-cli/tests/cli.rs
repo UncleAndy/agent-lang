@@ -12,6 +12,7 @@ fn interface() {
     let help_text = String::from_utf8(help.stdout).unwrap();
     assert!(help_text.contains("check"));
     assert!(help_text.contains("--edits EDITS.json"));
+    assert!(help_text.contains("notes diff CURRENT.hum PROPOSED.hum"));
     let version = al(&["--version"]);
     assert!(version.status.success());
     assert!(
@@ -106,6 +107,68 @@ fn strict_notes_check_rejects_orphan_without_changing_semantic_check() {
     let notes = al(&["notes", "check", "--strict", path]);
     assert!(!notes.status.success());
     assert!(String::from_utf8_lossy(&notes.stderr).contains("orphan"));
+}
+
+#[test]
+fn notes_diff_shows_proposal_without_modifying_either_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let current = dir.path().join("current.hum");
+    let proposed = dir.path().join("proposed.hum");
+    let current_text = "version = 1\nmodule = \"a\"\n[[note]]\ntitle = \"Existing title\"\n";
+    let proposed_text = "version = 1\nmodule = \"a\"\n[[note]]\ntitle = \"Proposed title\"\n";
+    std::fs::write(&current, current_text).unwrap();
+    std::fs::write(&proposed, proposed_text).unwrap();
+
+    let output = al(&[
+        "notes",
+        "diff",
+        current.to_str().unwrap(),
+        proposed.to_str().unwrap(),
+    ]);
+
+    assert!(output.status.success(), "{:?}", output);
+    let diff = String::from_utf8(output.stdout).unwrap();
+    assert!(diff.contains("-title = \"Existing title\""), "{diff}");
+    assert!(diff.contains("+title = \"Proposed title\""), "{diff}");
+    assert_eq!(std::fs::read_to_string(current).unwrap(), current_text);
+    assert_eq!(std::fs::read_to_string(proposed).unwrap(), proposed_text);
+}
+
+#[test]
+fn notes_diff_reports_identical_proposal() {
+    let dir = tempfile::tempdir().unwrap();
+    let current = dir.path().join("current.hum");
+    let proposed = dir.path().join("proposed.hum");
+    std::fs::write(&current, "version = 1\nmodule = \"a\"\n").unwrap();
+    std::fs::write(&proposed, "version = 1\nmodule = \"a\"\n").unwrap();
+
+    let output = al(&[
+        "notes",
+        "diff",
+        current.to_str().unwrap(),
+        proposed.to_str().unwrap(),
+    ]);
+
+    assert!(output.status.success(), "{:?}", output);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("No changes"));
+}
+
+#[test]
+fn notes_diff_reports_missing_proposal() {
+    let dir = tempfile::tempdir().unwrap();
+    let current = dir.path().join("current.hum");
+    let missing = dir.path().join("missing.hum");
+    std::fs::write(&current, "version = 1\n").unwrap();
+
+    let output = al(&[
+        "notes",
+        "diff",
+        current.to_str().unwrap(),
+        missing.to_str().unwrap(),
+    ]);
+
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("missing.hum"));
 }
 
 #[test]
