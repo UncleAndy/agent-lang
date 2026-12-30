@@ -84,6 +84,49 @@ fn flow_orders_producer_before_consumer_even_when_text_is_reversed() {
 }
 
 #[test]
+fn exported_edges_match_snapshot_kinds_and_endpoints_for_every_example() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1/examples");
+    for name in ["alerts.al", "euclid.al", "order.al", "peak.al"] {
+        assert_project_edges_exported(&examples.join(name));
+    }
+    assert_project_edges_exported(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts"),
+    );
+}
+
+fn assert_project_edges_exported(path: &Path) {
+    let project = load_project(path).unwrap();
+    let snapshot = project_snapshot(&project).unwrap();
+    let html = render_project(&project, &load_notes(&project).unwrap());
+    assert!(!snapshot.edges.is_empty());
+    for edge in &snapshot.edges {
+        assert_edge_exported(&html, edge);
+    }
+}
+
+fn assert_edge_exported(html: &str, edge: &al_core::SnapshotEdge) {
+    let function = format!("{}::{}", edge.function.module_path, edge.function.function);
+    let marker = format!(
+        "<li class=\"edge\" data-edge-kind=\"{}\" data-function=\"{}\" data-from=\"{}\" data-to=\"{}\">",
+        edge_kind_name(edge.kind),
+        escaped_for_test(&function),
+        escaped_for_test(&edge.from),
+        escaped_for_test(&edge.to)
+    );
+    assert_eq!(html.matches(&marker).count(), 1, "{marker}");
+}
+
+fn edge_kind_name(kind: al_core::SnapshotEdgeKind) -> &'static str {
+    match kind {
+        al_core::SnapshotEdgeKind::Data => "data",
+        al_core::SnapshotEdgeKind::Completion => "completion",
+        al_core::SnapshotEdgeKind::ReturnBarrier => "return-barrier",
+        al_core::SnapshotEdgeKind::Invocation => "invocation",
+        al_core::SnapshotEdgeKind::Callback => "callback",
+    }
+}
+
+#[test]
 fn flow_projection_shows_return_barrier_after_its_last_node() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
     let project = load_project(&root).unwrap();

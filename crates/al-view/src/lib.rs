@@ -1,6 +1,6 @@
 use al_core::{
     FunctionAddress, FunctionBody, GraphNode, Module, PortAddress, PortKind, PortOwner, Project,
-    ProjectSnapshot,
+    ProjectSnapshot, SnapshotEdgeKind,
 };
 use al_hum::Note;
 use std::collections::HashSet;
@@ -138,6 +138,42 @@ fn function_ports_html(html: &mut String, snapshot: &ProjectSnapshot, function: 
     html.push_str("</ul>");
 }
 
+fn edge_kind_name(kind: SnapshotEdgeKind) -> &'static str {
+    match kind {
+        SnapshotEdgeKind::Data => "data",
+        SnapshotEdgeKind::Completion => "completion",
+        SnapshotEdgeKind::ReturnBarrier => "return-barrier",
+        SnapshotEdgeKind::Invocation => "invocation",
+        SnapshotEdgeKind::Callback => "callback",
+    }
+}
+
+fn edges_html(html: &mut String, snapshot: &ProjectSnapshot, function: &FunctionAddress) {
+    html.push_str("<ul class=\"edges technical\" aria-label=\"Graph edges\">");
+    for edge in snapshot
+        .edges
+        .iter()
+        .filter(|edge| &edge.function == function)
+    {
+        edge_html(html, function, edge);
+    }
+    html.push_str("</ul>");
+}
+
+fn edge_html(html: &mut String, function: &FunctionAddress, edge: &al_core::SnapshotEdge) {
+    let function_id = format!("{}::{}", function.module_path, function.function);
+    let kind = edge_kind_name(edge.kind);
+    let _ = write!(
+        html,
+        "<li class=\"edge\" data-edge-kind=\"{kind}\" data-function=\"{}\" data-from=\"{}\" data-to=\"{}\">{kind}: {} → {}</li>",
+        escaped(&function_id),
+        escaped(&edge.from),
+        escaped(&edge.to),
+        escaped(&edge.from),
+        escaped(&edge.to)
+    );
+}
+
 fn callback_slots_html(html: &mut String, snapshot: &ProjectSnapshot, function: &FunctionAddress) {
     for slot in snapshot
         .callback_slots
@@ -216,7 +252,9 @@ fn function_html(html: &mut String, module: &Module, snapshot: &ProjectSnapshot,
                     escaped(&node.after.join(", "))
                 );
             }
-            html.push_str("</ol></div>");
+            html.push_str("</ol>");
+            edges_html(html, snapshot, &address);
+            html.push_str("</div>");
         }
         callback_slots_html(html, snapshot, &address);
         function_ports_html(html, snapshot, &address);
