@@ -2,7 +2,7 @@
 
 **Accepted 0.2 design; implementation incomplete.** One AgentLang program can contain subgraphs that run in different places. Each subgraph has an **Execution Domain**: the rules that determine which operations it may use, what its values mean and how it exchanges them with the rest of the program. A backend translates a checked subgraph for a particular target. A provider supplies a specific external operation or connection. These are three different decisions.
 
-This accepted design extends the [0.1 core](../v0.1/language.md), [text format](../v0.1/text.md), [provider model](../v0.1/providers.md) and [review workflow](../v0.1/workflow.md). The 0.1 grammar and examples remain the compatibility baseline. New domain rules take precedence for 0.2. The [accepted 0.2 grammar](agentlang.lark) defines the domain clause; the [text and review guide](text.md) gives examples. The [relational specification](relational.md) defines requirements for the first specialized domain, which is not implemented yet.
+This accepted design extends the [0.1 core](../v0.1/language.md), [text format](../v0.1/text.md), [provider model](../v0.1/providers.md) and [review workflow](../v0.1/workflow.md). The 0.1 grammar and examples remain the compatibility baseline. New domain rules take precedence for 0.2. The [accepted 0.2 grammar](agentlang.lark) defines the domain clause; the [text and review guide](text.md) gives examples. The [relational specification](relational.md) defines requirements for the first specialized domain, which is not implemented yet. A proposed scalar result boundary is documented separately and remains non-normative pending approval: [scalar-boundary proposal](scalar-boundary-proposal.md).
 
 ## 1. A single program, more than one backend
 
