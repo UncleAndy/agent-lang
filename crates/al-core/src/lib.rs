@@ -2222,7 +2222,7 @@ fn check_callee_effects(
     module: &Module,
     body: &FunctionBody,
     callee: &str,
-    line: usize,
+    node: &GraphNode,
 ) -> Result<(), Error> {
     let Some(signature) = find_callback(modules, module, callee) else {
         return Ok(());
@@ -2244,12 +2244,23 @@ fn check_callee_effects(
     for effect in &signature.effects {
         let required = qualified_effect(callee_module, effect);
         if !allowed.contains(&required) {
-            return Err(Error::Semantic(format!(
-                "{}:{}: undeclared effect {required} from {callee} in {}",
-                module.path.display(),
-                line,
-                body.function
-            )));
+            return Err(Error::Diagnostic(Box::new(Diagnostic {
+                reason_code: "AL3006".into(),
+                message: format!(
+                    "undeclared effect {required} from {callee} in {}",
+                    body.function
+                ),
+                primary: DiagnosticLocation {
+                    path: module.path.clone(),
+                    span: node.source_span.clone(),
+                },
+                symbol_path: Some(format!("{}::{}", module.name, body.function)),
+                node_id: Some(node.id.clone()),
+                related: vec![DiagnosticLocation {
+                    path: callee_module.path.clone(),
+                    span: signature.source_span.clone(),
+                }],
+            })));
         }
     }
     Ok(())
@@ -2319,16 +2330,23 @@ fn validate_effect_order(
                     if first_resource == second_resource
                         && (first_mode != "read" || second_mode != "read")
                     {
-                        return Err(Error::Semantic(format!(
-                            "{}:{}: unordered conflicting effects between @{} and @{} in {}: {} versus {}",
-                            module.path.display(),
-                            right.line,
-                            left.id,
-                            right.id,
-                            body.function,
-                            first,
-                            second
-                        )));
+                        return Err(Error::Diagnostic(Box::new(Diagnostic {
+                            reason_code: "AL3005".into(),
+                            message: format!(
+                                "unordered conflicting effects between @{} and @{} in {}: {} versus {}",
+                                left.id, right.id, body.function, first, second
+                            ),
+                            primary: DiagnosticLocation {
+                                path: module.path.clone(),
+                                span: right.source_span.clone(),
+                            },
+                            symbol_path: Some(format!("{}::{}", module.name, body.function)),
+                            node_id: Some(right.id.clone()),
+                            related: vec![DiagnosticLocation {
+                                path: module.path.clone(),
+                                span: left.source_span.clone(),
+                            }],
+                        })));
                     }
                 }
             }
@@ -2421,62 +2439,175 @@ fn validate_result_consumption(
     Ok(())
 }
 
-fn validate_call_cycles(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
-    let mut calls = BTreeMap::<String, Vec<String>>::new();
+#[derive(Debug, Clone)]
+struct CallCycleEdge {
+    target: String,
+    location: DiagnosticLocation,
+    node_id: Option<String>,
+}
+
+struct CallCycleContext<'a> {
+    modules: &'a BTreeMap<String, Module>,
+    module: &'a Module,
+    caller: &'a str,
+}
+
+fn call_cycle_edge(
+    context: &CallCycleContext<'_>,
+    callee: &str,
+    node: &GraphNode,
+) -> Option<CallCycleEdge> {
+    let target = if callee.contains("::") {
+        callee.to_owned()
+    } else {
+        format!("{}::{callee}", context.module.name)
+    };
+    let (path, name) = target.rsplit_once("::")?;
+    let is_function = context.modules.get(path).is_some_and(|target_module| {
+        target_module
+            .bodies
+            .iter()
+            .any(|body| body.function == name)
+    });
+    is_function.then(|| CallCycleEdge {
+        target,
+        location: DiagnosticLocation {
+            path: context.module.path.clone(),
+            span: node.source_span.clone(),
+        },
+        node_id: Some(node.id.clone()),
+    })
+}
+
+fn add_call_cycle_edge(
+    calls: &mut BTreeMap<String, Vec<CallCycleEdge>>,
+    context: &CallCycleContext<'_>,
+    callee: &str,
+    node: &GraphNode,
+) {
+    let Some(edge) = call_cycle_edge(context, callee, node) else {
+        return;
+    };
+    let edges = calls.entry(context.caller.to_owned()).or_default();
+    if !edges.iter().any(|existing| {
+        existing.target == edge.target
+            && existing.location == edge.location
+            && existing.node_id == edge.node_id
+    }) {
+        edges.push(edge);
+    }
+}
+
+fn collect_call_cycle_edges(
+    calls: &mut BTreeMap<String, Vec<CallCycleEdge>>,
+    context: &CallCycleContext<'_>,
+    node: &GraphNode,
+) {
+    add_call_cycle_edge(calls, context, &node.callee, node);
+    for callback in &node.callbacks {
+        add_call_cycle_edge(calls, context, callback, node);
+    }
+    for nested in node
+        .argument_calls
+        .iter()
+        .flatten()
+        .chain(&node.nested_calls)
+    {
+        collect_call_cycle_edges(calls, context, nested);
+    }
+}
+
+fn call_cycle_graph(modules: &BTreeMap<String, Module>) -> BTreeMap<String, Vec<CallCycleEdge>> {
+    let mut calls = BTreeMap::<String, Vec<CallCycleEdge>>::new();
     for module in modules.values() {
         for body in &module.bodies {
             let caller = format!("{}::{}", module.name, body.function);
-            let targets = calls.entry(caller).or_default();
-            let body_calls = body
+            let context = CallCycleContext {
+                modules,
+                module,
+                caller: &caller,
+            };
+            for node in body
                 .nodes
                 .iter()
-                .flat_map(|node| {
-                    std::iter::once(&node.callee)
-                        .chain(&node.callbacks)
-                        .chain(node.nested_calls.iter().map(|nested| &nested.callee))
-                })
-                .chain(body.return_calls.iter().map(|nested| &nested.callee))
-                .chain(body.return_call.iter().map(|nested| &nested.callee));
-            for callee in body_calls {
-                let target = if callee.contains("::") {
-                    callee.clone()
-                } else {
-                    format!("{}::{callee}", module.name)
-                };
-                if let Some((path, name)) = target.rsplit_once("::")
-                    && modules.get(path).is_some_and(|module| {
-                        module.bodies.iter().any(|body| body.function == name)
-                    })
-                {
-                    targets.push(target);
-                }
+                .chain(body.return_call.iter())
+                .chain(&body.return_calls)
+            {
+                collect_call_cycle_edges(&mut calls, &context, node);
             }
         }
     }
+    calls
+}
+
+fn find_call_cycle(
+    start: &str,
+    calls: &BTreeMap<String, Vec<CallCycleEdge>>,
+) -> Option<(Vec<String>, CallCycleEdge, Option<CallCycleEdge>)> {
+    let mut pending = vec![(vec![start.to_owned()], Vec::<CallCycleEdge>::new())];
+    let mut seen = HashSet::new();
+    while let Some((path, path_edges)) = pending.pop() {
+        let last = path.last().expect("nonempty call path");
+        if !seen.insert(last.clone()) {
+            continue;
+        }
+        for edge in calls.get(last).into_iter().flatten() {
+            if edge.target == start {
+                let mut cycle = path.clone();
+                cycle.push(start.to_owned());
+                let primary = path_edges.first().cloned().unwrap_or_else(|| edge.clone());
+                let related = (!path_edges.is_empty()).then(|| edge.clone());
+                return Some((cycle, primary, related));
+            }
+            let mut extended_path = path.clone();
+            extended_path.push(edge.target.clone());
+            let mut extended_edges = path_edges.clone();
+            extended_edges.push(edge.clone());
+            pending.push((extended_path, extended_edges));
+        }
+    }
+    None
+}
+
+fn call_cycle_diagnostic(
+    start: &str,
+    cycle: &[String],
+    primary: CallCycleEdge,
+    related: Option<CallCycleEdge>,
+) -> Diagnostic {
+    Diagnostic {
+        reason_code: "AL3003".into(),
+        message: format!("recursive call cycle: {}", cycle.join(" -> ")),
+        primary: primary.location,
+        symbol_path: Some(start.to_owned()),
+        node_id: primary.node_id,
+        related: related.map(|edge| vec![edge.location]).unwrap_or_default(),
+    }
+}
+
+fn validate_call_cycles(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
+    let calls = call_cycle_graph(modules);
     for start in calls.keys() {
-        let mut pending = vec![vec![start.clone()]];
-        let mut seen = HashSet::new();
-        while let Some(path) = pending.pop() {
-            let last = path.last().expect("nonempty call path");
-            if !seen.insert(last.clone()) {
-                continue;
-            }
-            for target in calls.get(last).into_iter().flatten() {
-                if target == start {
-                    let mut cycle = path.clone();
-                    cycle.push(start.clone());
-                    return Err(Error::Semantic(format!(
-                        "recursive call cycle: {}",
-                        cycle.join(" -> ")
-                    )));
-                }
-                let mut extended = path.clone();
-                extended.push(target.clone());
-                pending.push(extended);
-            }
+        if let Some((cycle, primary, related)) = find_call_cycle(start, &calls) {
+            return Err(Error::Diagnostic(Box::new(call_cycle_diagnostic(
+                start, &cycle, primary, related,
+            ))));
         }
     }
     Ok(())
+}
+
+fn record_type_location(modules: &BTreeMap<String, Module>, symbol: &str) -> DiagnosticLocation {
+    let (module_name, type_name) = symbol.rsplit_once("::").expect("qualified record name");
+    let module = modules.get(module_name).expect("record module exists");
+    DiagnosticLocation {
+        path: module.path.clone(),
+        span: module
+            .type_spans
+            .get(type_name)
+            .expect("record declaration span exists")
+            .clone(),
+    }
 }
 
 fn validate_record_type_cycles(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
@@ -2507,10 +2638,20 @@ fn validate_record_type_cycles(modules: &BTreeMap<String, Module>) -> Result<(),
     let mut stack = Vec::new();
     for record in graph.keys() {
         if let Some(cycle) = record_type_cycle(record, &graph, &mut states, &mut stack) {
-            return Err(Error::Semantic(format!(
-                "recursive type cycle: {}",
-                cycle.join(" -> ")
-            )));
+            let first = cycle.first().expect("type cycle is nonempty");
+            let related = cycle
+                .get(1)
+                .filter(|second| *second != first)
+                .map(|second| vec![record_type_location(modules, second)])
+                .unwrap_or_default();
+            return Err(Error::Diagnostic(Box::new(Diagnostic {
+                reason_code: "AL3004".into(),
+                message: format!("recursive type cycle: {}", cycle.join(" -> ")),
+                primary: record_type_location(modules, first),
+                symbol_path: Some(first.clone()),
+                node_id: None,
+                related,
+            })));
         }
     }
     Ok(())
@@ -2650,9 +2791,9 @@ fn validate_semantics(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
                         validate_value_reference(module, body, &ids, reference, node.line)?;
                         projected_value_type(modules, module, body, reference)?;
                     }
-                    check_callee_effects(modules, module, body, &node.callee, node.line)?;
+                    check_callee_effects(modules, module, body, &node.callee, node)?;
                     for callback in &node.callbacks {
-                        check_callee_effects(modules, module, body, callback, node.line)?;
+                        check_callee_effects(modules, module, body, callback, node)?;
                     }
                     if !node.callee.starts_with("core::") {
                         validate_enum_constructor(modules, module, body, node)?;
