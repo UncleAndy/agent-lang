@@ -3718,6 +3718,50 @@ fn body_call_nodes(body: &FunctionBody) -> Vec<&GraphNode> {
     calls
 }
 
+fn boolean_field_projection(expression: &str) -> Option<(&str, &str)> {
+    let mut parts = expression.split('.');
+    let parameter = parts.next()?;
+    let field = parts.next()?;
+    (!parameter.is_empty() && !field.is_empty() && parts.next().is_none())
+        .then_some((parameter, field))
+}
+
+fn is_relationally_specializable_boolean_projection(
+    modules: &BTreeMap<String, Module>,
+    caller_module: &Module,
+    target_module: &Module,
+    signature: &Signature,
+    body: &FunctionBody,
+) -> bool {
+    if caller_module.language != "0.2"
+        || target_module.language != "0.2"
+        || body.domain.is_some()
+        || !signature.pure
+        || !signature.effects.is_empty()
+        || canonical_type(modules, &target_module.name, &signature.returns) != "Bool"
+        || !body.nodes.is_empty()
+        || body.return_call.is_some()
+        || !body.return_calls.is_empty()
+        || target_module
+            .contracts
+            .iter()
+            .any(|contract| contract.owner == signature.name)
+        || body.parameters.len() != 1
+        || body.parameter_types.len() != 1
+    {
+        return false;
+    }
+    let expression = body.return_expression.trim().trim_matches(['(', ')']);
+    let Some((parameter, _)) = boolean_field_projection(expression) else {
+        return false;
+    };
+    body.parameters[0] == parameter
+        && projected_value_type(modules, target_module, body, expression)
+            .ok()
+            .flatten()
+            .is_some_and(|ty| canonical_type(modules, &target_module.name, &ty) == "Bool")
+}
+
 fn validate_cross_domain_boundaries(modules: &BTreeMap<String, Module>) -> Result<(), Error> {
     for module in modules.values() {
         for body in &module.bodies {
@@ -3755,6 +3799,13 @@ fn validate_cross_domain_boundaries(modules: &BTreeMap<String, Module>) -> Resul
                     let target_domain = body_execution_domain(target_module, target_body);
                     if caller_domain == ExecutionDomain::Relational
                         && target_domain == ExecutionDomain::Compute
+                        && !is_relationally_specializable_boolean_projection(
+                            modules,
+                            module,
+                            target_module,
+                            signature,
+                            target_body,
+                        )
                     {
                         return Err(Error::Diagnostic(Box::new(Diagnostic {
                             reason_code: "AL4003".into(),
@@ -3847,9 +3898,29 @@ pub fn project_snapshot(project: &Project) -> Result<ProjectSnapshot, Error> {
     index_project_declarations(project, &mut snapshot);
     index_type_dependencies(project, &mut snapshot);
     index_project_bodies(project, &mut snapshot)?;
+    index_domain_specializations(&mut snapshot);
     index_domain_transfers(project, &mut snapshot);
     propagate_region_effects(&mut snapshot);
     Ok(snapshot)
+}
+
+fn index_domain_specializations(snapshot: &mut ProjectSnapshot) {
+    let targets = snapshot
+        .execution
+        .call_sites
+        .iter()
+        .filter(|call| call.domain == ExecutionDomain::Relational)
+        .filter_map(|call| call.target_region.clone())
+        .collect::<BTreeSet<_>>();
+    for target in targets {
+        if let Some(region) = snapshot.execution.regions.get_mut(&target)
+            && region.domain == ExecutionDomain::Compute
+        {
+            region
+                .domain_constraints
+                .insert(ExecutionDomain::Relational);
+        }
+    }
 }
 
 fn index_domain_transfers(project: &Project, snapshot: &mut ProjectSnapshot) {

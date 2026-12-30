@@ -139,6 +139,121 @@ fn version_02_domain_annotations_are_retained_in_execution_regions() {
 }
 
 #[test]
+fn version_02_relational_caller_specializes_pure_boolean_field_predicate() {
+    let dir = fixture();
+    fs::write(
+        dir.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.2\"\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/model.al"),
+        "agentlang 0.2;\nmodule model;\nrecord Entry { published: Bool }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/rules.al"),
+        "agentlang 0.2;\nmodule rules;\nfn is_published(entry: model::Entry) -> Bool !pure { return entry.published; }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/query.al"),
+        "agentlang 0.2;\nmodule query;\nfn predicate(entry: model::Entry) -> Bool !pure domain relational { @visible: Bool = rules::is_published(entry); return @visible; }\nfn local(entry: model::Entry) -> Bool !pure { @visible: Bool = rules::is_published(entry); return @visible; }\n",
+    )
+    .unwrap();
+
+    let project = load_project(dir.path()).unwrap();
+    let snapshot = project_snapshot(&project).unwrap();
+    let predicate = snapshot
+        .execution
+        .regions
+        .values()
+        .find(|region| region.address.function.function == "is_published")
+        .unwrap();
+    assert_eq!(predicate.domain, ExecutionDomain::Compute);
+    assert_eq!(
+        predicate.domain_constraints,
+        [ExecutionDomain::Compute, ExecutionDomain::Relational].into()
+    );
+    assert!(snapshot.execution.call_sites.iter().any(|call| {
+        call.call_site.function.function == "predicate"
+            && call.callee == "rules::is_published"
+            && call.domain == ExecutionDomain::Relational
+            && call
+                .target_region
+                .as_ref()
+                .is_some_and(|region| region.function.function == "is_published")
+    }));
+    assert!(snapshot.execution.call_sites.iter().any(|call| {
+        call.call_site.function.function == "local"
+            && call.callee == "rules::is_published"
+            && call.domain == ExecutionDomain::Compute
+    }));
+}
+
+#[test]
+fn version_02_explicit_compute_helper_is_not_specialized_for_relational_caller() {
+    let dir = fixture();
+    fs::write(
+        dir.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.2\"\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/model.al"),
+        "agentlang 0.2;\nmodule model;\nrecord Entry { published: Bool }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/rules.al"),
+        "agentlang 0.2;\nmodule rules;\nfn is_published(entry: model::Entry) -> Bool !pure domain compute { return entry.published; }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/query.al"),
+        "agentlang 0.2;\nmodule query;\nfn predicate(entry: model::Entry) -> Bool !pure domain relational { @visible: Bool = rules::is_published(entry); return @visible; }\n",
+    )
+    .unwrap();
+
+    let error = load_project(dir.path()).unwrap_err();
+    assert!(
+        error.to_string().contains("AL4003"),
+        "unexpected error: {error}"
+    );
+}
+
+#[test]
+fn version_02_contract_bearing_helper_is_not_relationally_specialized() {
+    let dir = fixture();
+    fs::write(
+        dir.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.2\"\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/model.al"),
+        "agentlang 0.2;\nmodule model;\nrecord Entry { published: Bool }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/rules.al"),
+        "agentlang 0.2;\nmodule rules;\nfn is_published(entry: model::Entry) -> Bool !pure requires entry.published; { return entry.published; }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("src/query.al"),
+        "agentlang 0.2;\nmodule query;\nfn predicate(entry: model::Entry) -> Bool !pure domain relational { @visible: Bool = rules::is_published(entry); return @visible; }\n",
+    )
+    .unwrap();
+
+    let error = load_project(dir.path()).unwrap_err();
+    assert!(
+        error.to_string().contains("AL4003"),
+        "unexpected error: {error}"
+    );
+}
+
+#[test]
 fn version_02_unannotated_functions_default_to_compute() {
     let dir = fixture();
     fs::write(
