@@ -1509,6 +1509,51 @@ fn checked_arithmetic_accepts_projected_u64_field() {
 }
 
 #[test]
+fn direct_call_accepts_nested_record_constructor_argument() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nrecord Item { value: U64 }\nfn keep(item: Item) -> Item !pure { return item; }\nfn run() -> Item !pure { @item: Item = keep(Item(core::add(1u64, 2u64))); return @item; }\n",
+    )
+    .unwrap();
+    load_project(dir.path()).unwrap();
+}
+
+#[test]
+fn direct_call_accepts_nested_result_injection_argument() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn keep(value: Result<U64, Unit>) -> Result<U64, Unit> !pure { return value; }\nfn run() -> Result<U64, Unit> !pure { @value: Result<U64, Unit> = keep(core::ok(1u64)); return @value; }\n",
+    )
+    .unwrap();
+    load_project(dir.path()).unwrap();
+}
+
+#[test]
+fn direct_call_rejects_nested_record_constructor_argument_type() {
+    let dir = fixture();
+    write_manifest(dir.path(), "\"src\"", None);
+    fs::write(
+        dir.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nrecord Item { value: U64 }\nfn keep(item: Item) -> Item !pure { return item; }\nfn run() -> Item !pure { @item: Item = keep(Item(\"wrong\")); return @item; }\n",
+    )
+    .unwrap();
+    let error = load_project(dir.path()).unwrap_err();
+    let diagnostic = error
+        .diagnostic()
+        .expect("structured nested constructor diagnostic");
+    assert_eq!(diagnostic.reason_code, "AL3001");
+    assert!(
+        diagnostic
+            .message
+            .contains("type mismatch for record constructor Item")
+    );
+}
+
+#[test]
 fn return_rejects_mismatched_nested_core_expression_type() {
     let dir = fixture();
     write_manifest(dir.path(), "\"src\"", None);

@@ -1778,11 +1778,35 @@ fn infer_node_argument_calls(
     node: &GraphNode,
     actual: &mut [Option<String>],
 ) -> Result<(), Error> {
+    infer_node_argument_calls_with_expected(modules, module, body, node, actual, None)
+}
+
+fn infer_node_argument_calls_with_expected(
+    modules: &BTreeMap<String, Module>,
+    module: &Module,
+    body: &FunctionBody,
+    node: &GraphNode,
+    actual: &mut [Option<String>],
+    expected_types: Option<&[String]>,
+) -> Result<(), Error> {
     for (index, nested) in node.argument_calls.iter().enumerate() {
         if actual.get(index).is_some_and(Option::is_none)
             && let Some(nested) = nested
         {
-            actual[index] = infer_expression_type(modules, module, body, nested)?;
+            actual[index] =
+                if let Some(expected) = expected_types.and_then(|types| types.get(index)) {
+                    infer_return_expression_type(
+                        ReturnExpressionContext {
+                            modules,
+                            module,
+                            body,
+                            expected,
+                        },
+                        nested,
+                    )?
+                } else {
+                    infer_expression_type(modules, module, body, nested)?
+                };
         }
     }
     Ok(())
@@ -1794,14 +1818,26 @@ fn infer_expression_type(
     body: &FunctionBody,
     expression: &GraphNode,
 ) -> Result<Option<String>, Error> {
+    let expected_types = find_callback(modules, module, &expression.callee).map(|signature| {
+        let origin = expression
+            .callee
+            .rsplit_once("::")
+            .map_or(module.name.as_str(), |(path, _)| path);
+        signature
+            .arg_types
+            .iter()
+            .map(|expected| canonical_type(modules, origin, expected))
+            .collect::<Vec<_>>()
+    });
     let mut actual = node_argument_types(modules, module, body, expression)?;
-    for (index, nested) in expression.argument_calls.iter().enumerate() {
-        if actual.get(index).is_some_and(Option::is_none)
-            && let Some(nested) = nested
-        {
-            actual[index] = infer_expression_type(modules, module, body, nested)?;
-        }
-    }
+    infer_node_argument_calls_with_expected(
+        modules,
+        module,
+        body,
+        expression,
+        &mut actual,
+        expected_types.as_deref(),
+    )?;
     let callee = expression.callee.as_str();
     let mut typed_expression = expression.clone();
     let result = if callee == "core::eq" {
@@ -2187,8 +2223,19 @@ fn validate_record_constructor(
     else {
         return Ok(());
     };
+    let expected_types = fields
+        .iter()
+        .map(|(_, expected)| canonical_type(modules, origin, expected))
+        .collect::<Vec<_>>();
     let mut actual = node_argument_types(modules, module, body, node)?;
-    infer_node_argument_calls(modules, module, body, node, &mut actual)?;
+    infer_node_argument_calls_with_expected(
+        modules,
+        module,
+        body,
+        node,
+        &mut actual,
+        Some(&expected_types),
+    )?;
     let matching = actual.len() == fields.len()
         && actual.iter().zip(fields).all(|(value, (_, expected))| {
             value.as_deref().is_some_and(|value| {
@@ -2225,12 +2272,24 @@ fn validate_direct_call(
     let Some(signature) = find_callback(modules, module, &node.callee) else {
         return Ok(());
     };
-    let mut actual = node_argument_types(modules, module, body, node)?;
-    infer_node_argument_calls(modules, module, body, node, &mut actual)?;
     let callee_origin = node
         .callee
         .rsplit_once("::")
         .map_or(module.name.as_str(), |(path, _)| path);
+    let expected_types = signature
+        .arg_types
+        .iter()
+        .map(|expected| canonical_type(modules, callee_origin, expected))
+        .collect::<Vec<_>>();
+    let mut actual = node_argument_types(modules, module, body, node)?;
+    infer_node_argument_calls_with_expected(
+        modules,
+        module,
+        body,
+        node,
+        &mut actual,
+        Some(&expected_types),
+    )?;
     let matching_inputs = actual.len() == signature.arg_types.len()
         && actual
             .iter()
