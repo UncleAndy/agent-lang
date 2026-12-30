@@ -611,6 +611,7 @@ function restoreLocation(anchor){
  if(!target)return;
  for(let parent=target.parentElement;parent;parent=parent.parentElement)
   if(parent instanceof HTMLDetailsElement) parent.open=true;
+ selectInspectorFromAnchor(anchor);
  target.scrollIntoView({block:'center'});
 }
 function updateNavigationControls(){
@@ -669,6 +670,81 @@ window.addEventListener('popstate',event=>{
  }
  updateNavigationControls();
 });
+updateNavigationControls();
+const inspectorTitle=document.getElementById('inspector-title');
+const inspectorRationale=document.getElementById('inspector-rationale');
+const inspectorTechnical=document.getElementById('inspector-technical');
+const inspectorCode=inspectorTechnical.querySelector('code');
+let selectedButton=null;
+let selectedScope=null;
+function updateInspector(){
+ const hasSelection=Boolean(selectedButton||selectedScope);
+ inspectorTechnical.hidden=!hasSelection||document.body.dataset.mode!=='details';
+ if(selectedButton){
+  const node=selectedButton.closest('[data-node]');
+  inspectorTitle.textContent=selectedButton.textContent.trim();
+  inspectorRationale.textContent=selectedButton.dataset.selectionRationale||'No current explanation is available.';
+  inspectorCode.textContent=node?.querySelector(':scope > .technical')?.textContent.trim()??'';
+  return;
+ }
+ if(selectedScope){
+  const summary=selectedScope.querySelector(':scope > summary');
+  inspectorTitle.textContent=summary?.querySelector(':scope > .prose')?.textContent.trim()??'Selected scope';
+  inspectorRationale.textContent=summary?.querySelector(':scope > small.prose')?.textContent.trim()??'';
+  inspectorCode.textContent=[
+   summary?.querySelector(':scope > code.technical')?.textContent,
+   selectedScope.querySelector(':scope > p.technical')?.textContent,
+   selectedScope.querySelector(':scope > pre.source code')?.textContent
+  ].filter(Boolean).join('\n\n');
+  return;
+ }
+ inspectorTitle.textContent='Select a graph block.';
+ inspectorRationale.textContent='';
+ inspectorCode.textContent='';
+}
+function selectScope(scope){
+ selectedButton=null;
+ selectedScope=scope;
+ for(const peer of document.querySelectorAll('button[data-select-node]'))
+  peer.setAttribute('aria-pressed','false');
+ updateInspector();
+}
+function selectFunction(functionScope){selectScope(functionScope);}
+function selectModule(moduleScope){selectScope(moduleScope);}
+function selectNode(button){
+ selectedButton=button;
+ selectedScope=null;
+ for(const peer of document.querySelectorAll('button[data-select-node]'))
+  peer.setAttribute('aria-pressed',String(peer===button));
+ updateInspector();
+}
+function selectInspectorFromAnchor(anchor){
+ const target=document.getElementById(anchor);
+ if(!target)return;
+ const nodeContainer=target.matches('[data-node]')?target:target.closest('[data-node]');
+ const nodeButton=nodeContainer?.querySelector(':scope > button[data-select-node]');
+ if(nodeButton){selectedButton=nodeButton;selectedScope=null;}
+ else{
+  const functionScope=target.closest('details.function');
+  const moduleScope=target.closest('details.module');
+  if(functionScope) selectFunction(functionScope);
+  else if(moduleScope) selectModule(moduleScope);
+  return;
+ }
+ for(const peer of document.querySelectorAll('button[data-select-node]'))
+  peer.setAttribute('aria-pressed',String(peer===nodeButton));
+ updateInspector();
+}
+for(const button of document.querySelectorAll('button[data-select-node]')){
+ button.setAttribute('aria-pressed','false');
+ button.addEventListener('click',()=>selectNode(button));
+}
+for(const scope of document.querySelectorAll('details.module,details.function')){
+ scope.querySelector(':scope > summary')?.addEventListener('click',()=>{
+  if(scope.classList.contains('function')) selectFunction(scope);
+  else selectModule(scope);
+ });
+}
 if(location.hash){
  routeAnchors=[location.hash.slice(1)];
  routeIndex=0;
@@ -676,28 +752,6 @@ if(location.hash){
  restoreLocation(routeAnchors[0]);
 }
 updateNavigationControls();
-const inspectorTitle=document.getElementById('inspector-title');
-const inspectorRationale=document.getElementById('inspector-rationale');
-const inspectorTechnical=document.getElementById('inspector-technical');
-const inspectorCode=inspectorTechnical.querySelector('code');
-let selectedButton=null;
-function updateInspector(){
- inspectorTechnical.hidden=!selectedButton||document.body.dataset.mode!=='details';
- if(!selectedButton){inspectorTitle.textContent='Select a graph block.';inspectorRationale.textContent='';inspectorCode.textContent='';return;}
- const node=selectedButton.closest('[data-node]');
- inspectorTitle.textContent=selectedButton.textContent.trim();
- inspectorRationale.textContent=selectedButton.dataset.selectionRationale||'No current explanation is available.';
- inspectorCode.textContent=node?.querySelector(':scope > .technical')?.textContent.trim()??'';
-}
-for(const button of document.querySelectorAll('button[data-select-node]')){
- button.setAttribute('aria-pressed','false');
- button.addEventListener('click',()=>{
-  selectedButton=button;
-  for(const peer of document.querySelectorAll('button[data-select-node]'))
-   peer.setAttribute('aria-pressed',String(peer===button));
-  updateInspector();
- });
-}
 const search=document.getElementById('graph-search');
 const searchStatus=document.getElementById('search-status');
 let openBeforeSearch=null;

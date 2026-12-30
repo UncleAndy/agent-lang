@@ -395,6 +395,18 @@ fn function_links_preserve_the_call_site_in_browser_history() {
 }
 
 #[test]
+fn browser_history_restores_the_inspector_to_its_node_or_function_anchor() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let html = render_project(&project, &load_notes(&project).unwrap());
+
+    assert!(html.contains("function selectInspectorFromAnchor(anchor)"));
+    assert!(html.contains("selectInspectorFromAnchor(anchor)"));
+    assert!(html.contains("selectFunction(functionScope)"));
+    assert!(html.contains("selectedButton=nodeButton"));
+}
+
+#[test]
 fn node_selection_opens_a_mode_aware_accessible_inspector() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
     let project = load_project(&root).unwrap();
