@@ -84,6 +84,25 @@ fn flow_orders_producer_before_consumer_even_when_text_is_reversed() {
 }
 
 #[test]
+fn flow_projection_shows_return_barrier_after_its_last_node() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let html = render_project(&project, &load_notes(&project).unwrap());
+    let flow = html
+        .split("<ol class=\"flow\">")
+        .find(|section| section.contains("data-node=\"alerts::run::report\""))
+        .unwrap()
+        .split("</ol>")
+        .next()
+        .unwrap();
+
+    let report = flow.find("data-node=\"alerts::run::report\"").unwrap();
+    let barrier = flow.find("data-edge-kind=\"return-barrier\"").unwrap();
+    assert!(barrier > report);
+    assert!(flow.contains("data-function=\"alerts::run\""));
+}
+
+#[test]
 fn collapsed_summaries_show_human_titles_and_purposes() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
     let project = load_project(&root).unwrap();

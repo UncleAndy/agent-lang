@@ -168,6 +168,19 @@ fn callback_slot_html(html: &mut String, slot: &al_core::CallbackSlot) {
     );
 }
 
+fn return_barrier_html(html: &mut String, snapshot: &ProjectSnapshot, function: &FunctionAddress) {
+    let Some(selector) = snapshot.return_selectors.get(function) else {
+        return;
+    };
+    let address = format!("{}::{}", function.module_path, function.function);
+    let _ = write!(
+        html,
+        "<li class=\"return-barrier\" data-edge-kind=\"return-barrier\" data-function=\"{}\"><span class=\"prose\">Function return</span><code class=\"technical\">return {}</code></li>",
+        escaped(&address),
+        escaped(&selector.expression)
+    );
+}
+
 fn function_html(html: &mut String, module: &Module, snapshot: &ProjectSnapshot, notes: &[Note]) {
     for signature in module.functions.iter().chain(&module.external) {
         let name = &signature.name;
@@ -184,9 +197,14 @@ fn function_html(html: &mut String, module: &Module, snapshot: &ProjectSnapshot,
             escaped(&signature.returns),
             escaped(&signature.effects.join(", "))
         );
+        let address = FunctionAddress {
+            module_path: module.name.clone(),
+            function: name.clone(),
+        };
         if let Some(body) = module.bodies.iter().find(|body| body.function == *name) {
             html.push_str("<ol class=\"flow\">");
             node_html(html, module, body, notes);
+            return_barrier_html(html, snapshot, &address);
             html.push_str("</ol><div class=\"data\"><p>Values and dependencies</p><ol>");
             for node in ordered_nodes(body) {
                 let _ = write!(
@@ -200,10 +218,6 @@ fn function_html(html: &mut String, module: &Module, snapshot: &ProjectSnapshot,
             }
             html.push_str("</ol></div>");
         }
-        let address = FunctionAddress {
-            module_path: module.name.clone(),
-            function: name.clone(),
-        };
         callback_slots_html(html, snapshot, &address);
         function_ports_html(html, snapshot, &address);
         html.push_str("</details>");
