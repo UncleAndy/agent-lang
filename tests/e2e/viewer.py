@@ -51,6 +51,49 @@ def main():
                 ).get_attribute("aria-pressed")
                 == "true"
             )
+            port_button = driver.find_element(
+                By.CSS_SELECTOR,
+                "button[data-select-port='alerts::count_high::parameter:0']",
+            )
+            assert port_button.get_attribute("aria-pressed") == "true"
+            technical = driver.find_element(By.ID, "inspector-technical")
+            assert (
+                driver.find_element(
+                    By.CSS_SELECTOR, "button[data-set-mode='prose']"
+                ).get_attribute("aria-pressed")
+                == "true"
+            )
+            assert not technical.is_displayed()
+            driver.find_element(
+                By.CSS_SELECTOR, "button[data-set-mode='details']"
+            ).click()
+            wait_for(driver, lambda _browser: technical.is_displayed())
+            assert "U64" in technical.text
+            driver.find_element(
+                By.CSS_SELECTOR, "button[data-set-projection='flow']"
+            ).click()
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script(
+                    "return document.body.dataset.projection"
+                )
+                == "flow",
+            )
+            assert "U64" in technical.text
+            assert port_button.get_attribute("aria-pressed") == "true"
+            assert (
+                driver.find_element(
+                    By.CSS_SELECTOR, "button[data-set-mode='details']"
+                ).get_attribute("aria-pressed")
+                == "true"
+            )
+            driver.find_element(
+                By.CSS_SELECTOR, "button[data-set-mode='prose']"
+            ).click()
+            assert not technical.is_displayed()
+            driver.find_element(
+                By.CSS_SELECTOR, "button[data-set-projection='data']"
+            ).click()
 
             driver.get(html.as_uri())
             driver.find_element(
@@ -148,7 +191,8 @@ def main():
                 == target_anchor,
             )
             print(
-                "viewer e2e: typed-port search and disclosure restoration, direct typed-port hash, route-state reload, and Back/Forward passed"
+                "viewer e2e: mode visibility and selection across projection switch; "
+                "typed-port search/disclosure restoration, direct hash, reload, and Back/Forward passed"
             )
         finally:
             driver.quit()
