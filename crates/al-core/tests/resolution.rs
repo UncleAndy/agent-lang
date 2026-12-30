@@ -178,6 +178,34 @@ fn node_type_errors_have_stable_location_and_related_signature() {
 }
 
 #[test]
+fn semantic_revision_ignores_expression_whitespace() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.al");
+    let source = "agentlang 0.1;\nmodule a;\nfn run(x: U64) -> U64 !pure ensures core::ge(result, x); { return core::add(x, 1u64); }\n";
+    fs::write(&path, source).unwrap();
+    let first = semantic_revision(&load_project(&path).unwrap().modules["a"]);
+    let formatted = source
+        .replace("core::add(x, 1u64)", "(core::add( x , 1u64 ))")
+        .replace("core::ge(result, x)", "core::ge( result , x )");
+    fs::write(&path, formatted).unwrap();
+    let second = semantic_revision(&load_project(&path).unwrap().modules["a"]);
+    assert_eq!(first, second);
+}
+
+#[test]
+fn semantic_revision_ignores_node_argument_parentheses() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.al");
+    let source = "agentlang 0.1;\nmodule a;\nfn run(x: U64) -> U64 !pure { @sum: U64 = core::add(x, 1u64); return @sum; }\n";
+    fs::write(&path, source).unwrap();
+    let first = semantic_revision(&load_project(&path).unwrap().modules["a"]);
+    let formatted = source.replace("core::add(x, 1u64)", "core::add((x), 1u64)");
+    fs::write(&path, formatted).unwrap();
+    let second = semantic_revision(&load_project(&path).unwrap().modules["a"]);
+    assert_eq!(first, second);
+}
+
+#[test]
 fn semantic_revision_changes_when_an_expression_literal_changes() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a.al");

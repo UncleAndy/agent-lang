@@ -145,6 +145,39 @@ pub struct GraphEdge {
     pub kind: &'static str,
 }
 
+fn canonical_expression_pair(pair: pest::iterators::Pair<Rule>) -> String {
+    let rule = pair.as_rule();
+    if rule != Rule::expr {
+        return format!("{rule:?}({})", pair.as_str().trim());
+    }
+    let mut children = pair.into_inner();
+    let Some(first) = children.next() else {
+        return "expr()".into();
+    };
+    if first.as_rule() == Rule::expr {
+        let Some(second) = children.next() else {
+            return canonical_expression_pair(first);
+        };
+        let mut parts = vec![
+            canonical_expression_pair(first),
+            canonical_expression_pair(second),
+        ];
+        parts.extend(children.map(canonical_expression_pair));
+        return format!("expr({})", parts.join(","));
+    }
+    let mut parts = vec![canonical_expression_pair(first)];
+    parts.extend(children.map(canonical_expression_pair));
+    format!("expr({})", parts.join(","))
+}
+
+fn canonical_expression(expression: &str) -> String {
+    Grammar::parse(Rule::expr, expression)
+        .ok()
+        .and_then(|mut pairs| pairs.next())
+        .map(canonical_expression_pair)
+        .unwrap_or_else(|| expression.trim().to_owned())
+}
+
 pub fn semantic_revision(module: &Module) -> String {
     let mut canonical = String::new();
     canonical.push_str(&module.language);
@@ -185,6 +218,11 @@ pub fn semantic_revision(module: &Module) -> String {
             body.function, body.domain, body.parameters, body.parameter_types
         ));
         for node in &body.nodes {
+            let argument_values = node
+                .argument_values
+                .iter()
+                .map(|value| canonical_expression(value))
+                .collect::<Vec<_>>();
             canonical.push_str(&format!(
                 "node {} {} {} arity={} args={:?} vals={:?} callbacks={:?} after={:?}\n",
                 node.id,
@@ -192,20 +230,23 @@ pub fn semantic_revision(module: &Module) -> String {
                 node.callee,
                 node.argument_count,
                 node.arguments,
-                node.argument_values,
+                argument_values,
                 node.callbacks,
                 node.after
             ));
         }
         canonical.push_str(&format!(
             "return {} {:?}\n",
-            body.return_expression, body.return_references
+            canonical_expression(&body.return_expression),
+            body.return_references
         ));
     }
     for contract in &module.contracts {
         canonical.push_str(&format!(
             "contract {} {:?} {}\n",
-            contract.owner, contract.kind, contract.expression
+            contract.owner,
+            contract.kind,
+            canonical_expression(&contract.expression)
         ));
     }
     for reference in &module.references {
