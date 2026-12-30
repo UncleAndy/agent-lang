@@ -28,3 +28,51 @@ fn callback_changes_invalidate_transitive_callers() {
         }))
     );
 }
+
+#[test]
+fn record_type_changes_invalidate_typed_functions_and_callers() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("src");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(
+        root.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.1\"\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        source.join("model.al"),
+        "agentlang 0.1;\nmodule model;\nrecord Entry { active: Bool }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        source.join("rules.al"),
+        "agentlang 0.1;\nmodule rules;\nfn visible(entry: model::Entry) -> Bool !pure { return entry.active; }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        source.join("app.al"),
+        "agentlang 0.1;\nmodule app;\nfn allow(entry: model::Entry) -> Bool !pure { @visible: Bool = rules::visible(entry); return @visible; }\n",
+    )
+    .unwrap();
+
+    let project = load_project(root.path()).unwrap();
+    let snapshot = project_snapshot(&project).unwrap();
+    let changed = DeclarationAddress::Type(al_core::TypeAddress {
+        module_path: "model".into(),
+        type_name: "Entry".into(),
+    });
+    let affected = affected_declarations(&snapshot, &BTreeSet::from([changed.clone()]));
+
+    let expected = BTreeSet::from([
+        changed,
+        DeclarationAddress::Function(FunctionAddress {
+            module_path: "rules".into(),
+            function: "visible".into(),
+        }),
+        DeclarationAddress::Function(FunctionAddress {
+            module_path: "app".into(),
+            function: "allow".into(),
+        }),
+    ]);
+    assert_eq!(affected, expected);
+}
