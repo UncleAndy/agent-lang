@@ -187,6 +187,22 @@ fn function_identity(function: &FunctionAddress) -> String {
     format!("{}::{}", function.module_path, function.function)
 }
 
+fn function_dom_id(module_path: &str, function: &str) -> String {
+    let mut id = String::from("function");
+    for component in [module_path, function] {
+        id.push('-');
+        for byte in component.bytes() {
+            let _ = write!(id, "{byte:02x}");
+        }
+    }
+    id
+}
+
+fn callback_target_dom_id(target: &str) -> Option<String> {
+    let (module_path, function) = target.rsplit_once("::")?;
+    Some(function_dom_id(module_path, function))
+}
+
 fn node_identity(node: &al_core::NodeAddress) -> String {
     format!("{}::{}", function_identity(&node.function), node.node_id)
 }
@@ -301,12 +317,16 @@ fn callback_slot_html(html: &mut String, slot: &al_core::CallbackSlot) {
         slot.call_site.function.function,
         slot.call_site.node_id
     );
+    let target_anchor = callback_target_dom_id(&slot.target)
+        .expect("resolved callback targets must use a qualified function path");
     let _ = write!(
         html,
-        "<span class=\"technical callback-slot\" data-edge-kind=\"callback\" data-call-site=\"{}\" data-callback-index=\"{}\" data-callback-target=\"{}\">callback slot {}: {} ({}) → {}</span>",
+        "<a class=\"technical callback-slot\" data-edge-kind=\"callback\" data-call-site=\"{}\" data-callback-index=\"{}\" data-callback-target=\"{}\" data-callback-link=\"{}\" href=\"#{}\">callback slot {}: {} ({}) → {}</a>",
         escaped(&call_site),
         slot.index,
         escaped(&slot.target),
+        escaped(&slot.target),
+        escaped(&target_anchor),
         slot.index,
         escaped(&slot.target),
         escaped(&slot.parameter_types.join(", ")),
@@ -360,6 +380,10 @@ fn function_html(
             escaped(&signature.returns),
             escaped(&signature.effects.join(", "))
         );
+        html.push_str(&format!(
+            "<span class=\"function-anchor\" id=\"{}\"></span>",
+            escaped(&function_dom_id(&module.name, name))
+        ));
         declaration_source_html(html, module, signature);
         let address = FunctionAddress {
             module_path: module.name.clone(),
@@ -440,6 +464,13 @@ for(const button of document.querySelectorAll('button[data-set-mode],button[data
   document.body.dataset[group]=button.dataset[group==='mode'?'setMode':'setProjection'];
   for(const peer of document.querySelectorAll('button[data-set-'+group+']'))
    peer.setAttribute('aria-pressed',String(peer===button));
+ });
+}
+for(const link of document.querySelectorAll('a[data-callback-link]')){
+ link.addEventListener('click',()=>{
+  const target=document.getElementById(link.getAttribute('href').slice(1));
+  for(let parent=target?.parentElement;parent;parent=parent.parentElement)
+   if(parent instanceof HTMLDetailsElement) parent.open=true;
  });
 }
 </script></body></html>"#,

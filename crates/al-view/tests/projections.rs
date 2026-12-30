@@ -344,6 +344,9 @@ fn callback_slots_are_not_rendered_as_direct_calls() {
     );
     assert!(html.contains("data-edge-kind=\"callback\""));
     assert!(html.contains("data-call-site=\"alerts::count_high::kept\""));
+    assert!(html.contains("data-callback-link=\"filters::high\""));
+    assert!(html.contains("href=\"#function-66696c74657273-68696768\""));
+    assert!(html.contains("id=\"function-66696c74657273-68696768\""));
 }
 
 #[test]
