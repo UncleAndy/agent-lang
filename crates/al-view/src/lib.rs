@@ -115,7 +115,7 @@ fn node_html(
             .unwrap_or_default();
         let _ = write!(
             html,
-            "<li class=\"node\" id=\"{}\" data-node=\"{}\"><button class=\"node-select\" type=\"button\" data-select-node=\"{}\" data-selection-rationale=\"{}\"{} aria-controls=\"graph-inspector\">{node_label}</button>\\
+            "<li class=\"node\" id=\"{}\" data-node=\"{}\"><button class=\"node-select\" type=\"button\" data-select-node=\"{}\" data-selection-rationale=\"{}\"{} aria-controls=\"graph-inspector\">{node_label}</button>\
             <small class=\"prose\">{node_why}</small><code class=\"technical\">@{}: {} = {}({})</code></li>",
             escaped(&node_dom_id(&module.name, &body.function, &node.id)),
             escaped(&address),
@@ -597,7 +597,7 @@ code{font:14px/1.5 ui-monospace,monospace}ol{padding-left:1.5rem}#graph-breadcru
     for module in project.modules.values() {
         let _ = write!(
             html,
-            "<details class=\"module\" data-scope-anchor=\"{}\"><summary><span class=\"prose\">{}</span><small class=\"prose\">{}</small>\\
+            "<details class=\"module\" data-scope-anchor=\"{}\"><summary><span class=\"prose\">{}</span><small class=\"prose\">{}</small>\
             <code class=\"technical\">{}</code></summary>",
             escaped(&module_dom_id(&module.name)),
             label(&context, &module.name, "module"),

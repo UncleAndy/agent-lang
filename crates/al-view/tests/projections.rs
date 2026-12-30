@@ -459,6 +459,17 @@ fn route_history_restores_scroll_and_expanded_scopes() {
 }
 
 #[test]
+fn rendered_markup_omits_rust_continuation_backslashes() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let html = render_project(&project, &load_notes(&project).unwrap());
+
+    let continuation = format!("{}{}", '\\', '\n');
+    assert!(!html.contains(&format!("</button>{continuation}")));
+    assert!(!html.contains(&format!("</small>{continuation}")));
+}
+
+#[test]
 fn call_nodes_support_keyboard_and_double_click_drill_down() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
     let project = load_project(&root).unwrap();
