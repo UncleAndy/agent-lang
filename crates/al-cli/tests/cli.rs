@@ -331,10 +331,12 @@ fn interactive_viewer_saves_and_reloads_layout_without_export_steps() {
         .spawn()
         .unwrap();
     let mut restarted_viewer = RunningViewer(restarted);
+    let mut restarted_output = BufReader::new(restarted_viewer.0.stdout.take().unwrap());
     let mut restarted_url = String::new();
-    BufReader::new(restarted_viewer.0.stdout.take().unwrap())
-        .read_line(&mut restarted_url)
-        .unwrap();
+    restarted_output.read_line(&mut restarted_url).unwrap();
+    let mut restarted_sidecar = String::new();
+    restarted_output.read_line(&mut restarted_sidecar).unwrap();
+    assert!(restarted_sidecar.contains("agentlang-presentation.json"));
     let restarted_url = restarted_url
         .trim()
         .strip_prefix("AgentLang viewer: http://")

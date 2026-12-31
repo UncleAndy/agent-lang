@@ -52,7 +52,7 @@ fn run() -> Result<Unit, Fault> !{read(samples), write(summary)} {
 
 [Follow the branches](docs/v0.1/graphs/alerts-flow.svg) · [Trace the values](docs/v0.1/graphs/alerts-data.svg)
 
-To explore all four examples, open [the standalone viewer](docs/v0.1/graphs/index.html) locally in a browser. Select a block to see its source. The viewer labels are in Russian; the values are worked examples, not runtime traces. From the repository root, start the live project viewer with `nix develop -c cargo run -p al-cli -- view examples/split-alerts`. It opens a browser when possible and automatically creates `examples/split-alerts/agentlang-presentation.json` on the first node move, saving subsequent positions there; `.al` and `.hum` remain unchanged. Static HTML export is still available with `al view --export PROJECT OUTPUT [--layout FILE]`.
+To explore all four examples, open [the standalone viewer](docs/v0.1/graphs/index.html) locally in a browser. Select a block to see its source. The viewer labels are in Russian; the values are worked examples, not runtime traces. From the repository root, start the live project viewer with `nix develop -c cargo run -p al-cli -- view examples/split-alerts`. On Linux with a graphical session, this opens an embedded WebView; in a headless session, it keeps the loopback HTTP viewer available. The viewer automatically creates `examples/split-alerts/agentlang-presentation.json` on the first node move, saving subsequent positions there; `.al` and `.hum` remain unchanged. Static HTML export is still available with `al view --export PROJECT OUTPUT [--layout FILE]`.
 
 ## What we are working on
 

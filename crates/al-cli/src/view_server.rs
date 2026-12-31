@@ -2,7 +2,12 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+#[cfg(target_os = "linux")]
+use std::sync::Arc;
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(target_os = "linux")]
+use std::thread;
 use std::time::Duration;
 
 const LAYOUT_FILE: &str = "agentlang-presentation.json";
@@ -45,7 +50,10 @@ pub fn serve(project_path: &Path) -> Result<(), String> {
         .to_string();
     let url = format!("http://{authority}{LIVE_VIEW_PATH}");
     announce_viewer(&url, &source.sidecar)?;
-    open_browser(&url);
+    #[cfg(target_os = "linux")]
+    if has_graphical_session() {
+        return serve_embedded(listener, source, authority, &url);
+    }
     serve_connections(listener, &source, &authority)
 }
 
@@ -123,20 +131,73 @@ fn read_layout(path: &Path) -> Result<al_view::PresentationLayout, String> {
         .map_err(|error| format!("invalid presentation layout {}: {error}", path.display()))
 }
 
-fn open_browser(url: &str) {
-    let has_display =
-        std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some();
-    if !has_display || std::env::consts::OS != "linux" {
-        return;
+#[cfg(target_os = "linux")]
+fn has_graphical_session() -> bool {
+    has_graphical_display(std::env::var_os("DISPLAY").as_deref())
+        || has_graphical_display(std::env::var_os("WAYLAND_DISPLAY").as_deref())
+}
+
+#[cfg(target_os = "linux")]
+fn has_graphical_display(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|value| !value.is_empty())
+}
+
+#[cfg(target_os = "linux")]
+fn serve_embedded(
+    listener: TcpListener,
+    source: ViewSource,
+    authority: String,
+    url: &str,
+) -> Result<(), String> {
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let server_shutdown = Arc::clone(&shutdown);
+    let server = thread::Builder::new()
+        .name("agentlang-view-http".to_owned())
+        .spawn(move || serve_until_closed(listener, source, authority, &server_shutdown))
+        .map_err(|error| format!("cannot start local viewer server: {error}"))?;
+    let view_result = crate::embedded_view::open(url);
+    shutdown.store(true, Ordering::Release);
+    let server_result = server
+        .join()
+        .map_err(|_| "local viewer server thread stopped unexpectedly".to_owned())?;
+    view_result?;
+    server_result
+}
+
+#[cfg(target_os = "linux")]
+fn serve_until_closed(
+    listener: TcpListener,
+    source: ViewSource,
+    authority: String,
+    shutdown: &AtomicBool,
+) -> Result<(), String> {
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| format!("cannot configure local viewer server: {error}"))?;
+    while !shutdown.load(Ordering::Acquire) {
+        serve_next_connection(&listener, &source, &authority)?;
     }
-    let browser = Command::new("xdg-open")
-        .arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-    if let Err(error) = browser {
-        eprintln!("Could not open a browser automatically ({error}); open {url}");
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn serve_next_connection(
+    listener: &TcpListener,
+    source: &ViewSource,
+    authority: &str,
+) -> Result<(), String> {
+    match listener.accept() {
+        Ok((mut stream, _)) => {
+            if let Err(error) = serve_connection(&mut stream, source, authority) {
+                eprintln!("viewer request failed: {error}");
+            }
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+            thread::sleep(Duration::from_millis(25));
+            Ok(())
+        }
+        Err(error) => Err(format!("viewer connection failed: {error}")),
     }
 }
 
@@ -399,4 +460,17 @@ fn respond(
     )
     .and_then(|()| stream.write_all(body))
     .map_err(|error| format!("cannot send viewer response: {error}"))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::has_graphical_display;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn empty_display_variables_do_not_select_embedded_view() {
+        assert!(!has_graphical_display(Some(OsStr::new(""))));
+        assert!(!has_graphical_display(None));
+        assert!(has_graphical_display(Some(OsStr::new(":0"))));
+    }
 }

@@ -10,6 +10,8 @@
         version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package.version;
         src = ./.;
         cargoLock.lockFile = ./Cargo.lock;
+        nativeBuildInputs = [ pkgs.pkg-config ];
+        buildInputs = [ pkgs.gtk3 pkgs.webkitgtk_4_1 ];
         doCheck = true;
         meta.mainProgram = "al";
       };
@@ -40,7 +42,7 @@
         viewer-e2e = viewerE2e;
       };
       devShells.${system}.default = pkgs.mkShell {
-        packages = with pkgs; [ cargo rustc rustfmt clippy (python3.withPackages (p: [ p.lark ])) ];
+        packages = with pkgs; [ cargo rustc rustfmt clippy pkg-config gtk3 webkitgtk_4_1 (python3.withPackages (p: [ p.lark ])) ];
         shellHook = ''
           export CARGO_TARGET_DIR="$HOME/.cache/agentlang-target"
         '';

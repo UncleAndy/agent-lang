@@ -1,6 +1,8 @@
 use std::path::Path;
 use std::process::ExitCode;
 
+#[cfg(target_os = "linux")]
+mod embedded_view;
 mod notes_diff;
 mod patch_changes;
 mod patch_transaction;
