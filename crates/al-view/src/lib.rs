@@ -164,7 +164,7 @@ fn function_title(steps: &[String]) -> String {
 
 fn external_function_fallback(signature: &al_core::Signature) -> (String, String) {
     (
-        "Внешняя операция".to_owned(),
+        external_operation_title(signature),
         external_operation_description(signature),
     )
 }
@@ -173,6 +173,38 @@ fn external_operation_description(signature: &al_core::Signature) -> String {
     let action = external_effects_description(signature);
     let output = external_return_description(&signature.returns);
     format!("{action}. {output}. Провайдер не привязан.")
+}
+
+fn external_operation_title(signature: &al_core::Signature) -> String {
+    let titles = signature
+        .effects
+        .iter()
+        .map(|effect| external_effect_title(effect))
+        .collect::<BTreeSet<_>>();
+    if titles.is_empty() {
+        "Операция без объявленного доступа к ресурсам".to_owned()
+    } else {
+        titles.into_iter().collect::<Vec<_>>().join(" и ")
+    }
+}
+
+fn external_effect_title(effect: &str) -> String {
+    let Some((kind, resource)) = external_effect_parts(effect) else {
+        return "Выполнить объявленный внешний эффект".to_owned();
+    };
+    let action = match kind {
+        "read" => "Получить данные из",
+        "write" => "Записать данные в",
+        "observe" => "Наблюдать за",
+        _ => return "Выполнить объявленный внешний эффект".to_owned(),
+    };
+    format!("{action} «{resource}»")
+}
+
+fn external_effect_parts(effect: &str) -> Option<(&str, &str)> {
+    effect
+        .split_once('(')
+        .and_then(|(kind, resource)| resource.strip_suffix(')').map(|resource| (kind, resource)))
 }
 
 fn external_effects_description(signature: &al_core::Signature) -> String {
@@ -201,10 +233,7 @@ fn external_return_description(return_type: &str) -> &'static str {
 }
 
 fn external_effect_description(effect: &str) -> String {
-    let Some((kind, resource)) = effect
-        .split_once('(')
-        .and_then(|(kind, resource)| resource.strip_suffix(')').map(|resource| (kind, resource)))
-    else {
+    let Some((kind, resource)) = external_effect_parts(effect) else {
         return "Выполняет объявленный внешний эффект".to_owned();
     };
     let action = match kind {
@@ -228,7 +257,7 @@ fn node_fallback_for_project(
         return node_fallback(node);
     };
     (
-        "Вызвать внешнюю операцию".to_owned(),
+        external_operation_title(signature),
         external_operation_description(signature),
     )
 }

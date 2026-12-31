@@ -645,7 +645,9 @@ def main():
             )
             technical = driver.find_element(By.ID, "inspector-technical")
             assert not load_scope.find_elements(By.CSS_SELECTOR, ":scope > ol.flow")
-            assert driver.find_element(By.ID, "inspector-title").text.startswith("Внешняя операция")
+            assert driver.find_element(By.ID, "inspector-title").text.startswith(
+                "Получить данные из «samples»"
+            )
             assert driver.execute_script("return document.body.dataset.mode") == "prose"
             external_contract = load_scope.text
             assert "Читает ресурс «samples»" in external_contract

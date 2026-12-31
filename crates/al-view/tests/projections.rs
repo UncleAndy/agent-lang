@@ -346,6 +346,41 @@ fn external_operations_explain_their_effect_and_unbound_provider() {
 }
 
 #[test]
+fn external_operation_blocks_name_their_declared_resource_action() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let html = render_project(&project, &[]);
+
+    for (address, title) in [
+        ("alerts::run::batch", "Получить данные из «samples»"),
+        ("alerts::publish::saved", "Записать данные в «summary»"),
+    ] {
+        let marker = format!(r#"data-node="{address}""#);
+        let position = html
+            .find(&marker)
+            .expect("the external call should be rendered");
+        let start = html[..position].rfind("<li ").unwrap();
+        let node = html[start..].split("</li>").next().unwrap();
+
+        assert!(
+            node.contains("Внешняя операция"),
+            "missing external operation badge for {address}: {node}"
+        );
+        let title_element = node
+            .split("aria-controls=")
+            .nth(1)
+            .and_then(|markup| markup.split_once('>').map(|(_, title)| title))
+            .and_then(|markup| markup.split_once("</button>").map(|(title, _)| title))
+            .expect("the external call should have a selectable title");
+        assert!(
+            title_element.contains(title),
+            "external call {address} should be titled by its declared effect: {title_element}"
+        );
+        assert!(!title_element.contains("Внешняя операция"));
+    }
+}
+
+#[test]
 fn selecting_a_graph_node_offers_its_exact_source_in_the_inspector() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
     let project = load_project(&root).unwrap();
@@ -403,6 +438,8 @@ fn graph_blocks_are_visually_classified_by_operation_kind() {
     let global_external = overview[external_start..].split("</li>").next().unwrap();
     assert!(global_external.contains("data-node-kind=\"external-operation\""));
     assert!(global_external.contains("class=\"node-kind\">Внешняя операция</span>"));
+    assert!(global_external.contains("Читает ресурс «samples»"));
+    assert!(global_external.contains("Получить данные из «samples»"));
 }
 
 #[test]
