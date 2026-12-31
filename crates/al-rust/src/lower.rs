@@ -360,8 +360,12 @@ fn emit_project(
         .collect::<std::collections::BTreeMap<_, _>>();
 
     let mut generated = GeneratedOutput::default();
-    if needs_nat(project, reachable) {
+    let nat_needed = needs_nat(project, reachable);
+    if nat_needed {
         emit_nat(&mut generated.source);
+    }
+    if needs_add(project, reachable) {
+        emit_add_support(nat_needed, &mut generated.source);
     }
     let entry_module = project
         .modules
@@ -594,6 +598,37 @@ fn is_supported_scalar_type(type_name: &str) -> bool {
     }
 }
 
+fn node_uses_add(node: &GraphNode) -> bool {
+    node.callee == "core::add"
+        || node
+            .arguments
+            .iter()
+            .any(|argument| argument.contains("core::add"))
+        || node.argument_calls.iter().flatten().any(node_uses_add)
+        || node.nested_calls.iter().any(node_uses_add)
+}
+
+fn needs_add(project: &Project, reachable: &BTreeSet<FunctionAddress>) -> bool {
+    reachable.iter().any(|address| {
+        project
+            .modules
+            .get(&address.module_path)
+            .and_then(|module| {
+                module
+                    .bodies
+                    .iter()
+                    .find(|body| body.function == address.function)
+            })
+            .is_some_and(|body| {
+                body.nodes
+                    .iter()
+                    .chain(&body.return_calls)
+                    .any(node_uses_add)
+                    || body.return_call.as_ref().is_some_and(node_uses_add)
+            })
+    })
+}
+
 fn emit_nat(output: &mut String) {
     output.push_str(
         r#"#[derive(Clone, Debug, PartialEq, Eq)]
@@ -614,6 +649,53 @@ impl From<usize> for Nat {
 
 "#,
     );
+}
+
+fn emit_add_support(needs_nat: bool, output: &mut String) {
+    output.push_str(
+        r#"trait __AgentLangAdd {
+    fn add(&self, other: &Self) -> Self;
+}
+
+impl __AgentLangAdd for u64 {
+    fn add(&self, other: &Self) -> Self {
+        self.checked_add(*other).expect("AgentLang checked addition failed")
+    }
+}
+
+fn __agentlang_add<T: __AgentLangAdd>(left: &T, right: &T) -> T {
+    left.add(right)
+}
+
+"#,
+    );
+    if needs_nat {
+        output.push_str(
+            r#"impl __AgentLangAdd for Nat {
+    fn add(&self, other: &Self) -> Self {
+        let length = self.limbs.len().max(other.limbs.len());
+        let mut limbs = Vec::with_capacity(length + 1);
+        let mut carry = 0_u64;
+        for index in 0..length {
+            let left = u64::from(self.limbs.get(index).copied().unwrap_or(0));
+            let right = u64::from(other.limbs.get(index).copied().unwrap_or(0));
+            let sum = left + right + carry;
+            limbs.push(sum as u32);
+            carry = sum >> u32::BITS;
+        }
+        if carry != 0 {
+            limbs.push(carry as u32);
+        }
+        if limbs.is_empty() {
+            limbs.push(0);
+        }
+        Self { limbs }
+    }
+}
+
+"#,
+        );
+    }
 }
 
 fn find_signature<'a>(
@@ -918,7 +1000,7 @@ fn lower_core_call(callee: &str, arguments: &[String]) -> Result<String, String>
     }
     match callee {
         "core::not" => unary_expression(callee, arguments, "!"),
-        "core::add" => checked_binary(callee, arguments, "checked_add", "addition"),
+        "core::add" => add_expression(arguments),
         "core::sub" => checked_binary(callee, arguments, "checked_sub", "subtraction"),
         "core::mul" => checked_binary(callee, arguments, "checked_mul", "multiplication"),
         "core::rem" => checked_binary(callee, arguments, "checked_rem", "remainder"),
@@ -932,6 +1014,14 @@ fn lower_core_call(callee: &str, arguments: &[String]) -> Result<String, String>
         "core::iterate_while" => iterate_while_expression(arguments),
         _ => Err(format!("unsupported core operation {callee}")),
     }
+}
+
+fn add_expression(arguments: &[String]) -> Result<String, String> {
+    require_argument_count("core::add", arguments, 2)?;
+    Ok(format!(
+        "__agentlang_add(&({}), &({}))",
+        arguments[0], arguments[1]
+    ))
 }
 
 fn binary_expression(callee: &str, arguments: &[String], operator: &str) -> Result<String, String> {

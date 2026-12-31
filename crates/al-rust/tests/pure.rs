@@ -971,3 +971,133 @@ fn run(value: U64) -> U64 !pure {
     assert_eq!(mapped.node_id, "doubled");
     assert_eq!(mapped.source_span.line_start, 4);
 }
+
+#[test]
+fn nat_addition_preserves_carry_beyond_u64_in_debug_and_release() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source = temporary.path().join("naturals.al");
+    fs::write(
+        &source,
+        r#"agentlang 0.1;
+module naturals;
+fn add(left: Nat, right: Nat) -> Nat !pure {
+    @sum: Nat = core::add(left, right);
+    return @sum;
+}
+"#,
+    )
+    .expect("write Nat addition source");
+
+    let generated =
+        compile_project(&source, "naturals::add").expect("lower an unbounded Nat addition graph");
+    generated
+        .write_to(temporary.path())
+        .expect("write generated Cargo project");
+
+    let lib_path = temporary.path().join("src/lib.rs");
+    let mut lib = OpenOptions::new()
+        .append(true)
+        .open(&lib_path)
+        .expect("open generated library for acceptance tests");
+    writeln!(
+        lib,
+        r#"
+#[cfg(test)]
+mod generated_acceptance {{
+    use super::{{add, Nat}};
+
+    #[test]
+    fn addition_carries_into_a_third_limb() {{
+        let high = Nat {{ limbs: vec![u32::MAX, u32::MAX] }};
+        assert_eq!(add(high, Nat::from(1_usize)), Nat {{ limbs: vec![0, 0, 1] }});
+    }}
+}}
+"#
+    )
+    .expect("append generated Nat acceptance test");
+
+    for profile in ["debug", "release"] {
+        let mut command = Command::new("cargo");
+        command
+            .arg("test")
+            .arg("--offline")
+            .arg("--manifest-path")
+            .arg(temporary.path().join("Cargo.toml"))
+            .env("CARGO_TARGET_DIR", temporary.path().join(profile));
+        if profile == "release" {
+            command.arg("--release");
+        }
+        let output = command.output().expect("run generated Cargo project");
+        assert!(
+            output.status.success(),
+            "generated {profile} project failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn nested_nat_addition_generates_runtime_support_in_debug_and_release() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source = temporary.path().join("naturals.al");
+    fs::write(
+        &source,
+        r#"agentlang 0.1;
+module naturals;
+fn sums_are_commutative(left: Nat, right: Nat) -> Bool !pure {
+    @same: Bool = core::eq(core::add(left, right), core::add(right, left));
+    return @same;
+}
+"#,
+    )
+    .expect("write nested Nat addition source");
+
+    let generated = compile_project(&source, "naturals::sums_are_commutative")
+        .expect("lower nested Nat additions");
+    generated
+        .write_to(temporary.path())
+        .expect("write generated Cargo project");
+
+    let lib_path = temporary.path().join("src/lib.rs");
+    let mut lib = OpenOptions::new()
+        .append(true)
+        .open(&lib_path)
+        .expect("open generated library for acceptance tests");
+    writeln!(
+        lib,
+        r#"
+#[cfg(test)]
+mod generated_acceptance {{
+    use super::{{sums_are_commutative, Nat}};
+
+    #[test]
+    fn nested_additions_have_the_same_exact_value() {{
+        let large = Nat {{ limbs: vec![u32::MAX, u32::MAX] }};
+        assert!(sums_are_commutative(large, Nat::from(1_usize)));
+    }}
+}}
+"#
+    )
+    .expect("append generated nested Nat acceptance test");
+
+    for profile in ["debug", "release"] {
+        let mut command = Command::new("cargo");
+        command
+            .arg("test")
+            .arg("--offline")
+            .arg("--manifest-path")
+            .arg(temporary.path().join("Cargo.toml"))
+            .env("CARGO_TARGET_DIR", temporary.path().join(profile));
+        if profile == "release" {
+            command.arg("--release");
+        }
+        let output = command.output().expect("run generated Cargo project");
+        assert!(
+            output.status.success(),
+            "generated {profile} project failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
