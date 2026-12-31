@@ -224,7 +224,7 @@ def main():
                 ),
             )
             publish_anchor = publish_link.get_attribute("href").split("#", 1)[1]
-            publish_link.click()
+            publish_link.send_keys(Keys.ENTER)
             wait_for(
                 driver,
                 lambda browser: browser.execute_script(
@@ -265,7 +265,7 @@ def main():
             driver.execute_script(
                 "arguments[0].scrollIntoView({block:'center'});", filter_link
             )
-            filter_link.click()
+            filter_link.send_keys(Keys.ENTER)
             wait_for(
                 driver,
                 lambda browser: browser.execute_script(
@@ -301,7 +301,7 @@ def main():
                 == "false"
             )
 
-            driver.find_element(By.ID, "graph-back").click()
+            driver.find_element(By.ID, "graph-back").send_keys(Keys.ENTER)
             wait_for(
                 driver,
                 lambda browser: browser.execute_script(
@@ -318,7 +318,7 @@ def main():
                 <= 1,
             )
             assert driver.find_element(By.ID, "graph-forward").get_attribute("disabled") is None
-            driver.find_element(By.ID, "graph-forward").click()
+            driver.find_element(By.ID, "graph-forward").send_keys(Keys.ENTER)
             wait_for(
                 driver,
                 lambda browser: browser.execute_script(
@@ -329,7 +329,7 @@ def main():
             driver.execute_script(
                 "document.getElementById(arguments[0]).remove()", filter_anchor
             )
-            driver.find_element(By.ID, "graph-back").click()
+            driver.find_element(By.ID, "graph-back").send_keys(Keys.ENTER)
             wait_for(
                 driver,
                 lambda browser: browser.execute_script(
@@ -337,7 +337,7 @@ def main():
                 )
                 == count_high_filter_call_anchor,
             )
-            driver.find_element(By.ID, "graph-forward").click()
+            driver.find_element(By.ID, "graph-forward").send_keys(Keys.ENTER)
             wait_for(
                 driver,
                 lambda browser: browser.execute_script(
@@ -409,7 +409,7 @@ def main():
                 alternate_caller_anchor,
                 count_high_anchor,
             ]
-            driver.find_element(By.ID, "graph-back").click()
+            driver.find_element(By.ID, "graph-back").send_keys(Keys.ENTER)
             wait_for(
                 driver,
                 lambda browser: browser.execute_script(
@@ -417,7 +417,7 @@ def main():
                 )
                 == alternate_caller_anchor,
             )
-            driver.find_element(By.ID, "graph-forward").click()
+            driver.find_element(By.ID, "graph-forward").send_keys(Keys.ENTER)
             wait_for(
                 driver,
                 lambda browser: browser.execute_script(
