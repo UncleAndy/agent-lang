@@ -64,6 +64,12 @@ def main():
                 lambda browser: "parameter"
                 in browser.find_element(By.ID, "graph-inspector").text,
             )
+            assert driver.execute_script(
+                "return document.querySelector('details.module > summary .prose').textContent.trim()"
+            ) == "Подсчёт и публикация"
+            assert driver.execute_script(
+                "return document.querySelector('details.function > summary .prose').textContent.trim()"
+            ) == "Подсчитать значения выше порога"
             assert (
                 driver.find_element(
                     By.CSS_SELECTOR, "button[data-set-projection='data']"
@@ -110,6 +116,7 @@ def main():
                 By.CSS_SELECTOR, "button[data-set-mode='prose']"
             ).click()
             assert not technical.is_displayed()
+            assert port_button.get_attribute("aria-pressed") == "true"
             driver.find_element(
                 By.CSS_SELECTOR, "button[data-set-projection='data']"
             ).click()
