@@ -267,6 +267,32 @@ fn exported_edges_match_snapshot_kinds_and_endpoints_for_every_example() {
     );
 }
 
+#[test]
+fn flow_projection_draws_visible_directed_edges_between_nodes() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let html = render_project(&project, &load_notes(&project).unwrap());
+
+    assert!(html.contains("<svg class=\"graph-links\""));
+    assert!(html.contains(
+        "data-edge-kind=\"data\" data-from=\"alerts::run::batch\" data-to=\"alerts::run::report\""
+    ));
+    assert!(html.contains("marker-end=\"url(#graph-arrow"));
+    assert!(html.contains("drawGraphEdges();"));
+}
+
+#[test]
+fn flow_projection_shows_execution_order_and_data_connection_legend() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let html = render_project(&project, &load_notes(&project).unwrap());
+
+    assert!(html.contains("class=\"graph-legend\""));
+    assert!(html.contains("Сплошная линия"));
+    assert!(html.contains("пунктирная линия"));
+    assert!(html.contains("стрелка показывает направление"));
+}
+
 fn assert_project_edges_exported(path: &Path) {
     let project = load_project(path).unwrap();
     let snapshot = project_snapshot(&project).unwrap();
@@ -313,7 +339,7 @@ fn flow_projection_shows_return_barrier_after_its_last_node() {
         .unwrap();
 
     let report = flow.find("data-node=\"alerts::run::report\"").unwrap();
-    let barrier = flow.find("data-edge-kind=\"return-barrier\"").unwrap();
+    let barrier = flow.find("class=\"return-barrier graph-node\"").unwrap();
     assert!(barrier > report);
     assert!(flow.contains("data-function=\"alerts::run\""));
 }
@@ -401,7 +427,7 @@ fn search_control_is_accessible_and_filters_graph_symbols_and_notes() {
     let html = render_project(&project, &load_notes(&project).unwrap());
 
     assert!(html.contains("id=\"graph-search\" type=\"search\""));
-    assert!(html.contains("aria-label=\"Search by title or symbol\""));
+    assert!(html.contains("aria-label=\"Поиск по названию или символу\""));
     assert!(html.contains("id=\"search-status\" role=\"status\""));
     assert!(html.contains("search.addEventListener('input'"));
     assert!(html.contains("node.hidden = Boolean"));

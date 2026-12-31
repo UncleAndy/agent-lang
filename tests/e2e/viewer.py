@@ -726,6 +726,14 @@ def main():
             )
             driver.set_window_size(1280, 900)
             flow_handle = flow_node.find_element(By.CSS_SELECTOR, "button[data-layout-handle]")
+            flow_edge = driver.find_element(
+                By.CSS_SELECTOR,
+                "svg[data-graph-projection='flow'] path[data-from='alerts::run::batch'][data-to='alerts::run::report']",
+            )
+            flow_edge_before_move = driver.execute_script(
+                "return arguments[0].getAttribute('d')", flow_edge
+            )
+            assert flow_edge_before_move
             driver.execute_script("arguments[0].scrollIntoView({block:'center'});", flow_handle)
             flow_x = int(flow_node.get_attribute("data-layout-x"))
             flow_handle.send_keys(Keys.ARROW_RIGHT)
@@ -745,6 +753,13 @@ def main():
                     flow_node,
                 )
                 == f"{flow_x + 48},{flow_y + 24}",
+            )
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script(
+                    "return arguments[0].getAttribute('d')", flow_edge
+                )
+                != flow_edge_before_move,
             )
             driver.find_element(By.CSS_SELECTOR, "button[data-set-projection='data']").click()
             data_node = driver.find_element(

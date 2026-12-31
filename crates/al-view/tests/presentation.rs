@@ -24,6 +24,32 @@ fn rendering_uses_independent_flow_and_data_positions_for_the_same_node() {
 }
 
 #[test]
+fn default_layout_places_flow_nodes_in_a_readable_top_down_sequence() {
+    let project_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&project_path).unwrap();
+    let snapshot = project_snapshot(&project).unwrap();
+    let html = render_with_layout(
+        &project,
+        &snapshot,
+        &load_notes(&project).unwrap(),
+        &PresentationLayout::default(),
+    );
+
+    let first = html
+        .find("data-layout-projection=\"flow\" data-layout-address=\"alerts::run::batch\"")
+        .unwrap();
+    let second = html
+        .find("data-layout-projection=\"flow\" data-layout-address=\"alerts::run::report\"")
+        .unwrap();
+    assert!(
+        first < second,
+        "dependency order should read from top to bottom"
+    );
+    assert!(html[first..].contains("data-layout-x=\"40\" data-layout-y=\"40\""));
+    assert!(html[second..].contains("data-layout-x=\"40\" data-layout-y=\"220\""));
+}
+
+#[test]
 fn every_graph_node_has_independently_movable_flow_and_data_views() {
     let project_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
     let project = load_project(&project_path).unwrap();

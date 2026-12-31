@@ -120,13 +120,14 @@ fn node_html(
     module: &Module,
     body: &FunctionBody,
     context: &RenderContext<'_>,
+    index_offset: usize,
 ) {
     for (index, node) in ordered_nodes(body).into_iter().enumerate() {
         let target = format!("{}/@{}", body.function, node.id);
         let node_label = label(context, &module.name, &target);
         let node_why = rationale(context, &module.name, &target);
         let address = format!("{}::{}::{}", module.name, body.function, node.id);
-        let placement = layout_attributes(context.layout, "flow", &address, index);
+        let placement = layout_attributes(context.layout, "flow", &address, index + index_offset);
         let drill_target = resolve_function_target(project, &module.name, &node.callee)
             .map(|target| {
                 format!(
@@ -381,6 +382,104 @@ fn edge_html(html: &mut String, function: &FunctionAddress, edge: &al_core::Snap
     );
 }
 
+fn graph_edge_endpoint(function: &FunctionAddress, endpoint: &str) -> String {
+    let local_node = match endpoint {
+        "return" => "@return",
+        node if node.starts_with('@') => node
+            .strip_prefix('@')
+            .unwrap_or(node)
+            .split(".input[")
+            .next()
+            .unwrap_or_default(),
+        _ => "@inputs",
+    };
+    format!(
+        "{}::{}::{local_node}",
+        function.module_path, function.function
+    )
+}
+
+fn edge_is_visible_in_projection(kind: SnapshotEdgeKind, projection: &str) -> bool {
+    match projection {
+        "flow" => matches!(
+            kind,
+            SnapshotEdgeKind::Data | SnapshotEdgeKind::Completion | SnapshotEdgeKind::ReturnBarrier
+        ),
+        "data" => kind == SnapshotEdgeKind::Data,
+        _ => false,
+    }
+}
+
+fn graph_edges_html(
+    html: &mut String,
+    snapshot: &ProjectSnapshot,
+    function: &FunctionAddress,
+    projection: &str,
+) {
+    let marker = format!(
+        "graph-arrow-{}-{projection}",
+        function_dom_id(&function.module_path, &function.function)
+    );
+    let _ = write!(
+        html,
+        "<svg class=\"graph-links\" data-graph-projection=\"{projection}\" role=\"img\" aria-label=\"Graph connections\"><defs><marker id=\"{marker}\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M 0 0 L 10 5 L 0 10 z\"></path></marker></defs>"
+    );
+    for edge in snapshot.edges.iter().filter(|edge| {
+        &edge.function == function && edge_is_visible_in_projection(edge.kind, projection)
+    }) {
+        graph_edge_html(html, edge, function, &marker);
+    }
+    html.push_str("</svg>");
+}
+
+fn graph_edge_html(
+    html: &mut String,
+    edge: &al_core::SnapshotEdge,
+    function: &FunctionAddress,
+    marker: &str,
+) {
+    let from = graph_edge_endpoint(function, &edge.from);
+    let to = graph_edge_endpoint(function, &edge.to);
+    let kind = edge_kind_name(edge.kind);
+    let _ = write!(
+        html,
+        "<path class=\"graph-edge graph-edge-{kind}\" data-edge-kind=\"{kind}\" data-from=\"{}\" data-to=\"{}\" marker-end=\"url(#{marker})\"><title>{}: {} → {}</title></path>",
+        escaped(&from),
+        escaped(&to),
+        kind,
+        escaped(&edge.from),
+        escaped(&edge.to)
+    );
+}
+
+fn input_node_html(
+    html: &mut String,
+    module: &Module,
+    function: &str,
+    signature: &al_core::Signature,
+    layout: &PresentationLayout,
+    projection: &str,
+) {
+    if signature.args.is_empty() {
+        return;
+    }
+    let address = format!("{}::{function}::@inputs", module.name);
+    let placement = layout_attributes(layout, projection, &address, 0);
+    let inputs = signature
+        .args
+        .iter()
+        .zip(&signature.arg_types)
+        .map(|(name, type_name)| format!("{name}: {type_name}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let _ = write!(
+        html,
+        "<li class=\"graph-node graph-inputs\" data-node=\"{}\"{placement}><button class=\"node-move\" type=\"button\" data-layout-handle aria-label=\"Move graph input\" title=\"Drag or use arrow keys to move\">↕</button><strong>Входные данные</strong><small>{}</small></li>",
+        escaped(&address),
+        escaped(&inputs)
+    );
+}
+
 fn execution_region_description(region: &al_core::ExecutionRegion) -> String {
     let domain = domain_name(region.domain);
     let constraints = region
@@ -499,13 +598,14 @@ fn return_barrier_html(
     function: &FunctionAddress,
     layout: &PresentationLayout,
     index: usize,
+    projection: &str,
 ) {
     let Some(selector) = snapshot.return_selectors.get(function) else {
         return;
     };
     let address = format!("{}::{}", function.module_path, function.function);
     let layout_address = format!("{address}::@return");
-    let placement = layout_attributes(layout, "flow", &layout_address, index);
+    let placement = layout_attributes(layout, projection, &layout_address, index);
     let _ = write!(
         html,
         "<li class=\"return-barrier graph-node\" data-edge-kind=\"return-barrier\" data-function=\"{}\"{placement}><button class=\"node-move\" type=\"button\" data-layout-handle aria-label=\"Move graph block\" title=\"Drag or use arrow keys to move\">↕</button><span class=\"prose\">Function return</span><code class=\"technical\">return {}</code></li>",
@@ -568,13 +668,26 @@ fn function_html(
             function: name.clone(),
         };
         if let Some(body) = module.bodies.iter().find(|body| body.function == *name) {
-            html.push_str("<div class=\"graph-viewport\" data-layout-stage=\"flow\" role=\"region\" aria-label=\"Control flow graph\"><ol class=\"flow\">");
-            node_html(html, project, module, body, context);
-            return_barrier_html(html, snapshot, &address, context.layout, body.nodes.len());
-            html.push_str("</ol></div><div class=\"data\"><p>Values and dependencies</p><div class=\"graph-viewport\" data-layout-stage=\"data\" role=\"region\" aria-label=\"Dataflow graph\"><ol class=\"data-stage\">");
+            html.push_str("<div class=\"graph-viewport\" data-layout-stage=\"flow\" role=\"region\" aria-label=\"Execution flow graph\"><ol class=\"flow\">");
+            graph_edges_html(html, snapshot, &address, "flow");
+            input_node_html(html, module, name, signature, context.layout, "flow");
+            let index_offset = usize::from(!signature.args.is_empty());
+            node_html(html, project, module, body, context, index_offset);
+            return_barrier_html(
+                html,
+                snapshot,
+                &address,
+                context.layout,
+                body.nodes.len() + index_offset,
+                "flow",
+            );
+            html.push_str("</ol></div><div class=\"data\"><p>Потоки данных и зависимости</p><div class=\"graph-viewport\" data-layout-stage=\"data\" role=\"region\" aria-label=\"Dataflow graph\"><ol class=\"data-stage\">");
+            graph_edges_html(html, snapshot, &address, "data");
+            input_node_html(html, module, name, signature, context.layout, "data");
             for (index, node) in ordered_nodes(body).into_iter().enumerate() {
                 let node_address = format!("{}::{name}::{}", module.name, node.id);
-                let placement = layout_attributes(context.layout, "data", &node_address, index);
+                let placement =
+                    layout_attributes(context.layout, "data", &node_address, index + index_offset);
                 let node_label = label(context, &module.name, &format!("{name}/@{}", node.id));
                 let node_why = rationale(context, &module.name, &format!("{name}/@{}", node.id));
                 let drill_target = resolve_function_target(project, &module.name, &node.callee)
@@ -587,7 +700,7 @@ fn function_html(
                     .unwrap_or_default();
                 let _ = write!(
                     html,
-                    "<li id=\"{}\" data-node=\"{}\"{placement}><button class=\"node-move\" type=\"button\" data-layout-handle aria-label=\"Move graph block\" title=\"Drag or use arrow keys to move\">↕</button><button class=\"node-select\" type=\"button\" data-select-node=\"{}\" data-selection-rationale=\"{}\"{} aria-controls=\"graph-inspector\">{}</button><span class=\"technical\"> — inputs: {}; after: {}</span></li>",
+                    "<li class=\"graph-node\" id=\"{}\" data-node=\"{}\"{placement}><button class=\"node-move\" type=\"button\" data-layout-handle aria-label=\"Move graph block\" title=\"Drag or use arrow keys to move\">↕</button><button class=\"node-select\" type=\"button\" data-select-node=\"{}\" data-selection-rationale=\"{}\"{} aria-controls=\"graph-inspector\">{}</button><span class=\"technical\"> — inputs: {}; after: {}</span></li>",
                     escaped(&data_node_dom_id(&module.name, name, &node.id)),
                     escaped(&node_address),
                     escaped(&node_address),
@@ -598,6 +711,14 @@ fn function_html(
                     escaped(&node.after.join(", "))
                 );
             }
+            return_barrier_html(
+                html,
+                snapshot,
+                &address,
+                context.layout,
+                body.nodes.len() + index_offset,
+                "data",
+            );
             html.push_str("</ol></div>");
             edges_html(html, snapshot, &address);
             execution_details_html(html, snapshot, &address);
@@ -638,23 +759,24 @@ pub fn render_with_layout(
 body{max-width:1080px;margin:auto;padding:2rem}h1{margin:0 0 .3rem}header p{color:#aeb8c8}
 nav{display:flex;gap:.6rem;flex-wrap:wrap;margin:1.5rem 0}button{background:#273449;color:inherit;border:1px solid #62748e;border-radius:.5rem;padding:.55rem .9rem;cursor:pointer}
 button[aria-pressed=true]{border-color:#8fdcd7;background:#22545c}button.outline-target{display:block;width:100%;text-align:left;font:inherit}button.outline-target:focus-visible{outline:2px solid #8fdcd7;outline-offset:2px}button.node-select{display:block;text-align:left;font:inherit;background:transparent;border:0;padding:0;color:inherit}button.node-select:focus-visible,button.node-move:focus-visible{outline:2px solid #8fdcd7;outline-offset:3px}button.node-move{float:right;padding:.1rem .4rem;line-height:1.25;touch-action:none;cursor:grab}button.node-move:active{cursor:grabbing}label.search{display:flex;align-items:center;gap:.5rem}input[type=search]{background:#101722;color:inherit;border:1px solid #62748e;border-radius:.4rem;padding:.55rem}details{border:1px solid #42516a;border-radius:.65rem;margin:.8rem 0;padding:.8rem 1rem;background:#182438}
-summary{cursor:pointer;font-size:1.15rem;font-weight:650}.function{margin-left:1rem;background:#1e2e41}.node{padding:.7rem;margin:.5rem 0;background:#24344a;border-left:3px solid #8fdcd7;border-radius:.3rem}.graph-viewport{max-width:100%;overflow:auto;border:1px solid #42516a;border-radius:.4rem;margin:.6rem 0}.graph-viewport > ol{box-sizing:border-box;position:relative;min-width:840px;min-height:240px;list-style:none;margin:0;padding:0;transform:scale(var(--graph-zoom,1));transform-origin:top left}.graph-viewport > ol > .graph-node,.graph-viewport > ol > li[data-layout-address]{position:absolute;box-sizing:border-box;left:var(--node-x);top:var(--node-y);width:220px;margin:0;padding:.7rem;background:#24344a;border:1px solid #62748e;border-left:3px solid #8fdcd7;border-radius:.4rem}#graph-inspector{border:1px solid #62748e;border-radius:.6rem;padding:.7rem 1rem;margin:.8rem 0;background:#182438}#graph-inspector h2{font-size:1rem;margin:.1rem 0 .4rem}
+summary{cursor:pointer;font-size:1.15rem;font-weight:650}.function{margin-left:1rem;background:#1e2e41}.node{padding:.7rem;margin:.5rem 0;background:#24344a;border-left:3px solid #8fdcd7;border-radius:.3rem}.graph-viewport{max-width:100%;overflow:auto;border:1px solid #42516a;border-radius:.4rem;margin:.6rem 0}.graph-viewport > ol{box-sizing:border-box;position:relative;min-width:840px;min-height:240px;list-style:none;margin:0;padding:0;transform:scale(var(--graph-zoom,1));transform-origin:top left}.graph-viewport > ol > .graph-node,.graph-viewport > ol > li[data-layout-address]{position:absolute;z-index:1;box-sizing:border-box;left:var(--node-x);top:var(--node-y);width:220px;margin:0;padding:.7rem;background:#24344a;border:1px solid #62748e;border-left:3px solid #8fdcd7;border-radius:.4rem}.graph-links{position:absolute;z-index:0;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}.graph-links marker path{fill:#dce7f4}.graph-edge{fill:none;stroke:#69cfc2;stroke-width:2.5}.graph-edge-completion{stroke:#f4bd54;stroke-dasharray:8 6}.graph-edge-return-barrier{stroke:#98a7bd;stroke-dasharray:3 6}.graph-inputs{border-left-color:#90b8ff!important}.graph-inputs strong{display:block}.graph-legend{margin:.4rem 0;color:#c2cede;font-size:.95rem}#graph-inspector{border:1px solid #62748e;border-radius:.6rem;padding:.7rem 1rem;margin:.8rem 0;background:#182438}#graph-inspector h2{font-size:1rem;margin:.1rem 0 .4rem}
 small{display:block;color:#b7c2d2}.unverified{font-size:.7em;color:#ffd08a;margin-left:.5em}.stale{font-size:.7em;color:#ff9a9a;margin-left:.5em}.technical{display:none;color:#9ed7ee;white-space:pre-wrap;overflow-wrap:anywhere}
 body[data-mode="details"] .technical{display:block}body[data-projection="flow"] .data,body[data-projection="data"] .flow{display:none}
 code{font:14px/1.5 ui-monospace,monospace}ol{padding-left:1.5rem}#graph-breadcrumbs ol{display:flex;flex-wrap:wrap;gap:.4rem;list-style:none;padding:0;margin:0}#graph-breadcrumbs button{padding:.25rem .5rem}[hidden]{display:none!important}
 </style></head><body data-mode="prose" data-projection="flow" data-graph-zoom="1"><header><h1>AgentLang</h1><p>Project overview · choose a module to explore</p></header>
-<nav aria-label="Graph controls"><label class="search">Search <input id="graph-search" type="search" aria-label="Search by title or symbol"></label>
+<nav aria-label="Управление графом"><label class="search">Поиск <input id="graph-search" type="search" aria-label="Поиск по названию или символу"></label>
 <span id="search-status" role="status" aria-live="polite"></span>
 <button type="button" id="graph-up" aria-label="Up to containing scope" disabled>Up</button>
 <button type="button" id="graph-back" aria-label="Back" disabled>Back</button>
 <button type="button" id="graph-forward" aria-label="Forward" disabled>Forward</button>
-<button type="button" data-set-mode="prose" aria-pressed="true">Explanations only</button>
-<button type="button" data-set-mode="details" aria-pressed="false">Explanations + code and details</button>
-<button type="button" data-set-projection="flow" aria-pressed="true">Flow</button>
-<button type="button" data-set-projection="data" aria-pressed="false">Data</button>
+<button type="button" data-set-mode="prose" aria-pressed="true">Только пояснения</button>
+<button type="button" data-set-mode="details" aria-pressed="false">Пояснения, код и детали</button>
+<button type="button" data-set-projection="flow" aria-pressed="true">Порядок выполнения</button>
+<button type="button" data-set-projection="data" aria-pressed="false">Потоки данных</button>
 <button type="button" id="graph-zoom-out" aria-label="Zoom out">−</button><span id="graph-zoom-value" role="status" aria-live="polite">100%</span><button type="button" id="graph-zoom-in" aria-label="Zoom in">+</button>
 <span id="layout-save-status" role="status" aria-live="polite"></span>
-<button type="button" id="save-presentation-layout">Save layout</button></nav>
+<button type="button" id="save-presentation-layout">Сохранить расположение</button></nav>
+<p class="graph-legend">Сплошная линия — зависимость данных; пунктирная линия — порядок выполнения или барьер возврата; стрелка показывает направление связи.</p>
 <nav id="graph-breadcrumbs" aria-label="Navigation breadcrumb"><ol></ol></nav><nav id="graph-text-outline" aria-label="Text outline"><details><summary>Text outline</summary><ol id="graph-outline-list"></ol></details></nav><main>
 <aside id="graph-inspector" aria-labelledby="inspector-heading" aria-live="polite"><h2 id="inspector-heading">Selection</h2>
 <p id="inspector-title">Select a graph block.</p><p id="inspector-rationale"></p>
@@ -699,6 +821,44 @@ function resizeGraphStages(){
   stage.style.width=`${width}px`;
   stage.style.height=`${height}px`;
  }
+ drawGraphEdges();
+}
+function graphEdgePath(svg,from,to){
+ const zoom=Number(document.body.dataset.graphZoom??1);
+ const origin=svg.getBoundingClientRect();
+ const source=from.getBoundingClientRect();
+ const target=to.getBoundingClientRect();
+ const x1=(source.left+source.width/2-origin.left)/zoom;
+ const y1=(source.top+source.height/2-origin.top)/zoom;
+ const x2=(target.left+target.width/2-origin.left)/zoom;
+ const y2=(target.top+target.height/2-origin.top)/zoom;
+ if(Math.abs(y2-y1)>=Math.abs(x2-x1)){
+  const direction=Math.sign(y2-y1)||1;
+  const startY=y1+direction*source.height/zoom/2;
+  const endY=y2-direction*target.height/zoom/2;
+  const bend=(startY+endY)/2;
+  return `M ${x1} ${startY} C ${x1} ${bend}, ${x2} ${bend}, ${x2} ${endY}`;
+ }
+ const direction=Math.sign(x2-x1)||1;
+ const startX=x1+direction*source.width/zoom/2;
+ const endX=x2-direction*target.width/zoom/2;
+ const bend=(startX+endX)/2;
+ return `M ${startX} ${y1} C ${bend} ${y1}, ${bend} ${y2}, ${endX} ${y2}`;
+}
+function drawGraphEdges(){
+ for(const viewport of document.querySelectorAll('[data-layout-stage]')){
+  const stage=viewport.querySelector(':scope > ol');
+  const svg=stage?.querySelector(':scope > svg.graph-links');
+  if(!stage||!svg)continue;
+  const nodes=new Map([...stage.querySelectorAll(':scope > [data-layout-address]')]
+   .map(node=>[node.dataset.layoutAddress,node]));
+  for(const edge of svg.querySelectorAll('path.graph-edge')){
+   const from=nodes.get(edge.dataset.from);
+   const to=nodes.get(edge.dataset.to);
+   edge.hidden=Boolean(!from||!to||!from.getClientRects().length||!to.getClientRects().length);
+   if(!edge.hidden)edge.setAttribute('d',graphEdgePath(svg,from,to));
+  }
+ }
 }
 resizeGraphStages();
 function applyGraphZoom(value){
@@ -706,6 +866,7 @@ function applyGraphZoom(value){
  document.body.dataset.graphZoom=String(zoom);
  document.documentElement.style.setProperty('--graph-zoom',String(zoom));
  document.getElementById('graph-zoom-value').textContent=`${Math.round(zoom*100)}%`;
+ drawGraphEdges();
 }
 function setGraphZoom(value){
  applyGraphZoom(value);
@@ -780,7 +941,7 @@ for(const button of document.querySelectorAll('button[data-set-mode],button[data
   for(const peer of document.querySelectorAll('button[data-set-'+group+']'))
    peer.setAttribute('aria-pressed',String(peer===button));
   if(group==='mode') updateInspector();
-  else { saveCurrentRouteView(); renderTextOutline(); }
+  else { drawGraphEdges(); saveCurrentRouteView(); renderTextOutline(); }
  });
 }
 const upButton=document.getElementById('graph-up');
@@ -1155,7 +1316,10 @@ for(const scope of document.querySelectorAll('details.module,details.function'))
  });
 }
 for(const scope of document.querySelectorAll('details[data-scope-anchor]'))
- scope.addEventListener('toggle',saveCurrentRouteView);
+ scope.addEventListener('toggle',()=>{
+  if(scope.open)requestAnimationFrame(resizeGraphStages);
+  saveCurrentRouteView();
+ });
 let routeSavePending=false;
 function scheduleRouteViewSave(){
  if(routeSavePending||routeIndex<0)return;

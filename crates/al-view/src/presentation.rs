@@ -64,8 +64,8 @@ impl PresentationLayout {
         self.position(projection, address)
             .copied()
             .unwrap_or(Position {
-                x: 40.0 + (index % 3) as f64 * 260.0,
-                y: 40.0 + (index / 3) as f64 * 140.0,
+                x: 40.0,
+                y: 40.0 + index as f64 * 180.0,
             })
     }
 }

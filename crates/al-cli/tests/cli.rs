@@ -181,7 +181,7 @@ fn view_export_creates_human_first_html_for_split_project() {
     let html = std::fs::read_to_string(export).unwrap();
     assert!(html.contains("Подсчёт и публикация"), "{html}");
     assert!(html.contains("Порог отбора"), "{html}");
-    assert!(html.contains("Explanations only"));
+    assert!(html.contains("Только пояснения"));
 }
 
 #[test]
