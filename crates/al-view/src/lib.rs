@@ -568,10 +568,10 @@ fn function_html(
             function: name.clone(),
         };
         if let Some(body) = module.bodies.iter().find(|body| body.function == *name) {
-            html.push_str("<div class=\"graph-viewport\" data-layout-stage role=\"region\" aria-label=\"Control flow graph\"><ol class=\"flow\">");
+            html.push_str("<div class=\"graph-viewport\" data-layout-stage=\"flow\" role=\"region\" aria-label=\"Control flow graph\"><ol class=\"flow\">");
             node_html(html, project, module, body, context);
             return_barrier_html(html, snapshot, &address, context.layout, body.nodes.len());
-            html.push_str("</ol></div><div class=\"data\"><p>Values and dependencies</p><div class=\"graph-viewport\" data-layout-stage role=\"region\" aria-label=\"Dataflow graph\"><ol class=\"data-stage\">");
+            html.push_str("</ol></div><div class=\"data\"><p>Values and dependencies</p><div class=\"graph-viewport\" data-layout-stage=\"data\" role=\"region\" aria-label=\"Dataflow graph\"><ol class=\"data-stage\">");
             for (index, node) in ordered_nodes(body).into_iter().enumerate() {
                 let node_address = format!("{}::{name}::{}", module.name, node.id);
                 let placement = layout_attributes(context.layout, "data", &node_address, index);
@@ -637,12 +637,12 @@ pub fn render_with_layout(
 :root{color-scheme:dark;font:16px/1.5 system-ui,sans-serif;background:#101722;color:#e9edf5}
 body{max-width:1080px;margin:auto;padding:2rem}h1{margin:0 0 .3rem}header p{color:#aeb8c8}
 nav{display:flex;gap:.6rem;flex-wrap:wrap;margin:1.5rem 0}button{background:#273449;color:inherit;border:1px solid #62748e;border-radius:.5rem;padding:.55rem .9rem;cursor:pointer}
-button[aria-pressed=true]{border-color:#8fdcd7;background:#22545c}button.node-select{display:block;text-align:left;font:inherit;background:transparent;border:0;padding:0;color:inherit}button.node-select:focus-visible,button.node-move:focus-visible{outline:2px solid #8fdcd7;outline-offset:3px}button.node-move{float:right;padding:.1rem .4rem;line-height:1.25;touch-action:none;cursor:grab}button.node-move:active{cursor:grabbing}label.search{display:flex;align-items:center;gap:.5rem}input[type=search]{background:#101722;color:inherit;border:1px solid #62748e;border-radius:.4rem;padding:.55rem}details{border:1px solid #42516a;border-radius:.65rem;margin:.8rem 0;padding:.8rem 1rem;background:#182438}
-summary{cursor:pointer;font-size:1.15rem;font-weight:650}.function{margin-left:1rem;background:#1e2e41}.node{padding:.7rem;margin:.5rem 0;background:#24344a;border-left:3px solid #8fdcd7;border-radius:.3rem}.graph-viewport{max-width:100%;overflow:auto;border:1px solid #42516a;border-radius:.4rem;margin:.6rem 0}.graph-viewport > ol{box-sizing:border-box;position:relative;min-width:840px;min-height:240px;list-style:none;margin:0;padding:0}.graph-viewport > ol > .graph-node,.graph-viewport > ol > li[data-layout-address]{position:absolute;box-sizing:border-box;left:var(--node-x);top:var(--node-y);width:220px;margin:0;padding:.7rem;background:#24344a;border:1px solid #62748e;border-left:3px solid #8fdcd7;border-radius:.4rem}#graph-inspector{border:1px solid #62748e;border-radius:.6rem;padding:.7rem 1rem;margin:.8rem 0;background:#182438}#graph-inspector h2{font-size:1rem;margin:.1rem 0 .4rem}
+button[aria-pressed=true]{border-color:#8fdcd7;background:#22545c}button.outline-target{display:block;width:100%;text-align:left;font:inherit}button.outline-target:focus-visible{outline:2px solid #8fdcd7;outline-offset:2px}button.node-select{display:block;text-align:left;font:inherit;background:transparent;border:0;padding:0;color:inherit}button.node-select:focus-visible,button.node-move:focus-visible{outline:2px solid #8fdcd7;outline-offset:3px}button.node-move{float:right;padding:.1rem .4rem;line-height:1.25;touch-action:none;cursor:grab}button.node-move:active{cursor:grabbing}label.search{display:flex;align-items:center;gap:.5rem}input[type=search]{background:#101722;color:inherit;border:1px solid #62748e;border-radius:.4rem;padding:.55rem}details{border:1px solid #42516a;border-radius:.65rem;margin:.8rem 0;padding:.8rem 1rem;background:#182438}
+summary{cursor:pointer;font-size:1.15rem;font-weight:650}.function{margin-left:1rem;background:#1e2e41}.node{padding:.7rem;margin:.5rem 0;background:#24344a;border-left:3px solid #8fdcd7;border-radius:.3rem}.graph-viewport{max-width:100%;overflow:auto;border:1px solid #42516a;border-radius:.4rem;margin:.6rem 0}.graph-viewport > ol{box-sizing:border-box;position:relative;min-width:840px;min-height:240px;list-style:none;margin:0;padding:0;transform:scale(var(--graph-zoom,1));transform-origin:top left}.graph-viewport > ol > .graph-node,.graph-viewport > ol > li[data-layout-address]{position:absolute;box-sizing:border-box;left:var(--node-x);top:var(--node-y);width:220px;margin:0;padding:.7rem;background:#24344a;border:1px solid #62748e;border-left:3px solid #8fdcd7;border-radius:.4rem}#graph-inspector{border:1px solid #62748e;border-radius:.6rem;padding:.7rem 1rem;margin:.8rem 0;background:#182438}#graph-inspector h2{font-size:1rem;margin:.1rem 0 .4rem}
 small{display:block;color:#b7c2d2}.unverified{font-size:.7em;color:#ffd08a;margin-left:.5em}.stale{font-size:.7em;color:#ff9a9a;margin-left:.5em}.technical{display:none;color:#9ed7ee;white-space:pre-wrap;overflow-wrap:anywhere}
 body[data-mode="details"] .technical{display:block}body[data-projection="flow"] .data,body[data-projection="data"] .flow{display:none}
 code{font:14px/1.5 ui-monospace,monospace}ol{padding-left:1.5rem}#graph-breadcrumbs ol{display:flex;flex-wrap:wrap;gap:.4rem;list-style:none;padding:0;margin:0}#graph-breadcrumbs button{padding:.25rem .5rem}[hidden]{display:none!important}
-</style></head><body data-mode="prose" data-projection="flow"><header><h1>AgentLang</h1><p>Project overview · choose a module to explore</p></header>
+</style></head><body data-mode="prose" data-projection="flow" data-graph-zoom="1"><header><h1>AgentLang</h1><p>Project overview · choose a module to explore</p></header>
 <nav aria-label="Graph controls"><label class="search">Search <input id="graph-search" type="search" aria-label="Search by title or symbol"></label>
 <span id="search-status" role="status" aria-live="polite"></span>
 <button type="button" id="graph-up" aria-label="Up to containing scope" disabled>Up</button>
@@ -652,9 +652,10 @@ code{font:14px/1.5 ui-monospace,monospace}ol{padding-left:1.5rem}#graph-breadcru
 <button type="button" data-set-mode="details" aria-pressed="false">Explanations + code and details</button>
 <button type="button" data-set-projection="flow" aria-pressed="true">Flow</button>
 <button type="button" data-set-projection="data" aria-pressed="false">Data</button>
+<button type="button" id="graph-zoom-out" aria-label="Zoom out">−</button><span id="graph-zoom-value" role="status" aria-live="polite">100%</span><button type="button" id="graph-zoom-in" aria-label="Zoom in">+</button>
 <span id="layout-save-status" role="status" aria-live="polite"></span>
 <button type="button" id="save-presentation-layout">Save layout</button></nav>
-<nav id="graph-breadcrumbs" aria-label="Navigation breadcrumb"><ol></ol></nav><main>
+<nav id="graph-breadcrumbs" aria-label="Navigation breadcrumb"><ol></ol></nav><nav id="graph-text-outline" aria-label="Text outline"><details><summary>Text outline</summary><ol id="graph-outline-list"></ol></details></nav><main>
 <aside id="graph-inspector" aria-labelledby="inspector-heading" aria-live="polite"><h2 id="inspector-heading">Selection</h2>
 <p id="inspector-title">Select a graph block.</p><p id="inspector-rationale"></p>
 <pre id="inspector-technical" class="technical" hidden><code></code></pre></aside>"#,
@@ -700,6 +701,22 @@ function resizeGraphStages(){
  }
 }
 resizeGraphStages();
+function applyGraphZoom(value){
+ const zoom=Math.max(0.5,Math.min(2,Math.round(value*100)/100));
+ document.body.dataset.graphZoom=String(zoom);
+ document.documentElement.style.setProperty('--graph-zoom',String(zoom));
+ document.getElementById('graph-zoom-value').textContent=`${Math.round(zoom*100)}%`;
+}
+function setGraphZoom(value){
+ applyGraphZoom(value);
+ saveCurrentRouteView();
+}
+for(const button of document.querySelectorAll('#graph-zoom-in,#graph-zoom-out')){
+ button.addEventListener('click',()=>{
+  const direction=button.id==='graph-zoom-in'?1:-1;
+  setGraphZoom(Number(document.body.dataset.graphZoom)+direction*0.25);
+ });
+}
 function setGraphNodePosition(node,x,y){
  const nextX=Math.max(0,Math.min(100000,Math.round(x)));
  const nextY=Math.max(0,Math.min(100000,Math.round(y)));
@@ -763,7 +780,7 @@ for(const button of document.querySelectorAll('button[data-set-mode],button[data
   for(const peer of document.querySelectorAll('button[data-set-'+group+']'))
    peer.setAttribute('aria-pressed',String(peer===button));
   if(group==='mode') updateInspector();
-  else saveCurrentRouteView();
+  else { saveCurrentRouteView(); renderTextOutline(); }
  });
 }
 const upButton=document.getElementById('graph-up');
@@ -771,14 +788,40 @@ const backButton=document.getElementById('graph-back');
 const forwardButton=document.getElementById('graph-forward');
 const breadcrumbs=document.querySelector('#graph-breadcrumbs ol');
 history.scrollRestoration='manual';
+function graphStageKey(stage){
+ const anchor=stage.closest('details.function')?.querySelector(':scope > .function-anchor')?.id??'unknown';
+ return `${anchor}:${stage.dataset.layoutStage}`;
+}
+function captureGraphPan(){
+ const pan={};
+ for(const stage of document.querySelectorAll('[data-layout-stage]'))
+  pan[graphStageKey(stage)]={left:stage.scrollLeft,top:stage.scrollTop};
+ return pan;
+}
+function restoreGraphPan(pan){
+ for(const stage of document.querySelectorAll('[data-layout-stage]')){
+  const position=pan[graphStageKey(stage)]??{left:0,top:0};
+  stage.scrollLeft=position.left;
+  stage.scrollTop=position.top;
+ }
+}
 let routeAnchors=[];
 let routeProjections=[];
 let routeViews=[];
 let routeIndex=-1;
+function selectedLocationAnchor(){
+ return selectedButton?.closest('[data-node]')?.id??
+  selectedPort?.closest('[data-port]')?.id??
+  selectedScope?.querySelector(':scope > .function-anchor,:scope > .module-anchor')?.id??null;
+}
 function captureRouteView(){
  return {
   projection:document.body.dataset.projection,
   expanded:[...document.querySelectorAll('details[open][data-scope-anchor]')].map(scope=>scope.dataset.scopeAnchor),
+  outlineOpen:document.querySelector('#graph-text-outline > details')?.open??false,
+  zoom:Number(document.body.dataset.graphZoom??1),
+  pan:captureGraphPan(),
+  selectedAnchor:selectedLocationAnchor(),
   scrollX:window.scrollX,
   scrollY:window.scrollY
  };
@@ -860,7 +903,15 @@ function restoreRouteView(state,anchor){
  const expanded=new Set(view.expanded??[]);
  for(const scope of document.querySelectorAll('details[data-scope-anchor]'))
   scope.open=expanded.has(scope.dataset.scopeAnchor);
+ const outline=document.querySelector('#graph-text-outline > details');
+ if(outline)outline.open=Boolean(view.outlineOpen);
+ applyGraphZoom(view.zoom??1);
+ restoreGraphPan(view.pan??{});
  restoreLocation(anchor,false);
+ if(view.selectedAnchor&&view.selectedAnchor!==anchor){
+  if(document.getElementById(view.selectedAnchor))selectInspectorFromAnchor(view.selectedAnchor);
+  else showStaleLocation(view.selectedAnchor);
+ }
  window.scrollTo(view.scrollX??0,view.scrollY??0);
 }
 function updateNavigationControls(){
@@ -1106,11 +1157,14 @@ for(const scope of document.querySelectorAll('details.module,details.function'))
 for(const scope of document.querySelectorAll('details[data-scope-anchor]'))
  scope.addEventListener('toggle',saveCurrentRouteView);
 let routeSavePending=false;
-window.addEventListener('scroll',()=>{
+function scheduleRouteViewSave(){
  if(routeSavePending||routeIndex<0)return;
  routeSavePending=true;
  requestAnimationFrame(()=>{routeSavePending=false;saveCurrentRouteView();});
-},{passive:true});
+}
+for(const stage of document.querySelectorAll('[data-layout-stage]'))
+ stage.addEventListener('scroll',scheduleRouteViewSave,{passive:true});
+window.addEventListener('scroll',()=>{scheduleRouteViewSave();},{passive:true});
 if(location.hash){
  const initialAnchor=location.hash.slice(1);
  const initialTarget=document.getElementById(initialAnchor);
@@ -1136,8 +1190,74 @@ if(location.hash){
  saveCurrentRouteView();
 }
 updateNavigationControls();
+function outlineLabel(source){
+ return source.querySelector(':scope > button[data-select-node]')?.textContent.trim()||
+  source.querySelector(':scope > .prose')?.textContent.trim()||
+  source.querySelector(':scope > summary > .prose')?.textContent.trim()||'Graph item';
+}
+function addOutlineEntry(parent,source,target,address){
+ const item=document.createElement('li');
+ const button=document.createElement('button');
+ button.type='button';
+ button.className='outline-target';
+ button.dataset.outlineTarget=target.id;
+ button.dataset.outlineAddress=address;
+ button.dataset.outlineSource=target.id;
+ const prose=document.createElement('span');
+ prose.className='prose';
+ prose.textContent=outlineLabel(source);
+ const technical=document.createElement('code');
+ technical.className='technical';
+ technical.textContent=address;
+ button.append(prose,technical);
+ item.append(button);
+ const children=document.createElement('ol');
+ item.append(children);
+ parent.append(item);
+ return children;
+}
+function addFunctionOutline(parent,fn,projection){
+ const anchor=fn.querySelector(':scope > .function-anchor');
+ if(!anchor)return;
+ const entries=addOutlineEntry(parent,fn,anchor,
+  fn.querySelector(':scope > summary > code.technical')?.textContent.trim()||anchor.id);
+ for(const node of fn.querySelectorAll(`[data-layout-projection="${projection}"][data-layout-address]`))
+  addOutlineEntry(entries,node,node,node.dataset.layoutAddress);
+}
+function addModuleOutline(list,module,projection){
+ const anchor=module.querySelector(':scope > .module-anchor');
+ if(!anchor)return;
+ const entries=addOutlineEntry(list,module,anchor,
+  module.querySelector(':scope > summary > code.technical')?.textContent.trim()||anchor.id);
+ for(const fn of module.querySelectorAll(':scope > details.function'))
+  addFunctionOutline(entries,fn,projection);
+}
+function renderTextOutline(){
+ const list=document.getElementById('graph-outline-list');
+ const disclosure=list.closest('details');
+ const wasOpen=disclosure.open;
+ list.replaceChildren();
+ for(const module of document.querySelectorAll('details.module'))
+  addModuleOutline(list,module,document.body.dataset.projection);
+ disclosure.open=wasOpen;
+ syncTextOutlineSearch(search.value.trim().toLocaleLowerCase());
+}
+function syncTextOutlineSearch(query){
+ for(const button of document.querySelectorAll('button[data-outline-source]')){
+  const source=document.getElementById(button.dataset.outlineSource);
+  const item=button.closest('li');
+  item.hidden=Boolean(query&&(source?.hidden||source?.closest('details.function')?.hidden||source?.closest('details.module')?.hidden));
+ }
+}
+const textOutline=document.getElementById('graph-outline-list');
+textOutline.addEventListener('click',event=>{
+ const button=event.target.closest('button[data-outline-target]');
+ if(button)navigateTo(button.dataset.outlineTarget);
+});
 const search=document.getElementById('graph-search');
 const searchStatus=document.getElementById('search-status');
+document.querySelector('#graph-text-outline > details').addEventListener('toggle',saveCurrentRouteView);
+renderTextOutline();
 let openBeforeSearch=null;
 search.addEventListener('input',()=>{
  const query=search.value.trim().toLocaleLowerCase();
@@ -1174,6 +1294,7 @@ search.addEventListener('input',()=>{
   if(query&&moduleHasMatch) module.open=true;
  }
  searchStatus.textContent=query?`${visibleFunctions} matching function(s)`:'';
+ syncTextOutlineSearch(query);
 });
 </script></body></html>"#,
     );

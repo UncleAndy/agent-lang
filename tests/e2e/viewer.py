@@ -102,10 +102,106 @@ def main():
                 ).get_attribute("aria-pressed")
                 == "true"
             )
+            outline = driver.find_element(By.CSS_SELECTOR, "nav[aria-label='Text outline']")
+            outline_summary = outline.find_element(By.CSS_SELECTOR, "details > summary")
+            outline_summary.send_keys(Keys.ENTER)
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script(
+                    "return document.querySelector('#graph-text-outline > details').open"
+                ),
+            )
+            assert driver.execute_script("return history.state.outlineOpen") is True
+            outline_entry = wait_for(
+                driver,
+                lambda browser: browser.find_element(
+                    By.CSS_SELECTOR, "[data-outline-address='alerts::run::report']"
+                ),
+            )
+            data_node = driver.find_element(
+                By.CSS_SELECTOR,
+                "[data-layout-projection='data'][data-layout-address='alerts::run::report']",
+            )
+            outline_label = outline_entry.find_element(By.CSS_SELECTOR, ".prose").text
+            graph_label = driver.execute_script(
+                "return arguments[0].querySelector(':scope > button[data-select-node]').textContent.trim()",
+                data_node,
+            )
+            assert outline_label == graph_label, f"outline={outline_label!r}, graph={graph_label!r}"
+            assert "alerts::run::report" not in outline_entry.text
+            outline_entry.send_keys(Keys.ENTER)
+            expected_outline_target = outline_entry.get_attribute("data-outline-target")
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script("return location.hash.slice(1)")
+                == expected_outline_target,
+            )
+            assert driver.execute_script("return history.state.outlineOpen") is True
+            zoom_in = driver.find_element(By.ID, "graph-zoom-in")
+            zoom_in.click()
+            zoom_in.click()
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script("return document.body.dataset.graphZoom")
+                == "1.5",
+            )
+            stage = data_node.find_element(By.XPATH, "ancestor::div[@data-layout-stage]")
+            driver.execute_script("arguments[0].scrollLeft=80; arguments[0].scrollTop=30;", stage)
+            saved_pan = driver.execute_script(
+                "return {left:arguments[0].scrollLeft,top:arguments[0].scrollTop, key:arguments[0].closest('details.function').querySelector(':scope > .function-anchor').id+':'+arguments[0].dataset.layoutStage}",
+                stage,
+            )
+            assert saved_pan["left"] > 0 and saved_pan["top"] > 0
+            other_node = driver.find_element(
+                By.CSS_SELECTOR,
+                "[data-layout-projection='data'][data-layout-address='alerts::run::batch'] button[data-select-node]",
+            )
+            driver.execute_script("arguments[0].click()", other_node)
+            selection_before_navigation = driver.execute_script(
+                "return document.querySelector('button[data-select-node][aria-pressed=true]').closest('[data-node]').id"
+            )
+            count_outline = outline.find_element(
+                By.CSS_SELECTOR, "[data-outline-address='alerts::count_high']"
+            )
+            count_outline.send_keys(Keys.ENTER)
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script("return location.hash.slice(1)")
+                == count_outline.get_attribute("data-outline-target"),
+            )
+            driver.find_element(By.ID, "graph-back").click()
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script("return location.hash.slice(1)")
+                == expected_outline_target,
+            )
+            restored_view = driver.execute_script(
+                "const stage=arguments[0]; const key=arguments[1]; return {zoom:history.state.zoom,pan:history.state.pan[key],selection:history.state.selectedAnchor,left:stage.scrollLeft,top:stage.scrollTop}",
+                stage,
+                saved_pan["key"],
+            )
+            assert restored_view == {
+                "zoom": 1.5,
+                "pan": {"left": saved_pan["left"], "top": saved_pan["top"]},
+                "selection": selection_before_navigation,
+                "left": saved_pan["left"],
+                "top": saved_pan["top"],
+            }, repr(restored_view)
+            assert driver.execute_script(
+                "return document.querySelector('button[data-select-node][aria-pressed=true]').closest('[data-node]').id"
+            ) == selection_before_navigation
+            driver.find_element(By.CSS_SELECTOR, "button[data-set-mode='details']").click()
+            wait_for(driver, lambda _browser: "alerts::run::report" in outline_entry.text)
             port_button = driver.find_element(
                 By.CSS_SELECTOR,
                 "button[data-select-port='alerts::count_high::parameter:0']",
             )
+            driver.execute_script(
+                "arguments[0].closest('details.function').open=true; arguments[0].closest('details.module').open=true;",
+                port_button,
+            )
+            port_button.click()
+            driver.find_element(By.CSS_SELECTOR, "button[data-set-mode='prose']").click()
             assert port_button.get_attribute("aria-pressed") == "true"
             technical = driver.find_element(By.ID, "inspector-technical")
             assert (
