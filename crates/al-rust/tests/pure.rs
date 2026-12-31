@@ -799,3 +799,106 @@ fn cross_module_nominal_types_are_rejected_with_a_located_backend_error() {
         "the backend error must retain the declaration line: {message}"
     );
 }
+
+#[test]
+fn enum_tags_generate_and_execute_in_debug_and_release() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source = temporary.path().join("status.al");
+    fs::write(
+        &source,
+        r#"agentlang 0.1;
+module status;
+enum Status { Ready, Failed }
+fn normalize(value: Status) -> Status !pure {
+    return value;
+}
+fn is_ready(value: Status) -> Bool !pure {
+    @normalized: Status = normalize(value);
+    @ready: Status = Status::Ready();
+    @matches: Bool = core::eq(@normalized, @ready);
+    return @matches;
+}
+"#,
+    )
+    .expect("write enum source");
+
+    let generated = compile_project(&source, "status::is_ready")
+        .expect("lower enum type, tags, function calls and equality");
+    generated
+        .write_to(temporary.path())
+        .expect("write generated Cargo project");
+
+    let lib_path = temporary.path().join("src/lib.rs");
+    let mut lib = OpenOptions::new()
+        .append(true)
+        .open(&lib_path)
+        .expect("open generated library for acceptance tests");
+    writeln!(
+        lib,
+        r#"
+#[cfg(test)]
+mod generated_acceptance {{
+    use super::{{is_ready, Status}};
+
+    #[test]
+    fn enum_tags_round_trip_through_generated_functions() {{
+        assert!(is_ready(Status::Ready));
+        assert!(!is_ready(Status::Failed));
+    }}
+}}
+"#
+    )
+    .expect("append generated acceptance test");
+
+    for profile in ["debug", "release"] {
+        let mut command = Command::new("cargo");
+        command
+            .arg("test")
+            .arg("--offline")
+            .arg("--manifest-path")
+            .arg(temporary.path().join("Cargo.toml"))
+            .env("CARGO_TARGET_DIR", temporary.path().join(profile));
+        if profile == "release" {
+            command.arg("--release");
+        }
+        let output = command.output().expect("run generated Cargo project");
+        assert!(
+            output.status.success(),
+            "generated {profile} project failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn cross_module_enum_usage_is_rejected_with_a_located_backend_error() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source_dir = temporary.path().join("src");
+    fs::create_dir(&source_dir).expect("create AgentLang source directory");
+    fs::write(
+        temporary.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.1\"\nsources = [\"src\"]\n",
+    )
+    .expect("write project manifest");
+    fs::write(
+        source_dir.join("math.al"),
+        "agentlang 0.1;\nmodule math;\nenum Status { Ready, Failed }\nfn is_ready() -> Bool !pure {\n    @ready: Status = Status::Ready();\n    @same: Bool = core::eq(@ready, @ready);\n    return @same;\n}\n",
+    )
+    .expect("write dependency enum module");
+    fs::write(
+        source_dir.join("app.al"),
+        "agentlang 0.1;\nmodule app;\nfn run() -> Bool !pure {\n    @value: Bool = math::is_ready();\n    return @value;\n}\n",
+    )
+    .expect("write entry module");
+
+    let error = compile_project(temporary.path(), "app::run")
+        .expect_err("reject enum lowering from a dependency module");
+    match error {
+        al_rust::BackendError::Unsupported { reason, span, .. } => {
+            assert!(reason.contains("cross-module enum lowering"), "{reason}");
+            assert_eq!(span.expect("enum declaration location").line_start, 3);
+        }
+        other => panic!("expected a located unsupported-enum diagnostic, got {other:?}"),
+    }
+}

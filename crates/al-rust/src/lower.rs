@@ -347,6 +347,7 @@ fn emit_project(
         .get(&entry.module_path)
         .ok_or_else(|| BackendError::EntryNotFound(entry.module_path.clone()))?;
     emit_records(entry_module, &mut generated.source)?;
+    emit_enums(entry_module, &mut generated.source);
     if needs_iterate_while(project, reachable) {
         generated.source.push_str("fn iterate_while<S: Clone>(mut state: S, predicate: fn(S) -> bool, step: fn(S) -> S) -> S {\n    while predicate(state.clone()) {\n        state = step(state);\n    }\n    state\n}\n\n");
     }
@@ -428,6 +429,17 @@ fn emit_records(module: &Module, output: &mut String) -> Result<(), BackendError
     Ok(())
 }
 
+fn emit_enums(module: &Module, output: &mut String) {
+    for (name, tags) in &module.enums {
+        output.push_str("#[derive(Clone, Debug, PartialEq, Eq)]\n");
+        output.push_str(&format!("enum {} {{\n", rust_ident(name)));
+        for tag in tags {
+            output.push_str(&format!("    {},\n", rust_ident(tag)));
+        }
+        output.push_str("}\n\n");
+    }
+}
+
 fn needs_iterate_while(project: &Project, reachable: &BTreeSet<FunctionAddress>) -> bool {
     reachable.iter().any(|address| {
         project
@@ -460,12 +472,20 @@ fn ensure_supported_cross_module_types(
             BackendError::EntryNotFound(format!("{}::{}", address.module_path, address.function))
         })?;
         let signature = find_signature(module, address)?;
-        if signature
+        if let Some(type_name) = signature
             .arg_types
             .iter()
             .chain(std::iter::once(&signature.returns))
-            .any(|type_name| !is_supported_scalar_type(type_name))
+            .find(|type_name| !is_supported_scalar_type(type_name))
         {
+            if let Some(enum_name) = enum_type_name(module, type_name) {
+                return Err(unsupported_span(
+                    module,
+                    &signature.name,
+                    "cross-module enum lowering is not implemented in this backend slice",
+                    module.type_spans.get(enum_name).cloned(),
+                ));
+            }
             return Err(unsupported_signature(
                 module,
                 &signature.name,
@@ -478,7 +498,20 @@ fn ensure_supported_cross_module_types(
                 .records
                 .contains_key(node.callee.trim_start_matches('&'))
                 || !is_supported_scalar_type(&node.result_type)
+                || node_uses_enum(module, node)
         }) {
+            if let Some(enum_name) = node_enum_type(module, node) {
+                return Err(unsupported_span(
+                    module,
+                    &signature.name,
+                    "cross-module enum lowering is not implemented in this backend slice",
+                    module
+                        .type_spans
+                        .get(enum_name)
+                        .cloned()
+                        .or_else(|| Some(node.source_span.clone())),
+                ));
+            }
             return Err(unsupported_span(
                 module,
                 &signature.name,
@@ -488,6 +521,40 @@ fn ensure_supported_cross_module_types(
         }
     }
     Ok(())
+}
+
+fn enum_type_name<'a>(module: &'a Module, type_name: &str) -> Option<&'a str> {
+    if let Some((name, _)) = module.enums.get_key_value(type_name) {
+        return Some(name.as_str());
+    }
+    if let Some(item_type) = type_name
+        .strip_prefix("List<")
+        .and_then(|inner| inner.strip_suffix('>'))
+    {
+        return enum_type_name(module, item_type);
+    }
+    if let Some((success_type, error_type)) = result_type_arguments(type_name) {
+        return enum_type_name(module, success_type).or_else(|| enum_type_name(module, error_type));
+    }
+    None
+}
+
+fn node_enum_type<'a>(module: &'a Module, node: &GraphNode) -> Option<&'a str> {
+    enum_type_name(module, &node.result_type).or_else(|| {
+        module.enums.keys().find_map(|name| {
+            let prefix = format!("{name}::");
+            (node.callee.starts_with(&prefix)
+                || node
+                    .arguments
+                    .iter()
+                    .any(|argument| argument.contains(&prefix)))
+            .then_some(name.as_str())
+        })
+    })
+}
+
+fn node_uses_enum(module: &Module, node: &GraphNode) -> bool {
+    node_enum_type(module, node).is_some()
 }
 
 fn is_supported_scalar_type(type_name: &str) -> bool {
@@ -788,6 +855,19 @@ fn lower_call(
             .collect::<Vec<_>>()
             .join(", ");
         return Ok(format!("{} {{ {fields} }}", rust_ident(callee)));
+    }
+    if let Some((enum_name, tag)) = callee.rsplit_once("::")
+        && let Some(tags) = module.enums.get(enum_name)
+    {
+        if !lowered.is_empty() {
+            return Err(format!(
+                "enum constructor {callee} does not accept payload values"
+            ));
+        }
+        if !tags.contains(tag) {
+            return Err(format!("unknown enum tag {callee}"));
+        }
+        return Ok(format!("{}::{}", rust_ident(enum_name), rust_ident(tag)));
     }
     if let Some(address) = resolve_function(context.project, module, callee) {
         let name = context.function_names.get(&address).ok_or_else(|| {
@@ -1094,6 +1174,7 @@ fn rust_type(module: &Module, type_name: &str) -> Result<String, String> {
                 rust_type(module, error_type)?
             ))
         }
+        other if module.enums.contains_key(other) => Ok(rust_ident(other)),
         other => Err(format!(
             "type {other:?} is not in the supported compute subset"
         )),
