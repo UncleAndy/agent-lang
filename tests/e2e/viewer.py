@@ -121,6 +121,66 @@ def main():
                 By.CSS_SELECTOR, "button[data-set-projection='data']"
             ).click()
 
+            function_scope = driver.execute_script(
+                "return arguments[0].closest('details.function')", port_button
+            )
+            function_summary = function_scope.find_element(By.CSS_SELECTOR, ":scope > summary")
+            function_summary.send_keys(Keys.ENTER)
+            function_note = driver.execute_script(
+                "return {title:arguments[0].querySelector(':scope > .prose').textContent.trim(),rationale:arguments[0].querySelector(':scope > small.prose').textContent.trim()}",
+                function_summary,
+            )
+            inspector_title = driver.find_element(By.ID, "inspector-title")
+            inspector_rationale = driver.find_element(By.ID, "inspector-rationale")
+            assert inspector_title.text == function_note["title"]
+            assert inspector_rationale.text == function_note["rationale"]
+            assert not technical.is_displayed()
+            driver.find_element(
+                By.CSS_SELECTOR, "button[data-set-mode='details']"
+            ).click()
+            wait_for(driver, lambda _browser: technical.is_displayed())
+            assert "U64" in technical.text
+            driver.find_element(
+                By.CSS_SELECTOR, "button[data-set-mode='prose']"
+            ).click()
+            assert not technical.is_displayed()
+            function_summary.send_keys(Keys.ENTER)
+            node_button = driver.execute_script(
+                "return [...arguments[0].querySelectorAll('button[data-select-node]')].find(button=>button.getClientRects().length)",
+                function_scope,
+            )
+            assert node_button
+            node_note = node_button.get_attribute("data-selection-rationale")
+            node_label = driver.execute_script(
+                "return arguments[0].textContent.trim()", node_button
+            )
+            node_button.send_keys(Keys.SPACE)
+            assert inspector_title.text == node_label
+            assert inspector_rationale.text == node_note
+            assert not technical.is_displayed()
+            driver.find_element(
+                By.CSS_SELECTOR, "button[data-set-mode='details']"
+            ).click()
+            wait_for(driver, lambda _browser: technical.is_displayed())
+            assert "inputs:" in technical.text
+            module_scope = function_scope.find_element(By.XPATH, "..")
+            module_summary = module_scope.find_element(By.CSS_SELECTOR, ":scope > summary")
+            module_summary.send_keys(Keys.ENTER)
+            module_note = driver.execute_script(
+                "return {title:arguments[0].querySelector(':scope > .prose').textContent.trim(),rationale:arguments[0].querySelector(':scope > small.prose').textContent.trim()}",
+                module_summary,
+            )
+            assert inspector_title.text == module_note["title"]
+            assert inspector_rationale.text == module_note["rationale"]
+            driver.find_element(
+                By.CSS_SELECTOR, "button[data-set-mode='prose']"
+            ).click()
+            assert not technical.is_displayed()
+            driver.find_element(
+                By.CSS_SELECTOR, "button[data-set-mode='details']"
+            ).click()
+            assert technical.is_displayed()
+
             driver.get(html.as_uri())
             driver.find_element(
                 By.CSS_SELECTOR, "button[data-set-mode='details']"
@@ -365,12 +425,67 @@ def main():
                 )
                 == count_high_anchor,
             )
+            breadcrumbs = driver.find_elements(
+                By.CSS_SELECTOR, "#graph-breadcrumbs button"
+            )
+            assert len(breadcrumbs) == 2
+            breadcrumb_labels = driver.execute_script(
+                """
+                return arguments[0].map(anchor => {
+                  const target=document.getElementById(anchor);
+                  const node=target?.matches('[data-node]')?target:target?.closest('[data-node]');
+                  const nodeButton=node?.querySelector(':scope > button[data-select-node]');
+                  if(nodeButton)return nodeButton.textContent.trim();
+                  return target?.closest('details.function,details.module')
+                    ?.querySelector(':scope > summary .prose')?.textContent.trim()??'';
+                });
+                """,
+                [alternate_caller_anchor, count_high_anchor],
+            )
+            assert [button.text.strip() for button in breadcrumbs] == breadcrumb_labels
+            assert breadcrumbs[0].is_enabled()
+            breadcrumbs[0].send_keys(Keys.ENTER)
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script(
+                    "return location.hash.slice(1)"
+                )
+                == alternate_caller_anchor,
+            )
+            assert driver.execute_script(
+                "return document.activeElement.closest('[data-node]')?.id"
+            ) == alternate_caller_anchor
+            assert driver.find_elements(
+                By.CSS_SELECTOR, "#graph-breadcrumbs button"
+            )[0].get_attribute("disabled") is not None
+            up = driver.find_element(By.ID, "graph-up")
+            assert up.is_enabled()
+            assert up.get_attribute("data-target") == recount_anchor
+            up.send_keys(Keys.ENTER)
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script(
+                    "return location.hash.slice(1)"
+                )
+                == recount_anchor,
+            )
+            assert driver.execute_script(
+                "return document.activeElement.closest('details.function')?.querySelector(':scope > .function-anchor')?.id"
+            ) == recount_anchor
+            up_route = driver.execute_script(
+                "return {index:history.state.routeIndex,anchors:history.state.routeAnchors}"
+            )
+            assert up_route == {
+                "index": 1,
+                "anchors": [alternate_caller_anchor, recount_anchor],
+            }
             print(
                 "viewer e2e: mode visibility and selection across projection switch; "
                 "run→publish→count_high→filters::high plus alternate caller; "
-                "typed-port search/disclosure restoration, direct hash, keyboard drill-down, "
-                "new-module/missing-note handling, viewport and stale-route restoration, "
-                "narrow layout, reload, and Back/Forward passed"
+                "typed-port search/disclosure restoration, node/function/module inspector mode gates, "
+                "direct hash, keyboard drill-down, breadcrumb and Up navigation with focus restoration, "
+                "new-module/missing-note handling, "
+                "viewport and stale-route restoration, narrow layout, reload, and Back/Forward passed"
             )
         finally:
             driver.quit()
