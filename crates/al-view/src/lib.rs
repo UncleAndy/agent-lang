@@ -753,7 +753,7 @@ pub fn render_with_layout(
     };
     let mut html = String::from(
         r#"<!doctype html><html lang="ru"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>AgentLang graph</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Схема AgentLang</title>
 <style>
 :root{color-scheme:dark;font:16px/1.5 system-ui,sans-serif;background:#101722;color:#e9edf5}
 body{max-width:1080px;margin:auto;padding:2rem}h1{margin:0 0 .3rem}header p{color:#aeb8c8}
@@ -763,7 +763,7 @@ summary{cursor:pointer;font-size:1.15rem;font-weight:650}.function{margin-left:1
 small{display:block;color:#b7c2d2}.unverified{font-size:.7em;color:#ffd08a;margin-left:.5em}.stale{font-size:.7em;color:#ff9a9a;margin-left:.5em}.technical{display:none;color:#9ed7ee;white-space:pre-wrap;overflow-wrap:anywhere}
 body[data-mode="details"] .technical{display:block}body[data-projection="flow"] .data,body[data-projection="data"] .flow{display:none}
 code{font:14px/1.5 ui-monospace,monospace}ol{padding-left:1.5rem}#graph-breadcrumbs ol{display:flex;flex-wrap:wrap;gap:.4rem;list-style:none;padding:0;margin:0}#graph-breadcrumbs button{padding:.25rem .5rem}[hidden]{display:none!important}
-</style></head><body data-mode="prose" data-projection="flow" data-graph-zoom="1"><header><h1>AgentLang</h1><p>Project overview · choose a module to explore</p></header>
+</style></head><body data-mode="prose" data-projection="flow" data-graph-zoom="1"><header><h1>Граф AgentLang</h1><p>Откройте модуль и функцию, чтобы увидеть блок-схему. Узлы идут сверху вниз; стрелки показывают направление связи.</p></header>
 <nav aria-label="Управление графом"><label class="search">Поиск <input id="graph-search" type="search" aria-label="Поиск по названию или символу"></label>
 <span id="search-status" role="status" aria-live="polite"></span>
 <button type="button" id="graph-up" aria-label="Up to containing scope" disabled>Up</button>

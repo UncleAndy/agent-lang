@@ -282,6 +282,16 @@ fn flow_projection_draws_visible_directed_edges_between_nodes() {
 }
 
 #[test]
+fn project_overview_explains_how_to_open_and_read_a_function_graph() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let html = render_project(&project, &load_notes(&project).unwrap());
+
+    assert!(html.contains("Откройте модуль и функцию"));
+    assert!(html.contains("сверху вниз"));
+}
+
+#[test]
 fn flow_projection_shows_execution_order_and_data_connection_legend() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
     let project = load_project(&root).unwrap();
