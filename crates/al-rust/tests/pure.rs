@@ -1254,3 +1254,75 @@ mod generated_acceptance {{
         }
     }
 }
+
+#[test]
+fn nat_subtraction_borrows_across_limbs_and_rejects_underflow() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source_dir = temporary.path().join("src");
+    fs::create_dir_all(&source_dir).expect("create AgentLang source directory");
+    fs::write(
+        temporary.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.1\"\nsources = [\"src\"]\n",
+    )
+    .expect("write project manifest");
+    fs::write(
+        source_dir.join("naturals.al"),
+        "agentlang 0.1;\nmodule naturals;\nfn subtract(left: Nat, right: Nat) -> Nat !pure {\n    @difference: Nat = core::sub(left, right);\n    return @difference;\n}\n",
+    )
+    .expect("write Nat subtraction source");
+    let generated = compile_project(temporary.path(), "naturals::subtract")
+        .expect("lower exact Nat subtraction");
+    generated
+        .write_to(temporary.path())
+        .expect("write generated Cargo project");
+
+    let lib_path = temporary.path().join("src/lib.rs");
+    let mut lib = OpenOptions::new()
+        .append(true)
+        .open(&lib_path)
+        .expect("open generated library for acceptance tests");
+    writeln!(
+        lib,
+        r#"
+#[cfg(test)]
+mod generated_acceptance {{
+    use super::{{subtract, Nat}};
+
+    #[test]
+    fn subtraction_borrows_across_limbs_and_normalizes_zero() {{
+        assert_eq!(
+            subtract(Nat {{ limbs: vec![0, 1] }}, Nat::from(1_usize)),
+            Nat {{ limbs: vec![u32::MAX] }}
+        );
+        assert_eq!(subtract(Nat::from(42_usize), Nat::from(42_usize)), Nat::from(0_usize));
+    }}
+
+    #[test]
+    fn subtraction_underflow_is_a_contract_violation() {{
+        assert!(std::panic::catch_unwind(|| subtract(Nat::from(0_usize), Nat::from(1_usize))).is_err());
+    }}
+}}
+"#
+    )
+    .expect("append generated Nat subtraction acceptance tests");
+
+    for profile in ["debug", "release"] {
+        let mut command = Command::new("cargo");
+        command
+            .arg("test")
+            .arg("--offline")
+            .arg("--manifest-path")
+            .arg(temporary.path().join("Cargo.toml"))
+            .env("CARGO_TARGET_DIR", temporary.path().join(profile));
+        if profile == "release" {
+            command.arg("--release");
+        }
+        let output = command.output().expect("run generated Cargo project");
+        assert!(
+            output.status.success(),
+            "generated Nat subtraction {profile} project failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}

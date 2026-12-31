@@ -368,6 +368,9 @@ fn emit_project(
     if needs_add(project, reachable) {
         emit_add_support(nat_needed, &mut generated.source);
     }
+    if needs_sub(project, reachable) {
+        emit_sub_support(nat_needed, &mut generated.source);
+    }
     let entry_module = project
         .modules
         .get(&entry.module_path)
@@ -677,6 +680,37 @@ fn needs_add(project: &Project, reachable: &BTreeSet<FunctionAddress>) -> bool {
     })
 }
 
+fn node_uses_sub(node: &GraphNode) -> bool {
+    node.callee == "core::sub"
+        || node
+            .arguments
+            .iter()
+            .any(|argument| argument.contains("core::sub"))
+        || node.argument_calls.iter().flatten().any(node_uses_sub)
+        || node.nested_calls.iter().any(node_uses_sub)
+}
+
+fn needs_sub(project: &Project, reachable: &BTreeSet<FunctionAddress>) -> bool {
+    reachable.iter().any(|address| {
+        project
+            .modules
+            .get(&address.module_path)
+            .and_then(|module| {
+                module
+                    .bodies
+                    .iter()
+                    .find(|body| body.function == address.function)
+            })
+            .is_some_and(|body| {
+                body.nodes
+                    .iter()
+                    .chain(&body.return_calls)
+                    .any(node_uses_sub)
+                    || body.return_call.as_ref().is_some_and(node_uses_sub)
+            })
+    })
+}
+
 fn emit_nat(output: &mut String) {
     output.push_str(
         r#"#[derive(Clone, Debug, PartialEq, Eq)]
@@ -733,6 +767,55 @@ fn __agentlang_add<T: __AgentLangAdd>(left: &T, right: &T) -> T {
         }
         if carry != 0 {
             limbs.push(carry as u32);
+        }
+        if limbs.is_empty() {
+            limbs.push(0);
+        }
+        Self { limbs }
+    }
+}
+
+"#,
+        );
+    }
+}
+
+fn emit_sub_support(needs_nat: bool, output: &mut String) {
+    output.push_str(
+        r#"trait __AgentLangSub {
+    fn sub(&self, other: &Self) -> Self;
+}
+
+impl __AgentLangSub for u64 {
+    fn sub(&self, other: &Self) -> Self {
+        self.checked_sub(*other).expect("AgentLang checked subtraction failed")
+    }
+}
+
+fn __agentlang_sub<T: __AgentLangSub>(left: &T, right: &T) -> T {
+    left.sub(right)
+}
+
+"#,
+    );
+    if needs_nat {
+        output.push_str(
+            r#"impl __AgentLangSub for Nat {
+    fn sub(&self, other: &Self) -> Self {
+        let length = self.limbs.len().max(other.limbs.len());
+        let mut limbs = Vec::with_capacity(length);
+        let mut borrow = 0_u32;
+        for index in 0..length {
+            let left = self.limbs.get(index).copied().unwrap_or(0);
+            let right = other.limbs.get(index).copied().unwrap_or(0);
+            let (partial, first_borrow) = left.overflowing_sub(right);
+            let (difference, second_borrow) = partial.overflowing_sub(borrow);
+            limbs.push(difference);
+            borrow = u32::from(first_borrow || second_borrow);
+        }
+        assert_eq!(borrow, 0, "AgentLang checked subtraction failed");
+        while limbs.last() == Some(&0) {
+            limbs.pop();
         }
         if limbs.is_empty() {
             limbs.push(0);
@@ -1054,7 +1137,7 @@ fn lower_core_call(callee: &str, arguments: &[String]) -> Result<String, String>
     match callee {
         "core::not" => unary_expression(callee, arguments, "!"),
         "core::add" => add_expression(arguments),
-        "core::sub" => checked_binary(callee, arguments, "checked_sub", "subtraction"),
+        "core::sub" => subtract_expression(arguments),
         "core::mul" => checked_binary(callee, arguments, "checked_mul", "multiplication"),
         "core::rem" => checked_binary(callee, arguments, "checked_rem", "remainder"),
         "core::checked_add" => checked_result_binary(callee, arguments, "checked_add"),
@@ -1076,6 +1159,14 @@ fn add_expression(arguments: &[String]) -> Result<String, String> {
     require_argument_count("core::add", arguments, 2)?;
     Ok(format!(
         "__agentlang_add(&({}), &({}))",
+        arguments[0], arguments[1]
+    ))
+}
+
+fn subtract_expression(arguments: &[String]) -> Result<String, String> {
+    require_argument_count("core::sub", arguments, 2)?;
+    Ok(format!(
+        "__agentlang_sub(&({}), &({}))",
         arguments[0], arguments[1]
     ))
 }
