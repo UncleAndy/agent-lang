@@ -142,6 +142,104 @@ fn run(value: U64) -> U64 !pure {
 }
 
 #[test]
+fn compile_maps_rustc_failure_to_agentlang_source_location() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(temp.path().join("src")).unwrap();
+    std::fs::write(
+        temp.path().join("AgentLang.toml"),
+        r#"[project]
+language = "0.1"
+sources = ["src"]
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        temp.path().join("src/app.al"),
+        r#"agentlang 0.1;
+module app;
+fn run(value: U64) -> U64 !pure {
+    @next: U64 = core::add(value, 1u64);
+    return @next;
+}
+"#,
+    )
+    .unwrap();
+    let fake_bin = temp.path().join("fake-bin");
+    std::fs::create_dir(&fake_bin).unwrap();
+    let wrapper_source = fake_bin.join("rustc-wrapper.rs");
+    std::fs::write(
+        &wrapper_source,
+        r##"use std::process::Command;
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let rustc = args.next().expect("Cargo passes rustc as the first argument");
+    let rustc_args: Vec<String> = args.collect();
+    if !rustc_args.iter().any(|argument| argument.ends_with(".rs")) {
+        let status = Command::new(&rustc)
+            .args(&rustc_args)
+            .status()
+            .expect("run rustc metadata probe");
+        std::process::exit(status.code().unwrap_or(1));
+    }
+    eprintln!("{}", r#"{"$message_type":"diagnostic","message":"injected rustc failure","code":null,"level":"error","spans":[{"file_name":"src/lib.rs","byte_start":0,"byte_end":1,"line_start":17,"line_end":17,"column_start":1,"column_end":2,"is_primary":true,"text":[],"label":null,"suggested_replacement":null,"suggestion_applicability":null,"expansion":null}],"children":[],"rendered":null}"#);
+    std::process::exit(1);
+}
+"##,
+    )
+    .unwrap();
+    let fake_rustc_wrapper = fake_bin.join("rustc-wrapper");
+    let wrapper_build = Command::new("rustc")
+        .arg("--edition=2021")
+        .arg(&wrapper_source)
+        .arg("-o")
+        .arg(&fake_rustc_wrapper)
+        .output()
+        .unwrap();
+    assert!(
+        wrapper_build.status.success(),
+        "could not build rustc wrapper:\n{}\n{}",
+        String::from_utf8_lossy(&wrapper_build.stdout),
+        String::from_utf8_lossy(&wrapper_build.stderr)
+    );
+    let output_dir = temp.path().join("generated");
+    let output = Command::new(env!("CARGO_BIN_EXE_al"))
+        .args([
+            "compile",
+            temp.path().to_str().unwrap(),
+            "app::run",
+            "--output",
+            output_dir.to_str().unwrap(),
+        ])
+        .env("RUSTC_WRAPPER", &fake_rustc_wrapper)
+        .output()
+        .unwrap();
+    assert!(
+        !output.status.success(),
+        "unexpected success; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("app.al:4:5: rustc error: injected rustc failure"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("[app::run::next]"), "{stderr}");
+    let source_map: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(output_dir.join("agentlang-source-map.json")).unwrap(),
+    )
+    .unwrap();
+    let entry = source_map["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["node_id"] == "next")
+        .unwrap();
+    assert_eq!(entry["generated_line"], 17);
+}
+
+#[test]
 fn callers_reports_qualified_callback_site() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/split-alerts");
     let output = al(&["callers", "--json", root, "filters::high"]);
