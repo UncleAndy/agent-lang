@@ -505,6 +505,10 @@ fn function_html(
 ) {
     for signature in module.functions.iter().chain(&module.external) {
         let name = &signature.name;
+        let is_external = module
+            .external
+            .iter()
+            .any(|external| external.name == *name);
         let _ = write!(
             html,
             "<details class=\"function\" data-scope-anchor=\"{}\"><summary><span class=\"prose\">{}</span><small class=\"prose\">{}</small>\
@@ -524,6 +528,11 @@ fn function_html(
             escaped(&function_dom_id(&module.name, name))
         ));
         declaration_source_html(html, module, signature);
+        if is_external {
+            html.push_str(
+                "<p class=\"technical provider-status\">Provider binding is not present in the graph snapshot.</p>",
+            );
+        }
         let address = FunctionAddress {
             module_path: module.name.clone(),
             function: name.clone(),
@@ -874,7 +883,7 @@ function updateInspector(){
   inspectorRationale.textContent=summary?.querySelector(':scope > small.prose')?.textContent.trim()??'';
   inspectorCode.textContent=[
    summary?.querySelector(':scope > code.technical')?.textContent,
-   selectedScope.querySelector(':scope > p.technical')?.textContent,
+   ...Array.from(selectedScope.querySelectorAll(':scope > p.technical'),paragraph=>paragraph.textContent),
    selectedScope.querySelector(':scope > pre.source code')?.textContent
   ].filter(Boolean).join('\n\n');
   return;

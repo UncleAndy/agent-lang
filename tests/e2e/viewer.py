@@ -257,6 +257,7 @@ def main():
             assert "external load()" in technical.text
             assert "read(samples)" in technical.text
             assert "variable once" in technical.text
+            assert "Provider binding is not present in the graph snapshot." in technical.text
             module_anchor = driver.execute_script(
                 "return document.getElementById(arguments[0]).closest('details.module')?.querySelector(':scope > .module-anchor')?.id",
                 load_anchor,
