@@ -41,6 +41,7 @@ version = "0.1.0"
 dependencies = [
  "al-core",
  "al-hum",
+ "serde_json",
  "tempfile",
 ]
 

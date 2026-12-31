@@ -5,7 +5,7 @@ mod notes_diff;
 mod patch_changes;
 mod patch_transaction;
 
-const HELP: &str = "AgentLang 0.1 development tool\nUsage: al <command>\nCommands:\n  modules [PATH]  List modules in an AgentLang project\n  check [PATH]    Check an AgentLang project\n  revisions [--json] [PATH]  Print project-aware semantic revisions\n  patch --dry-run|--stage --old OLD --new NEW [--base-revision REV] [PATH]\n  patch --dry-run|--stage --edits EDITS.json [--base-revision REV] [PATH]\n  patch --publish STAGE_ID [--allow-protected] [PATH]\n  patch --recover [--json] [PATH]\n  callers [PATH] MODULE::FUNCTION  List direct call sites\n  impact [PATH] MODULE::FUNCTION   List transitive dependents\n  describe [PATH] MODULE::FUNCTION  Show a function and its nodes\n  graph [PATH] [MODULE::FUNCTION]   Show project or function graph edges\n  notes check [--strict] [--json] [PATH]  Validate human notes\n  notes diff CURRENT.hum PROPOSED.hum  Compare note files without editing them\n  view --export PATH OUTPUT       Export a local graph page\nOptions:\n  --json       Print JSON\n";
+const HELP: &str = "AgentLang 0.1 development tool\nUsage: al <command>\nCommands:\n  modules [PATH]  List modules in an AgentLang project\n  check [PATH]    Check an AgentLang project\n  revisions [--json] [PATH]  Print project-aware semantic revisions\n  patch --dry-run|--stage --old OLD --new NEW [--base-revision REV] [PATH]\n  patch --dry-run|--stage --edits EDITS.json [--base-revision REV] [PATH]\n  patch --publish STAGE_ID [--allow-protected] [PATH]\n  patch --recover [--json] [PATH]\n  callers [PATH] MODULE::FUNCTION  List direct call sites\n  impact [PATH] MODULE::FUNCTION   List transitive dependents\n  describe [PATH] MODULE::FUNCTION  Show a function and its nodes\n  graph [PATH] [MODULE::FUNCTION]   Show project or function graph edges\n  notes check [--strict] [--json] [PATH]  Validate human notes\n  notes diff CURRENT.hum PROPOSED.hum  Compare note files without editing them\n  view --export PATH OUTPUT [--layout FILE]  Export a local graph page with an optional presentation sidecar\nOptions:\n  --json       Print JSON\n";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -448,43 +448,72 @@ fn note_read_error(path: &str, error: std::io::Error) -> ExitCode {
     ExitCode::FAILURE
 }
 
+struct ViewArguments<'a> {
+    project_path: &'a str,
+    output_path: &'a str,
+    layout_path: Option<&'a str>,
+}
+
+fn parse_view_arguments(args: &[String]) -> Option<ViewArguments<'_>> {
+    if args.len() < 3 || args[0] != "--export" {
+        return None;
+    }
+    let mut layout_path = None;
+    let mut options = args[3..].iter();
+    while let Some(option) = options.next() {
+        if option != "--layout" || layout_path.is_some() {
+            return None;
+        }
+        layout_path = Some(options.next()?.as_str());
+    }
+    Some(ViewArguments {
+        project_path: &args[1],
+        output_path: &args[2],
+        layout_path,
+    })
+}
+
 fn run_view(args: Vec<String>) -> ExitCode {
-    if args.len() != 3 || args[0] != "--export" {
-        eprintln!("usage: al view --export PATH OUTPUT");
+    let Some(arguments) = parse_view_arguments(&args) else {
+        eprintln!("usage: al view --export PATH OUTPUT [--layout FILE]");
         return ExitCode::from(2);
-    }
-    let project = match al_core::load_project(Path::new(&args[1])) {
-        Ok(project) => project,
+    };
+    match export_view(&arguments) {
+        Ok(module_count) => {
+            println!(
+                "exported {module_count} module(s) to {}",
+                arguments.output_path
+            );
+            ExitCode::SUCCESS
+        }
         Err(error) => {
             eprintln!("{error}");
-            return ExitCode::FAILURE;
+            ExitCode::FAILURE
         }
-    };
-    let notes = match al_hum::load_notes(&project) {
-        Ok(notes) => notes,
-        Err(error) => {
-            eprintln!("{error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let snapshot = match al_core::project_snapshot(&project) {
-        Ok(snapshot) => snapshot,
-        Err(error) => {
-            eprintln!("cannot build view snapshot: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let page = al_view::render(&project, &snapshot, &notes);
-    if let Err(error) = std::fs::write(&args[2], page) {
-        eprintln!("cannot export view: {error}");
-        return ExitCode::FAILURE;
     }
-    println!(
-        "exported {} module(s) to {}",
-        project.modules.len(),
-        args[2]
-    );
-    ExitCode::SUCCESS
+}
+
+fn export_view(arguments: &ViewArguments<'_>) -> Result<usize, String> {
+    let project = al_core::load_project(Path::new(arguments.project_path))
+        .map_err(|error| error.to_string())?;
+    let notes = al_hum::load_notes(&project).map_err(|error| error.to_string())?;
+    let snapshot = al_core::project_snapshot(&project)
+        .map_err(|error| format!("cannot build view snapshot: {error}"))?;
+    let layout = load_presentation_layout(arguments.layout_path)?;
+    let page = al_view::render_with_layout(&project, &snapshot, &notes, &layout);
+    std::fs::write(arguments.output_path, page)
+        .map_err(|error| format!("cannot export view: {error}"))?;
+    Ok(project.modules.len())
+}
+
+fn load_presentation_layout(path: Option<&str>) -> Result<al_view::PresentationLayout, String> {
+    let Some(path) = path else {
+        return Ok(al_view::PresentationLayout::default());
+    };
+    let source = std::fs::read_to_string(path)
+        .map_err(|error| format!("cannot read presentation layout {path:?}: {error}"))?;
+    al_view::PresentationLayout::parse_json(&source)
+        .map_err(|error| format!("invalid presentation layout {path:?}: {error}"))
 }
 
 fn run_revisions(args: Vec<String>) -> ExitCode {

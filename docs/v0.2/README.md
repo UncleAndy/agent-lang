@@ -55,6 +55,8 @@ This is a boundary on **responsibility**, not a ban on file extensions in a repo
 
 The viewer opens the top-level graph in **Explanations only** mode. The main content of each block is its human-readable title and purpose from the matching `.hum` file. **Explanations + code and details** adds the source and technical facts without replacing that explanation. The two modes are independent of control flow versus dataflow and of navigation depth. See [display rules and a worked example](text.md#what-a-person-sees).
 
+The static export supports moving every flow and data node by dragging its move handle or focusing it and using the arrow keys. **Save layout** downloads a separate schema-versioned JSON presentation file; it does not modify `.al` or `.hum`. Flow and dataflow coordinates are independent and keyed by stable `module::function::node` addresses (the function-return barrier uses the `@return` suffix). To restore a saved arrangement, run `al view --export PROJECT OUTPUT --layout agentlang-presentation.json`. Unknown addresses are retained when the file is loaded and saved again, so temporary graph changes do not erase placements for nodes that may return.
+
 ## 5. Proof of concept
 
 The **example implementation of an HTTP server with a guestbook** is one proof-of-concept exercise, not the product or an HTTP feature of the language. It comes after both backends and is followed by separate evaluation of agent editing, human review and ecosystem reuse.

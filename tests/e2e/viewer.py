@@ -1,10 +1,12 @@
 from pathlib import Path
+import json
 import subprocess
 import sys
 import tempfile
 from urllib.parse import quote
 
 from selenium import webdriver
+from selenium.webdriver.common.action_chains import ActionChains
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.firefox.options import Options
@@ -65,8 +67,13 @@ def main():
             check=True,
         )
 
+        downloads = temporary_path / "downloads"
+        downloads.mkdir()
         options = Options()
         options.add_argument("-headless")
+        options.set_preference("browser.download.folderList", 2)
+        options.set_preference("browser.download.dir", str(downloads))
+        options.set_preference("browser.helperApps.neverAsk.saveToDisk", "application/json")
         driver = webdriver.Firefox(options=options)
         try:
             driver.set_window_size(1280, 900)
@@ -610,13 +617,98 @@ def main():
                 "index": 1,
                 "anchors": [alternate_caller_anchor, recount_anchor],
             }
+
+            driver.find_element(By.CSS_SELECTOR, "button[data-set-projection='flow']").click()
+            flow_node = driver.find_element(
+                By.CSS_SELECTOR,
+                "[data-layout-projection='flow'][data-layout-address='alerts::run::batch']",
+            )
+            driver.execute_script(
+                "arguments[0].closest('details.function').open=true; "
+                "arguments[0].closest('details.module').open=true;",
+                flow_node,
+            )
+            driver.set_window_size(1280, 900)
+            flow_handle = flow_node.find_element(By.CSS_SELECTOR, "button[data-layout-handle]")
+            driver.execute_script("arguments[0].scrollIntoView({block:'center'});", flow_handle)
+            flow_x = int(flow_node.get_attribute("data-layout-x"))
+            flow_handle.send_keys(Keys.ARROW_RIGHT)
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script(
+                    "return arguments[0].dataset.layoutX", flow_node
+                )
+                == str(flow_x + 12),
+            )
+            flow_y = int(flow_node.get_attribute("data-layout-y"))
+            ActionChains(driver).click_and_hold(flow_handle).move_by_offset(36, 24).release().perform()
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script(
+                    "return arguments[0].dataset.layoutX + ',' + arguments[0].dataset.layoutY",
+                    flow_node,
+                )
+                == f"{flow_x + 48},{flow_y + 24}",
+            )
+            driver.find_element(By.CSS_SELECTOR, "button[data-set-projection='data']").click()
+            data_node = driver.find_element(
+                By.CSS_SELECTOR,
+                "[data-layout-projection='data'][data-layout-address='alerts::run::batch']",
+            )
+            data_handle = data_node.find_element(By.CSS_SELECTOR, "button[data-layout-handle]")
+            driver.execute_script("arguments[0].scrollIntoView({block:'center'});", data_handle)
+            data_y = int(data_node.get_attribute("data-layout-y"))
+            data_handle.send_keys(Keys.ARROW_DOWN)
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script(
+                    "return arguments[0].dataset.layoutY", data_node
+                )
+                == str(data_y + 12),
+            )
+            driver.find_element(By.ID, "save-presentation-layout").click()
+            wait_for(
+                driver,
+                lambda browser: browser.find_element(By.ID, "layout-save-status").text
+                == "Presentation layout download started.",
+            )
+            layout_file = wait_for(
+                driver,
+                lambda _browser: next(downloads.glob("agentlang-presentation.json"), None),
+            )
+            layout = json.loads(layout_file.read_text(encoding="utf-8"))
+            assert layout["schema"] == 1
+            assert layout["positions"]["flow"]["alerts::run::batch"] == {
+                "x": flow_x + 48,
+                "y": flow_y + 24,
+            }
+            assert layout["positions"]["data"]["alerts::run::batch"]["y"] == data_y + 12
+            restored_html = temporary_path / "restored-layout.html"
+            subprocess.run(
+                [
+                    str(cli),
+                    "view",
+                    "--export",
+                    str(test_project),
+                    str(restored_html),
+                    "--layout",
+                    str(layout_file),
+                ],
+                check=True,
+            )
+            restored_page = restored_html.read_text(encoding="utf-8")
+            assert (
+                'data-layout-projection="flow" data-layout-address="alerts::run::batch" '
+                f'data-layout-x="{flow_x + 48}" data-layout-y="{flow_y + 24}"'
+            ) in restored_page
             print(
                 "viewer e2e: mode visibility and selection across projection switch; "
                 "run→publish→count_high→filters::high plus alternate caller; "
                 "typed-port search/disclosure restoration, node/function/module inspector mode gates, "
                 "contract-only external declaration, keyboard drill-down and breadcrumb/Up focus restoration, "
                 "new-module/missing-note handling, "
-                "viewport and stale-route restoration, narrow layout, reload, and Back/Forward passed"
+                "viewport/stale-route restoration, narrow layout, reload, Back/Forward, and "
+                "independent pointer and keyboard graph moves with presentation-sidecar download/reload passed"
             )
         finally:
             driver.quit()

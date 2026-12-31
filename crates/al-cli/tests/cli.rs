@@ -185,6 +185,61 @@ fn view_export_creates_human_first_html_for_split_project() {
 }
 
 #[test]
+fn view_export_loads_presentation_layout_sidecar() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/split-alerts");
+    let dir = tempfile::tempdir().unwrap();
+    let layout = dir.path().join("presentation.json");
+    let export = dir.path().join("view.html");
+    std::fs::write(
+        &layout,
+        r#"{"schema":1,"positions":{"flow":{"alerts::run::report":{"x":135,"y":246}},"data":{"alerts::run::report":{"x":357,"y":468}}}}"#,
+    )
+    .unwrap();
+
+    let output = al(&[
+        "view",
+        "--export",
+        root,
+        export.to_str().unwrap(),
+        "--layout",
+        layout.to_str().unwrap(),
+    ]);
+
+    assert!(output.status.success(), "{:?}", output);
+    let html = std::fs::read_to_string(export).unwrap();
+    assert!(html.contains(
+        "data-layout-projection=\"flow\" data-layout-address=\"alerts::run::report\" data-layout-x=\"135\" data-layout-y=\"246\""
+    ));
+    assert!(html.contains(
+        "data-layout-projection=\"data\" data-layout-address=\"alerts::run::report\" data-layout-x=\"357\" data-layout-y=\"468\""
+    ));
+}
+
+#[test]
+fn view_export_rejects_invalid_presentation_layout_sidecar() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/split-alerts");
+    let dir = tempfile::tempdir().unwrap();
+    let layout = dir.path().join("invalid-presentation.json");
+    let export = dir.path().join("view.html");
+    std::fs::write(&layout, r#"{"schema":2,"positions":{"flow":{}}}"#).unwrap();
+
+    let output = al(&[
+        "view",
+        "--export",
+        root,
+        export.to_str().unwrap(),
+        "--layout",
+        layout.to_str().unwrap(),
+    ]);
+
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("unsupported presentation layout schema")
+    );
+    assert!(!export.exists());
+}
+
+#[test]
 fn graph_distinguishes_data_completion_and_return_barrier() {
     let root = concat!(
         env!("CARGO_MANIFEST_DIR"),
