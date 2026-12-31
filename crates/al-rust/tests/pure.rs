@@ -1407,3 +1407,83 @@ mod generated_acceptance {{
         );
     }
 }
+
+#[test]
+fn nat_remainder_is_exact_beyond_u64_and_rejects_zero_divisor() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source_dir = temporary.path().join("src");
+    fs::create_dir_all(&source_dir).expect("create AgentLang source directory");
+    fs::write(
+        temporary.path().join("AgentLang.toml"),
+        r#"[project]
+language = "0.1"
+sources = ["src"]
+"#,
+    )
+    .expect("write project manifest");
+    fs::write(
+        source_dir.join("naturals.al"),
+        r#"agentlang 0.1;
+module naturals;
+fn remainder(left: Nat, right: Nat) -> Nat !pure {
+    @remainder: Nat = core::rem(left, right);
+    return @remainder;
+}
+"#,
+    )
+    .expect("write Nat remainder source");
+    let generated = compile_project(temporary.path(), "naturals::remainder")
+        .expect("lower exact Nat remainder");
+    generated
+        .write_to(temporary.path())
+        .expect("write generated Cargo project");
+
+    let lib_path = temporary.path().join("src/lib.rs");
+    let mut lib = OpenOptions::new()
+        .append(true)
+        .open(&lib_path)
+        .expect("open generated library for acceptance tests");
+    writeln!(
+        lib,
+        r#"
+#[cfg(test)]
+mod generated_acceptance {{
+    use super::{{remainder, Nat}};
+
+    #[test]
+    fn remainder_matches_large_and_divisor_larger_cases() {{
+        let two_to_64 = Nat {{ limbs: vec![0, 0, 1] }};
+        assert_eq!(remainder(two_to_64, Nat::from(3_usize)), Nat::from(1_usize));
+        assert_eq!(remainder(Nat::from(12_usize), Nat::from(13_usize)), Nat::from(12_usize));
+        assert_eq!(remainder(Nat::from(0_usize), Nat::from(7_usize)), Nat::from(0_usize));
+    }}
+
+    #[test]
+    fn zero_divisor_is_a_contract_violation() {{
+        assert!(std::panic::catch_unwind(|| remainder(Nat::from(9_usize), Nat::from(0_usize))).is_err());
+    }}
+}}
+"#
+    )
+    .expect("append generated Nat remainder acceptance tests");
+
+    for profile in ["debug", "release"] {
+        let mut command = Command::new("cargo");
+        command
+            .arg("test")
+            .arg("--offline")
+            .arg("--manifest-path")
+            .arg(temporary.path().join("Cargo.toml"))
+            .env("CARGO_TARGET_DIR", temporary.path().join(profile));
+        if profile == "release" {
+            command.arg("--release");
+        }
+        let output = command.output().expect("run generated Cargo project");
+        assert!(
+            output.status.success(),
+            "generated Nat remainder {profile} project failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}

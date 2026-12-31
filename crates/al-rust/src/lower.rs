@@ -368,11 +368,16 @@ fn emit_project(
     if needs_add(project, reachable) {
         emit_add_support(nat_needed, &mut generated.source);
     }
-    if needs_sub(project, reachable) {
+    let sub_needed = needs_sub(project, reachable);
+    let rem_needed = needs_rem(project, reachable);
+    if sub_needed || (rem_needed && nat_needed) {
         emit_sub_support(nat_needed, &mut generated.source);
     }
     if needs_mul(project, reachable) {
         emit_mul_support(nat_needed, &mut generated.source);
+    }
+    if rem_needed {
+        emit_rem_support(nat_needed, &mut generated.source);
     }
     let entry_module = project
         .modules
@@ -745,6 +750,37 @@ fn needs_mul(project: &Project, reachable: &BTreeSet<FunctionAddress>) -> bool {
     })
 }
 
+fn node_uses_rem(node: &GraphNode) -> bool {
+    node.callee == "core::rem"
+        || node
+            .arguments
+            .iter()
+            .any(|argument| argument.contains("core::rem"))
+        || node.argument_calls.iter().flatten().any(node_uses_rem)
+        || node.nested_calls.iter().any(node_uses_rem)
+}
+
+fn needs_rem(project: &Project, reachable: &BTreeSet<FunctionAddress>) -> bool {
+    reachable.iter().any(|address| {
+        project
+            .modules
+            .get(&address.module_path)
+            .and_then(|module| {
+                module
+                    .bodies
+                    .iter()
+                    .find(|body| body.function == address.function)
+            })
+            .is_some_and(|body| {
+                body.nodes
+                    .iter()
+                    .chain(&body.return_calls)
+                    .any(node_uses_rem)
+                    || body.return_call.as_ref().is_some_and(node_uses_rem)
+            })
+    })
+}
+
 fn emit_nat(output: &mut String) {
     output.push_str(
         r#"#[derive(Clone, Debug, PartialEq, Eq)]
@@ -906,6 +942,69 @@ fn __agentlang_mul<T: __AgentLangMul>(left: &T, right: &T) -> T {
             limbs.push(0);
         }
         Self { limbs }
+    }
+}
+
+"#,
+        );
+    }
+}
+
+fn emit_rem_support(needs_nat: bool, output: &mut String) {
+    output.push_str(
+        r#"trait __AgentLangRem {
+    fn rem(&self, other: &Self) -> Self;
+}
+
+impl __AgentLangRem for u64 {
+    fn rem(&self, other: &Self) -> Self {
+        self.checked_rem(*other).expect("AgentLang checked remainder failed")
+    }
+}
+
+fn __agentlang_rem<T: __AgentLangRem>(left: &T, right: &T) -> T {
+    left.rem(right)
+}
+
+"#,
+    );
+    if needs_nat {
+        output.push_str(
+            r#"fn __agentlang_nat_ge(left: &Nat, right: &Nat) -> bool {
+    if left.limbs.len() != right.limbs.len() {
+        return left.limbs.len() > right.limbs.len();
+    }
+    for (left_limb, right_limb) in left.limbs.iter().rev().zip(right.limbs.iter().rev()) {
+        if left_limb != right_limb {
+            return left_limb > right_limb;
+        }
+    }
+    true
+}
+
+impl __AgentLangRem for Nat {
+    fn rem(&self, other: &Self) -> Self {
+        assert!(
+            other.limbs.iter().any(|limb| *limb != 0),
+            "AgentLang checked remainder failed"
+        );
+        let bit_count = self.limbs.len() * 32;
+        let mut remainder = Nat::from(0_usize);
+        for bit_index in (0..bit_count).rev() {
+            let mut carry = (self.limbs[bit_index / 32] >> (bit_index % 32)) & 1;
+            for limb in &mut remainder.limbs {
+                let shifted = (u64::from(*limb) << 1) | u64::from(carry);
+                *limb = shifted as u32;
+                carry = (shifted >> u32::BITS) as u32;
+            }
+            if carry != 0 {
+                remainder.limbs.push(carry);
+            }
+            if __agentlang_nat_ge(&remainder, other) {
+                remainder = __agentlang_sub(&remainder, other);
+            }
+        }
+        remainder
     }
 }
 
@@ -1224,7 +1323,7 @@ fn lower_core_call(callee: &str, arguments: &[String]) -> Result<String, String>
         "core::add" => add_expression(arguments),
         "core::sub" => subtract_expression(arguments),
         "core::mul" => multiply_expression(arguments),
-        "core::rem" => checked_binary(callee, arguments, "checked_rem", "remainder"),
+        "core::rem" => remainder_expression(arguments),
         "core::checked_add" => checked_result_binary(callee, arguments, "checked_add"),
         "core::checked_sub" => checked_result_binary(callee, arguments, "checked_sub"),
         "core::checked_mul" => checked_result_binary(callee, arguments, "checked_mul"),
@@ -1264,6 +1363,14 @@ fn multiply_expression(arguments: &[String]) -> Result<String, String> {
     ))
 }
 
+fn remainder_expression(arguments: &[String]) -> Result<String, String> {
+    require_argument_count("core::rem", arguments, 2)?;
+    Ok(format!(
+        "__agentlang_rem(&({}), &({}))",
+        arguments[0], arguments[1]
+    ))
+}
+
 fn binary_expression(callee: &str, arguments: &[String], operator: &str) -> Result<String, String> {
     require_argument_count(callee, arguments, 2)?;
     if callee == "core::implies" {
@@ -1276,19 +1383,6 @@ fn binary_expression(callee: &str, arguments: &[String], operator: &str) -> Resu
 fn unary_expression(callee: &str, arguments: &[String], operator: &str) -> Result<String, String> {
     require_argument_count(callee, arguments, 1)?;
     Ok(format!("{operator}({})", arguments[0]))
-}
-
-fn checked_binary(
-    callee: &str,
-    arguments: &[String],
-    method: &str,
-    operation: &str,
-) -> Result<String, String> {
-    require_argument_count(callee, arguments, 2)?;
-    Ok(format!(
-        "({}).{method}({}).expect(\"AgentLang checked {operation} failed\")",
-        arguments[0], arguments[1]
-    ))
 }
 
 fn checked_result_binary(
