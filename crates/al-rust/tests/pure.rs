@@ -872,7 +872,7 @@ mod generated_acceptance {{
 }
 
 #[test]
-fn cross_module_enum_usage_is_rejected_with_a_located_backend_error() {
+fn cross_module_enum_values_remain_rejected_with_a_located_backend_error() {
     let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
     let source_dir = temporary.path().join("src");
     fs::create_dir(&source_dir).expect("create AgentLang source directory");
@@ -883,17 +883,17 @@ fn cross_module_enum_usage_is_rejected_with_a_located_backend_error() {
     .expect("write project manifest");
     fs::write(
         source_dir.join("math.al"),
-        "agentlang 0.1;\nmodule math;\nenum Status { Ready, Failed }\nfn is_ready() -> Bool !pure {\n    @ready: Status = Status::Ready();\n    @same: Bool = core::eq(@ready, @ready);\n    return @same;\n}\n",
+        "agentlang 0.1;\nmodule math;\nenum Status { Ready, Failed }\nfn status() -> Status !pure {\n    @value: Status = Status::Ready();\n    return @value;\n}\n",
     )
     .expect("write dependency enum module");
     fs::write(
         source_dir.join("app.al"),
-        "agentlang 0.1;\nmodule app;\nfn run() -> Bool !pure {\n    @value: Bool = math::is_ready();\n    return @value;\n}\n",
+        "agentlang 0.1;\nmodule app;\nfn run() -> Bool !pure {\n    @value: math::Status = math::status();\n    return true;\n}\n",
     )
     .expect("write entry module");
 
     let error = compile_project(temporary.path(), "app::run")
-        .expect_err("reject enum lowering from a dependency module");
+        .expect_err("reject an enum value crossing a module boundary");
     match error {
         al_rust::BackendError::Unsupported { reason, span, .. } => {
             assert!(reason.contains("cross-module enum lowering"), "{reason}");
@@ -1080,6 +1080,80 @@ mod generated_acceptance {{
 "#
     )
     .expect("append generated nested Nat acceptance test");
+
+    for profile in ["debug", "release"] {
+        let mut command = Command::new("cargo");
+        command
+            .arg("test")
+            .arg("--offline")
+            .arg("--manifest-path")
+            .arg(temporary.path().join("Cargo.toml"))
+            .env("CARGO_TARGET_DIR", temporary.path().join(profile));
+        if profile == "release" {
+            command.arg("--release");
+        }
+        let output = command.output().expect("run generated Cargo project");
+        assert!(
+            output.status.success(),
+            "generated {profile} project failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn reachable_cross_module_enums_with_same_names_lower_without_collisions() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source_dir = temporary.path().join("src");
+    fs::create_dir(&source_dir).expect("create AgentLang source directory");
+    fs::write(
+        temporary.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.1\"\nsources = [\"src\"]\n",
+    )
+    .expect("write project manifest");
+    fs::write(
+        source_dir.join("first.al"),
+        "agentlang 0.1;\nmodule first;\nenum Status { Ready, Failed }\nfn is_ready() -> Bool !pure {\n    @status: Status = Status::Ready();\n    @expected: Status = Status::Ready();\n    @ready: Bool = core::eq(@status, @expected);\n    return @ready;\n}\n",
+    )
+    .expect("write first enum module");
+    fs::write(
+        source_dir.join("second.al"),
+        "agentlang 0.1;\nmodule second;\nenum Status { Hot, Cold }\nfn is_hot() -> Bool !pure {\n    @status: Status = Status::Hot();\n    @expected: Status = Status::Hot();\n    @hot: Bool = core::eq(@status, @expected);\n    return @hot;\n}\n",
+    )
+    .expect("write second enum module");
+    fs::write(
+        source_dir.join("app.al"),
+        "agentlang 0.1;\nmodule app;\nfn run() -> Bool !pure {\n    @ready: Bool = first::is_ready();\n    @hot: Bool = second::is_hot();\n    @both: Bool = core::and(@ready, @hot);\n    return @both;\n}\n",
+    )
+    .expect("write entry module");
+
+    let generated = compile_project(temporary.path(), "app::run")
+        .expect("lower reachable module-local enum operations");
+    generated
+        .write_to(temporary.path())
+        .expect("write generated Cargo project");
+
+    let lib_path = temporary.path().join("src/lib.rs");
+    let mut lib = OpenOptions::new()
+        .append(true)
+        .open(&lib_path)
+        .expect("open generated library for acceptance tests");
+    writeln!(
+        lib,
+        r#"
+#[cfg(test)]
+mod generated_acceptance {{
+    use super::run;
+
+    #[test]
+    fn both_module_local_enum_paths_execute() {{
+        assert!(run());
+    }}
+}}
+"#
+    )
+    .expect("append generated cross-module enum acceptance test");
 
     for profile in ["debug", "release"] {
         let mut command = Command::new("cargo");

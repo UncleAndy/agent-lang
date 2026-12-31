@@ -155,6 +155,7 @@ enum ExpressionContext {
 struct LoweringContext<'a> {
     project: &'a Project,
     function_names: &'a std::collections::BTreeMap<FunctionAddress, String>,
+    entry_module_name: &'a str,
 }
 
 #[derive(Default)]
@@ -371,14 +372,25 @@ fn emit_project(
         .modules
         .get(&entry.module_path)
         .ok_or_else(|| BackendError::EntryNotFound(entry.module_path.clone()))?;
-    emit_records(entry_module, &mut generated.source)?;
-    emit_enums(entry_module, &mut generated.source);
+    emit_records(entry_module, &entry.module_path, &mut generated.source)?;
+    let reachable_modules = reachable
+        .iter()
+        .map(|address| address.module_path.as_str())
+        .collect::<BTreeSet<_>>();
+    for module_name in reachable_modules {
+        let module = project
+            .modules
+            .get(module_name)
+            .ok_or_else(|| BackendError::EntryNotFound(module_name.to_string()))?;
+        emit_enums(module, &entry.module_path, &mut generated.source);
+    }
     if needs_iterate_while(project, reachable) {
         generated.source.push_str("fn iterate_while<S: Clone>(mut state: S, predicate: fn(S) -> bool, step: fn(S) -> S) -> S {\n    while predicate(state.clone()) {\n        state = step(state);\n    }\n    state\n}\n\n");
     }
     let context = LoweringContext {
         project,
         function_names: &function_names,
+        entry_module_name: &entry.module_path,
     };
 
     for address in reachable {
@@ -436,17 +448,22 @@ fn needs_nat(project: &Project, reachable: &BTreeSet<FunctionAddress>) -> bool {
     })
 }
 
-fn emit_records(module: &Module, output: &mut String) -> Result<(), BackendError> {
+fn emit_records(
+    module: &Module,
+    entry_module_name: &str,
+    output: &mut String,
+) -> Result<(), BackendError> {
     for (name, fields) in &module.records {
         output.push_str("#[derive(Clone, Debug, PartialEq, Eq)]\n");
         output.push_str(&format!("struct {} {{\n", rust_ident(name)));
         for (field, field_type) in fields {
-            let mapped =
-                rust_type(module, field_type).map_err(|reason| BackendError::Unsupported {
+            let mapped = rust_type(module, field_type, entry_module_name).map_err(|reason| {
+                BackendError::Unsupported {
                     target: format!("{}::{name}", module.name),
                     reason,
                     span: module.type_spans.get(name).cloned(),
-                })?;
+                }
+            })?;
             output.push_str(&format!("    {}: {mapped},\n", rust_ident(field)));
         }
         output.push_str("}\n\n");
@@ -454,14 +471,49 @@ fn emit_records(module: &Module, output: &mut String) -> Result<(), BackendError
     Ok(())
 }
 
-fn emit_enums(module: &Module, output: &mut String) {
+fn emit_enums(module: &Module, entry_module_name: &str, output: &mut String) {
+    if module.enums.is_empty() {
+        return;
+    }
+    let is_entry_module = module.name == entry_module_name;
+    if !is_entry_module {
+        output.push_str(&format!("mod {} {{\n", enum_module_name(module)));
+    }
+    let indent = if is_entry_module { "" } else { "    " };
+    let visibility = if is_entry_module { "" } else { "pub(super) " };
     for (name, tags) in &module.enums {
-        output.push_str("#[derive(Clone, Debug, PartialEq, Eq)]\n");
-        output.push_str(&format!("enum {} {{\n", rust_ident(name)));
+        output.push_str(&format!("{indent}#[derive(Clone, Debug, PartialEq, Eq)]\n"));
+        output.push_str(&format!(
+            "{indent}{visibility}enum {} {{\n",
+            rust_ident(name)
+        ));
         for tag in tags {
-            output.push_str(&format!("    {},\n", rust_ident(tag)));
+            output.push_str(&format!("{indent}    {},\n", rust_ident(tag)));
         }
+        output.push_str(&format!("{indent}}}\n\n"));
+    }
+    if !is_entry_module {
         output.push_str("}\n\n");
+    }
+}
+
+fn enum_module_name(module: &Module) -> String {
+    let encoded_name = module
+        .name
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<Vec<_>>()
+        .join("");
+    format!("__agentlang_types_{encoded_name}")
+}
+
+fn enum_rust_name(module: &Module, enum_name: &str, entry_module_name: &str) -> String {
+    let enum_name = rust_ident(enum_name);
+    if module.name == entry_module_name {
+        enum_name
+    } else {
+        format!("{}::{enum_name}", enum_module_name(module))
     }
 }
 
@@ -522,8 +574,8 @@ fn ensure_supported_cross_module_types(
             module
                 .records
                 .contains_key(node.callee.trim_start_matches('&'))
-                || !is_supported_scalar_type(&node.result_type)
-                || node_uses_enum(module, node)
+                || (!is_supported_scalar_type(&node.result_type)
+                    && node_enum_type(module, node).is_none())
         }) {
             if let Some(enum_name) = node_enum_type(module, node) {
                 return Err(unsupported_span(
@@ -576,10 +628,6 @@ fn node_enum_type<'a>(module: &'a Module, node: &GraphNode) -> Option<&'a str> {
             .then_some(name.as_str())
         })
     })
-}
-
-fn node_uses_enum(module: &Module, node: &GraphNode) -> bool {
-    node_enum_type(module, node).is_some()
 }
 
 fn is_supported_scalar_type(type_name: &str) -> bool {
@@ -752,12 +800,13 @@ fn emit_function(
         .iter()
         .zip(&signature.arg_types)
         .map(|(name, ty)| {
-            rust_type(module, ty).map(|mapped| format!("{}: {mapped}", rust_ident(name)))
+            rust_type(module, ty, context.entry_module_name)
+                .map(|mapped| format!("{}: {mapped}", rust_ident(name)))
         })
         .collect::<Result<Vec<_>, _>>()
         .map_err(|reason| unsupported_signature(module, &signature.name, &reason))?
         .join(", ");
-    let return_type = rust_type(module, &signature.returns)
+    let return_type = rust_type(module, &signature.returns, context.entry_module_name)
         .map_err(|reason| unsupported_signature(module, &signature.name, &reason))?;
     let visibility = if is_entry { "pub " } else { "" };
     output.source.push_str(&format!(
@@ -970,7 +1019,11 @@ fn lower_call(
         if !tags.contains(tag) {
             return Err(format!("unknown enum tag {callee}"));
         }
-        return Ok(format!("{}::{}", rust_ident(enum_name), rust_ident(tag)));
+        return Ok(format!(
+            "{}::{}",
+            enum_rust_name(module, enum_name, context.entry_module_name),
+            rust_ident(tag)
+        ));
     }
     if let Some(address) = resolve_function(context.project, module, callee) {
         let name = context.function_names.get(&address).ok_or_else(|| {
@@ -1264,7 +1317,7 @@ fn is_rust_path(value: &str) -> bool {
         })
 }
 
-fn rust_type(module: &Module, type_name: &str) -> Result<String, String> {
+fn rust_type(module: &Module, type_name: &str, entry_module_name: &str) -> Result<String, String> {
     match type_name {
         "U64" => Ok("u64".into()),
         "Bool" => Ok("bool".into()),
@@ -1276,16 +1329,21 @@ fn rust_type(module: &Module, type_name: &str) -> Result<String, String> {
                 .strip_prefix("List<")
                 .and_then(|item| item.strip_suffix('>')) =>
         {
-            Ok(format!("Vec<{}>", rust_type(module, element_type)?))
+            Ok(format!(
+                "Vec<{}>",
+                rust_type(module, element_type, entry_module_name)?
+            ))
         }
         other if let Some((success_type, error_type)) = result_type_arguments(other) => {
             Ok(format!(
                 "Result<{}, {}>",
-                rust_type(module, success_type)?,
-                rust_type(module, error_type)?
+                rust_type(module, success_type, entry_module_name)?,
+                rust_type(module, error_type, entry_module_name)?
             ))
         }
-        other if module.enums.contains_key(other) => Ok(rust_ident(other)),
+        other if module.enums.contains_key(other) => {
+            Ok(enum_rust_name(module, other, entry_module_name))
+        }
         other => Err(format!(
             "type {other:?} is not in the supported compute subset"
         )),
