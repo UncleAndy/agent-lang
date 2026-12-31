@@ -1,4 +1,15 @@
-use std::process::{Command, Output};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::process::{Child, Command, Output, Stdio};
+
+struct RunningViewer(Child);
+
+impl Drop for RunningViewer {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
 fn al(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_al"))
         .args(args)
@@ -237,6 +248,108 @@ fn view_export_rejects_invalid_presentation_layout_sidecar() {
         String::from_utf8_lossy(&output.stderr).contains("unsupported presentation layout schema")
     );
     assert!(!export.exists());
+}
+
+#[test]
+fn interactive_viewer_saves_and_reloads_layout_without_export_steps() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(temp.path().join("src")).unwrap();
+    std::fs::write(
+        temp.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.1\"\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        temp.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\n\nfn f() -> Unit !pure {\n    return unit;\n}\n",
+    )
+    .unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_al"))
+        .args(["view", temp.path().to_str().unwrap()])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut viewer = RunningViewer(child);
+    let stdout = viewer.0.stdout.take().unwrap();
+    let mut output = BufReader::new(stdout);
+    let mut ready = String::new();
+    output.read_line(&mut ready).unwrap();
+    assert!(
+        ready.starts_with("AgentLang viewer: http://127.0.0.1:"),
+        "{ready}"
+    );
+    let live_url = ready
+        .trim()
+        .strip_prefix("AgentLang viewer: http://")
+        .unwrap();
+    let authority = live_url.split('/').next().unwrap();
+    let mut page = TcpStream::connect(authority).unwrap();
+    write!(
+        page,
+        "GET /__agentlang/view HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut page_response = String::new();
+    page.read_to_string(&mut page_response).unwrap();
+    assert!(page_response.starts_with("HTTP/1.1 200 OK"));
+    assert!(page_response.contains("Execution flow graph"));
+    let layout = r#"{"schema":1,"positions":{"flow":{"a::f::@return":{"x":120,"y":240}}}}"#;
+    let mut save = TcpStream::connect(authority).unwrap();
+    write!(
+        save,
+        "PUT /__agentlang/layout HTTP/1.1\r\nHost: {authority}\r\nOrigin: http://{authority}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{layout}",
+        layout.len()
+    )
+    .unwrap();
+    let mut save_response = String::new();
+    save.read_to_string(&mut save_response).unwrap();
+    assert!(
+        save_response.starts_with("HTTP/1.1 204 No Content"),
+        "{save_response}"
+    );
+    let sidecar = temp.path().join("agentlang-presentation.json");
+    let persisted =
+        al_view::PresentationLayout::parse_json(&std::fs::read_to_string(&sidecar).unwrap())
+            .unwrap();
+    assert_eq!(
+        persisted.position("flow", "a::f::@return").unwrap().x,
+        120.0
+    );
+    let mut refreshed = TcpStream::connect(authority).unwrap();
+    write!(
+        refreshed,
+        "GET /__agentlang/view HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut refreshed_response = String::new();
+    refreshed.read_to_string(&mut refreshed_response).unwrap();
+    assert!(refreshed_response.contains("data-layout-x=\"120\""));
+    drop(output);
+    let restarted = Command::new(env!("CARGO_BIN_EXE_al"))
+        .args(["view", temp.path().to_str().unwrap()])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut restarted_viewer = RunningViewer(restarted);
+    let mut restarted_url = String::new();
+    BufReader::new(restarted_viewer.0.stdout.take().unwrap())
+        .read_line(&mut restarted_url)
+        .unwrap();
+    let restarted_url = restarted_url
+        .trim()
+        .strip_prefix("AgentLang viewer: http://")
+        .unwrap();
+    let restarted_authority = restarted_url.split('/').next().unwrap();
+    let mut restored = TcpStream::connect(restarted_authority).unwrap();
+    write!(
+        restored,
+        "GET /__agentlang/view HTTP/1.1\r\nHost: {restarted_authority}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut restored_response = String::new();
+    restored.read_to_string(&mut restored_response).unwrap();
+    assert!(restored_response.contains("data-layout-x=\"120\""));
+    assert!(restored_response.contains("data-layout-y=\"240\""));
 }
 
 #[test]

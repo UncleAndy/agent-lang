@@ -1,8 +1,12 @@
+from contextlib import contextmanager
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import json
 import subprocess
 import sys
 import tempfile
+from threading import Thread
 from urllib.parse import quote
 
 from selenium import webdriver
@@ -15,6 +19,20 @@ from selenium.webdriver.support.ui import WebDriverWait
 
 def wait_for(driver, condition):
     return WebDriverWait(driver, 12).until(condition)
+
+
+@contextmanager
+def serve_directory(directory):
+    handler = partial(SimpleHTTPRequestHandler, directory=str(directory))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}"
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
 
 
 def main():
@@ -812,6 +830,62 @@ def main():
                 'data-layout-projection="flow" data-layout-address="alerts::run::batch" '
                 f'data-layout-x="{flow_x + 48}" data-layout-y="{flow_y + 24}"'
             ) in restored_page
+            with serve_directory(temporary_path) as static_base:
+                driver.get(f"{static_base}/{restored_html.name}")
+                assert driver.find_element(By.ID, "save-presentation-layout").is_displayed()
+
+            server = subprocess.Popen(
+                [str(cli), "view", str(test_project)],
+                stdout=subprocess.PIPE,
+                text=True,
+            )
+            try:
+                live_url = server.stdout.readline().strip().split(" ", 2)[-1]
+                assert live_url.startswith("http://127.0.0.1:"), live_url
+                driver.get(live_url)
+                assert not driver.find_element(By.ID, "save-presentation-layout").is_displayed()
+                live_sidecar = test_project / "agentlang-presentation.json"
+                assert not live_sidecar.exists()
+                live_node = driver.find_element(
+                    By.CSS_SELECTOR,
+                    "[data-layout-projection='flow'][data-layout-address='alerts::run::batch']",
+                )
+                driver.execute_script(
+                    "arguments[0].closest('details.function').open=true; "
+                    "arguments[0].closest('details.module').open=true;",
+                    live_node,
+                )
+                live_handle = live_node.find_element(By.CSS_SELECTOR, "button[data-layout-handle]")
+                driver.execute_script("arguments[0].scrollIntoView({block:'center'});", live_handle)
+                live_x = int(live_node.get_attribute("data-layout-x"))
+                live_handle.send_keys(Keys.ARROW_RIGHT)
+                expected_x = live_x + 12
+
+                def saved_live_layout(_browser):
+                    if not live_sidecar.exists():
+                        return False
+                    saved = json.loads(live_sidecar.read_text(encoding="utf-8"))
+                    return (
+                        saved["positions"]["flow"].get("alerts::run::batch", {}).get("x")
+                        == expected_x
+                        and _browser.find_element(By.ID, "layout-save-status").text
+                        == "Раскладка сохранена."
+                    )
+
+                wait_for(driver, saved_live_layout)
+                driver.refresh()
+                restored_live_node = driver.find_element(
+                    By.CSS_SELECTOR,
+                    "[data-layout-projection='flow'][data-layout-address='alerts::run::batch']",
+                )
+                actual_x = restored_live_node.get_attribute("data-layout-x")
+                assert actual_x == str(expected_x), (
+                    f"expected saved x={expected_x}, rendered x={actual_x}, "
+                    f"layout={live_sidecar.read_text(encoding='utf-8')}"
+                )
+            finally:
+                server.terminate()
+                server.wait(timeout=5)
             print(
                 "viewer e2e: mode visibility and selection across projection switch; "
                 "run→publish→count_high→filters::high plus alternate caller; "

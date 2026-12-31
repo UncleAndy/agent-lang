@@ -4,8 +4,9 @@ use std::process::ExitCode;
 mod notes_diff;
 mod patch_changes;
 mod patch_transaction;
+mod view_server;
 
-const HELP: &str = "AgentLang 0.1 development tool\nUsage: al <command>\nCommands:\n  modules [PATH]  List modules in an AgentLang project\n  check [PATH]    Check an AgentLang project\n  revisions [--json] [PATH]  Print project-aware semantic revisions\n  patch --dry-run|--stage --old OLD --new NEW [--base-revision REV] [PATH]\n  patch --dry-run|--stage --edits EDITS.json [--base-revision REV] [PATH]\n  patch --publish STAGE_ID [--allow-protected] [PATH]\n  patch --recover [--json] [PATH]\n  callers [PATH] MODULE::FUNCTION  List direct call sites\n  impact [PATH] MODULE::FUNCTION   List transitive dependents\n  describe [PATH] MODULE::FUNCTION  Show a function and its nodes\n  graph [PATH] [MODULE::FUNCTION]   Show project or function graph edges\n  notes check [--strict] [--json] [PATH]  Validate human notes\n  notes diff CURRENT.hum PROPOSED.hum  Compare note files without editing them\n  view --export PATH OUTPUT [--layout FILE]  Export a local graph page with an optional presentation sidecar\nOptions:\n  --json       Print JSON\n";
+const HELP: &str = "AgentLang 0.1 development tool\nUsage: al <command>\nCommands:\n  modules [PATH]  List modules in an AgentLang project\n  check [PATH]    Check an AgentLang project\n  revisions [--json] [PATH]  Print project-aware semantic revisions\n  patch --dry-run|--stage --old OLD --new NEW [--base-revision REV] [PATH]\n  patch --dry-run|--stage --edits EDITS.json [--base-revision REV] [PATH]\n  patch --publish STAGE_ID [--allow-protected] [PATH]\n  patch --recover [--json] [PATH]\n  callers [PATH] MODULE::FUNCTION  List direct call sites\n  impact [PATH] MODULE::FUNCTION   List transitive dependents\n  describe [PATH] MODULE::FUNCTION  Show a function and its nodes\n  graph [PATH] [MODULE::FUNCTION]   Show project or function graph edges\n  notes check [--strict] [--json] [PATH]  Validate human notes\n  notes diff CURRENT.hum PROPOSED.hum  Compare note files without editing them\n  view [PATH]     Open the local graph viewer and auto-save node positions\n  view --export PATH OUTPUT [--layout FILE]  Export a static graph page\nOptions:\n  --json       Print JSON\n";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -474,6 +475,27 @@ fn parse_view_arguments(args: &[String]) -> Option<ViewArguments<'_>> {
 }
 
 fn run_view(args: Vec<String>) -> ExitCode {
+    if args.first().is_some_and(|argument| argument == "--export") {
+        return run_view_export(args);
+    }
+    let project_path = match args.as_slice() {
+        [] => ".",
+        [path] if !path.starts_with('-') => path,
+        _ => {
+            eprintln!("usage: al view [PATH] | al view --export PATH OUTPUT [--layout FILE]");
+            return ExitCode::from(2);
+        }
+    };
+    match view_server::serve(Path::new(project_path)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_view_export(args: Vec<String>) -> ExitCode {
     let Some(arguments) = parse_view_arguments(&args) else {
         eprintln!("usage: al view --export PATH OUTPUT [--layout FILE]");
         return ExitCode::from(2);

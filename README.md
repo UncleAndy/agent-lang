@@ -4,7 +4,7 @@
 
 AgentLang is a programming language designed for collaboration between AI agents and people. We want to make it easy for agents to write and modify programs and for people to understand the algorithms and review changes. A single program should be able to combine libraries from different programming languages without tying the algorithm to a particular implementation.
 
-**Design stage:** [0.2 execution domains](docs/v0.2/README.md) extend the [0.1 core](docs/v0.1/README.md). The repository contains a specification, a machine-readable grammar, four example programs and an interactive graph viewer. There is no compiler or runtime yet.
+**Design stage:** [0.2 execution domains](docs/v0.2/README.md) extend the [0.1 core](docs/v0.1/README.md). The repository contains a specification, a machine-readable grammar, four example programs, a partial semantic checker and a local interactive graph viewer. There is no general-purpose compiler or runtime yet.
 
 ## One program, three goals
 
@@ -16,7 +16,7 @@ An agent should be able to ask what produces a value, which functions use it and
 
 ### Make algorithms easy for people to inspect
 
-The planned viewer opens in **Explanations only** mode. At the top level, blocks use titles and short explanations from `.hum` files, such as “Show the latest published messages”. Choose **Explanations + code and details** to keep those descriptions alongside the AgentLang source, types and contracts.
+The viewer opens in **Explanations only** mode. At the top level, blocks use titles and short explanations from `.hum` files, such as “Show the latest published messages”. Choose **Explanations + code and details** to keep those descriptions alongside the AgentLang source, types and contracts.
 
 Both modes work in either projection. The flowchart shows what happens next. The dataflow diagram shows where a value came from. Opening a block does not switch modes.
 
@@ -52,7 +52,7 @@ fn run() -> Result<Unit, Fault> !{read(samples), write(summary)} {
 
 [Follow the branches](docs/v0.1/graphs/alerts-flow.svg) · [Trace the values](docs/v0.1/graphs/alerts-data.svg)
 
-To explore all four examples, open [the standalone viewer](docs/v0.1/graphs/index.html) locally in a browser. Select a block to see its source. The viewer labels are in Russian; the values are worked examples, not runtime traces.
+To explore all four examples, open [the standalone viewer](docs/v0.1/graphs/index.html) locally in a browser. Select a block to see its source. The viewer labels are in Russian; the values are worked examples, not runtime traces. From the repository root, start the live project viewer with `nix develop -c cargo run -p al-cli -- view examples/split-alerts`. It opens a browser when possible and automatically creates `examples/split-alerts/agentlang-presentation.json` on the first node move, saving subsequent positions there; `.al` and `.hum` remain unchanged. Static HTML export is still available with `al view --export PROJECT OUTPUT [--layout FILE]`.
 
 ## What we are working on
 

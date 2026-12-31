@@ -809,6 +809,7 @@ code{font:14px/1.5 ui-monospace,monospace}ol{padding-left:1.5rem}#graph-breadcru
     html.push_str(
         r#"</script><script>
 const initialPresentationLayout=JSON.parse(document.getElementById('presentation-layout').textContent);
+const liveViewer=location.protocol==='http:'&&location.pathname==='/__agentlang/view';
 function resizeGraphStages(){
  for(const viewport of document.querySelectorAll('[data-layout-stage]')){
   const stage=viewport.querySelector(':scope > ol');
@@ -886,24 +887,52 @@ function setGraphNodePosition(node,x,y){
  node.style.setProperty('--node-x',`${nextX}px`);
  node.style.setProperty('--node-y',`${nextY}px`);
  resizeGraphStages();
+ schedulePresentationLayoutSave();
 }
-function savePresentationLayout(){
+function presentationLayoutDocument(){
  const positions=JSON.parse(JSON.stringify(initialPresentationLayout.positions??{}));
  for(const projection of ['flow','data']){
   positions[projection]??={};
   for(const node of document.querySelectorAll(`[data-layout-projection="${projection}"][data-layout-address]`))
    positions[projection][node.dataset.layoutAddress]={x:Number(node.dataset.layoutX),y:Number(node.dataset.layoutY)};
  }
- const payload=JSON.stringify({schema:1,positions},null,2);
+ return {schema:1,positions};
+}
+async function savePresentationLayout(){
+ const payload=JSON.stringify(presentationLayoutDocument(),null,2);
+ const status=document.getElementById('layout-save-status');
+ if(liveViewer){
+  try{
+   const response=await fetch('/__agentlang/layout',{
+    method:'PUT',headers:{'Content-Type':'application/json'},body:payload
+   });
+   if(!response.ok)throw new Error(`HTTP ${response.status}`);
+   status.textContent='Раскладка сохранена.';
+  }catch(error){
+   status.textContent=`Не удалось сохранить раскладку: ${error.message}`;
+  }
+  return;
+ }
  const url=URL.createObjectURL(new Blob([payload],{type:'application/json'}));
  const download=document.createElement('a');
  download.href=url;
  download.download='agentlang-presentation.json';
  download.click();
  setTimeout(()=>URL.revokeObjectURL(url),0);
- document.getElementById('layout-save-status').textContent='Presentation layout download started.';
+ status.textContent='Presentation layout download started.';
+}
+let presentationSaveTimer=null;
+function schedulePresentationLayoutSave(){
+ if(!liveViewer)return;
+ clearTimeout(presentationSaveTimer);
+ document.getElementById('layout-save-status').textContent='Сохраняю раскладку…';
+ presentationSaveTimer=setTimeout(()=>{void savePresentationLayout();},250);
 }
 document.getElementById('save-presentation-layout').addEventListener('click',savePresentationLayout);
+if(liveViewer){
+ document.getElementById('layout-save-status').textContent='Перемещения сохраняются автоматически.';
+ document.getElementById('save-presentation-layout').hidden=true;
+}
 for(const handle of document.querySelectorAll('button[data-layout-handle]')){
  let drag=null;
  handle.addEventListener('pointerdown',event=>{
