@@ -181,6 +181,38 @@ def main():
             ).click()
             assert technical.is_displayed()
 
+            load_anchor = driver.execute_script(
+                "const fn=[...document.querySelectorAll('details.function')].find(scope=>scope.querySelector(':scope > summary > code.technical')?.textContent.trim()==='alerts::load'); return fn?.querySelector(':scope > .function-anchor')?.id"
+            )
+            assert load_anchor
+            driver.get(f"{html.as_uri()}?external#{quote(load_anchor)}")
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script(
+                    "return location.hash.slice(1)"
+                )
+                == load_anchor,
+            )
+            load_scope = driver.execute_script(
+                "return document.getElementById(arguments[0]).closest('details.function')",
+                load_anchor,
+            )
+            technical = driver.find_element(By.ID, "inspector-technical")
+            assert not load_scope.find_elements(By.CSS_SELECTOR, ":scope > ol.flow")
+            assert driver.find_element(By.ID, "inspector-title").text == "Description unavailable"
+            assert driver.execute_script("return document.body.dataset.mode") == "prose"
+            driver.find_element(
+                By.CSS_SELECTOR, "button[data-set-mode='details']"
+            ).send_keys(Keys.ENTER)
+            wait_for(driver, lambda _browser: technical.is_displayed())
+            external_source = load_scope.find_element(
+                By.CSS_SELECTOR, ":scope > pre.source code"
+            ).text
+            assert external_source.startswith("external load()")
+            assert "external load()" in technical.text
+            assert "read(samples)" in technical.text
+            assert "variable once" in technical.text
+
             driver.get(html.as_uri())
             driver.find_element(
                 By.CSS_SELECTOR, "button[data-set-mode='details']"
@@ -483,7 +515,7 @@ def main():
                 "viewer e2e: mode visibility and selection across projection switch; "
                 "run→publish→count_high→filters::high plus alternate caller; "
                 "typed-port search/disclosure restoration, node/function/module inspector mode gates, "
-                "direct hash, keyboard drill-down, breadcrumb and Up navigation with focus restoration, "
+                "contract-only external declaration, keyboard drill-down and breadcrumb/Up focus restoration, "
                 "new-module/missing-note handling, "
                 "viewport and stale-route restoration, narrow layout, reload, and Back/Forward passed"
             )
