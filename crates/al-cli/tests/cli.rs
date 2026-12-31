@@ -22,6 +22,8 @@ fn interface() {
     assert!(help.status.success());
     let help_text = String::from_utf8(help.stdout).unwrap();
     assert!(help_text.contains("check"));
+    assert!(help_text.contains("compile PATH MODULE::FUNCTION"));
+    assert!(help_text.contains("--output DIR"));
     assert!(help_text.contains("--edits EDITS.json"));
     assert!(help_text.contains("notes diff CURRENT.hum PROPOSED.hum"));
     let version = al(&["--version"]);
@@ -65,6 +67,78 @@ fn missing_manifest_is_an_error() {
             .unwrap()
             .contains("missing AgentLang.toml")
     );
+}
+
+#[test]
+fn compile_builds_generated_rust_in_debug_and_release() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(temp.path().join("src")).unwrap();
+    std::fs::write(
+        temp.path().join("AgentLang.toml"),
+        r#"[project]
+language = "0.1"
+sources = ["src"]
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        temp.path().join("src/app.al"),
+        r#"agentlang 0.1;
+module app;
+fn run(value: U64) -> U64 !pure {
+    @next: U64 = core::add(value, 1u64);
+    return @next;
+}
+"#,
+    )
+    .unwrap();
+
+    for (profile, release_flag, json) in
+        [("debug", None, false), ("release", Some("--release"), true)]
+    {
+        let output_dir = temp.path().join(format!("generated-{profile}"));
+        let mut args = vec![
+            "compile",
+            temp.path().to_str().unwrap(),
+            "app::run",
+            "--output",
+        ];
+        args.push(output_dir.to_str().unwrap());
+        if let Some(flag) = release_flag {
+            args.push(flag);
+        }
+        if json {
+            args.push("--json");
+        }
+        let output = al(&args);
+        assert!(
+            output.status.success(),
+            "compile {profile} failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if json {
+            let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(response["ok"], true);
+            assert_eq!(response["profile"], "release");
+            assert_eq!(response["entry"], "app::run");
+        }
+        assert!(output_dir.join("Cargo.toml").is_file());
+        assert!(output_dir.join("src/lib.rs").is_file());
+        assert!(output_dir.join("agentlang-source-map.json").is_file());
+        let target_profile = if profile == "release" {
+            "release"
+        } else {
+            "debug"
+        };
+        assert!(
+            output_dir
+                .join("target")
+                .join(target_profile)
+                .join("deps")
+                .is_dir()
+        );
+    }
 }
 
 #[test]

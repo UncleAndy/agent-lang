@@ -1,5 +1,5 @@
-use std::path::Path;
-use std::process::ExitCode;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
 
 #[cfg(target_os = "linux")]
 mod embedded_view;
@@ -8,7 +8,7 @@ mod patch_changes;
 mod patch_transaction;
 mod view_server;
 
-const HELP: &str = "AgentLang 0.1 development tool\nUsage: al <command>\nCommands:\n  modules [PATH]  List modules in an AgentLang project\n  check [PATH]    Check an AgentLang project\n  revisions [--json] [PATH]  Print project-aware semantic revisions\n  patch --dry-run|--stage --old OLD --new NEW [--base-revision REV] [PATH]\n  patch --dry-run|--stage --edits EDITS.json [--base-revision REV] [PATH]\n  patch --publish STAGE_ID [--allow-protected] [PATH]\n  patch --recover [--json] [PATH]\n  callers [PATH] MODULE::FUNCTION  List direct call sites\n  impact [PATH] MODULE::FUNCTION   List transitive dependents\n  describe [PATH] MODULE::FUNCTION  Show a function and its nodes\n  graph [PATH] [MODULE::FUNCTION]   Show project or function graph edges\n  notes check [--strict] [--json] [PATH]  Validate human notes\n  notes diff CURRENT.hum PROPOSED.hum  Compare note files without editing them\n  view [PATH]     Open the local graph viewer and auto-save node positions\n  view --export PATH OUTPUT [--layout FILE]  Export a static graph page\nOptions:\n  --json       Print JSON\n";
+const HELP: &str = "AgentLang 0.1 development tool\nUsage: al <command>\nCommands:\n  modules [PATH]  List modules in an AgentLang project\n  check [PATH]    Check an AgentLang project\n  compile PATH MODULE::FUNCTION [--output DIR] [--release] [--json]  Generate and build Rust\n  revisions [--json] [PATH]  Print project-aware semantic revisions\n  patch --dry-run|--stage --old OLD --new NEW [--base-revision REV] [PATH]\n  patch --dry-run|--stage --edits EDITS.json [--base-revision REV] [PATH]\n  patch --publish STAGE_ID [--allow-protected] [PATH]\n  patch --recover [--json] [PATH]\n  callers [PATH] MODULE::FUNCTION  List direct call sites\n  impact [PATH] MODULE::FUNCTION   List transitive dependents\n  describe [PATH] MODULE::FUNCTION  Show a function and its nodes\n  graph [PATH] [MODULE::FUNCTION]   Show project or function graph edges\n  notes check [--strict] [--json] [PATH]  Validate human notes\n  notes diff CURRENT.hum PROPOSED.hum  Compare note files without editing them\n  view [PATH]     Open the local graph viewer and auto-save node positions\n  view --export PATH OUTPUT [--layout FILE]  Export a static graph page\nOptions:\n  --json       Print JSON\n";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -24,6 +24,8 @@ fn main() -> ExitCode {
         ExitCode::SUCCESS
     } else if command == "view" {
         run_view(args.collect())
+    } else if command == "compile" {
+        run_compile(args.collect())
     } else if command == "revisions" {
         run_revisions(args.collect())
     } else if command == "patch" {
@@ -42,6 +44,215 @@ fn main() -> ExitCode {
         print!("{HELP}");
         ExitCode::from(2)
     }
+}
+
+fn run_compile(args: Vec<String>) -> ExitCode {
+    let mut positional = Vec::new();
+    let mut output_dir = None;
+    let mut release = false;
+    let mut json = false;
+    let mut arguments = args.into_iter();
+    while let Some(argument) = arguments.next() {
+        match argument.as_str() {
+            "--release" => release = true,
+            "--json" => json = true,
+            "--output" | "-o" => {
+                let Some(value) = arguments.next() else {
+                    eprintln!("--output requires a directory");
+                    return ExitCode::from(2);
+                };
+                output_dir = Some(PathBuf::from(value));
+            }
+            value if value.starts_with("--") => {
+                eprintln!("unknown option {value:?}");
+                return ExitCode::from(2);
+            }
+            _ => positional.push(argument),
+        }
+    }
+    if positional.len() != 2 {
+        eprintln!("usage: al compile PATH MODULE::FUNCTION [--output DIR] [--release] [--json]");
+        return ExitCode::from(2);
+    }
+
+    let project_path = Path::new(&positional[0]);
+    let entry = &positional[1];
+    let generated = match al_rust::compile_project(project_path, entry) {
+        Ok(generated) => generated,
+        Err(error) => {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "schema": 1,
+                        "ok": false,
+                        "stage": "lowering",
+                        "entry": entry,
+                        "error": error.to_string(),
+                    }))
+                    .unwrap()
+                );
+            } else {
+                eprintln!("Rust lowering failed: {error}");
+            }
+            return ExitCode::FAILURE;
+        }
+    };
+    let default_root = if project_path.is_file() {
+        project_path.parent().unwrap_or_else(|| Path::new("."))
+    } else {
+        project_path
+    };
+    let output_dir = output_dir.unwrap_or_else(|| {
+        default_root
+            .join("target/agentlang")
+            .join(entry.replace("::", "__"))
+    });
+    if let Err(error) = generated.write_to(&output_dir) {
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "schema": 1,
+                    "ok": false,
+                    "stage": "write-generated-project",
+                    "entry": entry,
+                    "error": error.to_string(),
+                }))
+                .unwrap()
+            );
+        } else {
+            eprintln!("cannot write generated Rust project: {error}");
+        }
+        return ExitCode::FAILURE;
+    }
+
+    let mut cargo = Command::new("cargo");
+    cargo
+        .arg("build")
+        .arg("--offline")
+        .arg("--message-format=json")
+        .arg("--manifest-path")
+        .arg(output_dir.join("Cargo.toml"))
+        .env("CARGO_TARGET_DIR", output_dir.join("target"));
+    if release {
+        cargo.arg("--release");
+    }
+    let build = match cargo.output() {
+        Ok(build) => build,
+        Err(error) => {
+            eprintln!("cannot run Cargo for generated project: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if !build.status.success() {
+        let mut diagnostics = Vec::new();
+        for line in String::from_utf8_lossy(&build.stdout).lines() {
+            let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            if message.get("reason").and_then(serde_json::Value::as_str) != Some("compiler-message")
+            {
+                continue;
+            }
+            let compiler_message = &message["message"];
+            let level = compiler_message["level"].as_str().unwrap_or("error");
+            let text = compiler_message["message"]
+                .as_str()
+                .unwrap_or("Rust compiler error");
+            if let Some(source) = generated.map_rustc_diagnostic(line) {
+                diagnostics.push(serde_json::json!({
+                    "stage": "rustc",
+                    "message": text,
+                    "level": level,
+                    "source": {
+                        "path": source.source_path.display().to_string(),
+                        "line": source.source_span.line_start,
+                        "column": source.source_span.column_start,
+                        "module": source.module,
+                        "function": source.function,
+                        "node": source.node_id,
+                    }
+                }));
+            } else {
+                diagnostics.push(serde_json::json!({
+                    "stage": "rustc",
+                    "message": text,
+                    "level": level,
+                }));
+            }
+        }
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "schema": 1,
+                    "ok": false,
+                    "stage": "rustc",
+                    "entry": entry,
+                    "output": output_dir,
+                    "diagnostics": diagnostics,
+                    "stderr": String::from_utf8_lossy(&build.stderr),
+                }))
+                .unwrap()
+            );
+        } else {
+            for diagnostic in diagnostics {
+                if let Some(source) = diagnostic.get("source") {
+                    eprintln!(
+                        "{}:{}:{}: rustc {}: {} [{}::{}::{}]",
+                        source["path"].as_str().unwrap_or("<source>"),
+                        source["line"].as_u64().unwrap_or(0),
+                        source["column"].as_u64().unwrap_or(0),
+                        diagnostic["level"].as_str().unwrap_or("error"),
+                        diagnostic["message"]
+                            .as_str()
+                            .unwrap_or("Rust compiler error"),
+                        source["module"].as_str().unwrap_or("?"),
+                        source["function"].as_str().unwrap_or("?"),
+                        source["node"].as_str().unwrap_or("?"),
+                    );
+                } else {
+                    eprintln!(
+                        "rustc {}: {}",
+                        diagnostic["level"].as_str().unwrap_or("error"),
+                        diagnostic["message"]
+                            .as_str()
+                            .unwrap_or("Rust compiler error"),
+                    );
+                }
+            }
+            eprint!("{}", String::from_utf8_lossy(&build.stderr));
+            eprintln!("generated Cargo project: {}", output_dir.display());
+        }
+        return ExitCode::FAILURE;
+    }
+
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "schema": 1,
+                "ok": true,
+                "stage": "built",
+                "entry": entry,
+                "profile": if release { "release" } else { "debug" },
+                "output": output_dir,
+                "source_map": output_dir.join("agentlang-source-map.json"),
+            }))
+            .unwrap()
+        );
+    } else {
+        println!(
+            "built Rust backend for {entry} ({}) at {}",
+            if release { "release" } else { "debug" },
+            output_dir.display()
+        );
+    }
+    if !build.stderr.is_empty() {
+        eprint!("{}", String::from_utf8_lossy(&build.stderr));
+    }
+    ExitCode::SUCCESS
 }
 
 fn run(command: String, args: Vec<String>) -> ExitCode {

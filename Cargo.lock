@@ -8,6 +8,7 @@ version = "0.1.0"
 dependencies = [
  "al-core",
  "al-hum",
+ "al-rust",
  "al-view",
  "serde_json",
  "tao",
