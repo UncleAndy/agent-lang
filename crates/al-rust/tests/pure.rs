@@ -412,3 +412,251 @@ mod generated_acceptance {{
             .contains("agentlang-generated")
     );
 }
+
+#[test]
+fn cross_module_calls_generate_and_execute_in_debug_and_release() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source_dir = temporary.path().join("src");
+    fs::create_dir(&source_dir).expect("create AgentLang source directory");
+    fs::write(
+        temporary.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.1\"\nsources = [\"src\"]\n",
+    )
+    .expect("write project manifest");
+    fs::write(
+        source_dir.join("math.al"),
+        "agentlang 0.1;\nmodule math;\nfn double(value: U64) -> U64 !pure {\n    @twice: U64 = core::mul(value, 2u64);\n    return @twice;\n}\n",
+    )
+    .expect("write dependency module");
+    fs::write(
+        source_dir.join("app.al"),
+        "agentlang 0.1;\nmodule app;\nfn run(value: U64) -> U64 !pure {\n    @doubled: U64 = math::double(value);\n    return @doubled;\n}\n",
+    )
+    .expect("write entry module");
+
+    let generated = compile_project(temporary.path(), "app::run")
+        .expect("lower a checked cross-module compute call");
+    assert!(generated.source_map.iter().any(|entry| {
+        entry.module == "math" && entry.function == "double" && entry.node_id == "twice"
+    }));
+    generated
+        .write_to(temporary.path())
+        .expect("write generated Cargo project");
+
+    let lib_path = temporary.path().join("src/lib.rs");
+    let mut lib = OpenOptions::new()
+        .append(true)
+        .open(&lib_path)
+        .expect("open generated library for acceptance tests");
+    writeln!(
+        lib,
+        r#"
+#[cfg(test)]
+mod generated_acceptance {{
+    use super::run;
+
+    #[test]
+    fn entry_calls_the_reachable_function_from_another_module() {{
+        assert_eq!(run(0), 0);
+        assert_eq!(run(21), 42);
+        assert_eq!(run(u64::MAX / 2), (u64::MAX / 2) * 2);
+    }}
+}}
+"#
+    )
+    .expect("append generated acceptance tests");
+
+    for profile in ["debug", "release"] {
+        let mut command = Command::new("cargo");
+        command
+            .arg("test")
+            .arg("--offline")
+            .arg("--manifest-path")
+            .arg(temporary.path().join("Cargo.toml"))
+            .env("CARGO_TARGET_DIR", temporary.path().join(profile));
+        if profile == "release" {
+            command.arg("--release");
+        }
+        let output = command.output().expect("run generated Cargo project");
+        assert!(
+            output.status.success(),
+            "generated {profile} project failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn cross_module_callbacks_generate_and_execute_in_debug_and_release() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source_dir = temporary.path().join("src");
+    fs::create_dir(&source_dir).expect("create AgentLang source directory");
+    fs::write(
+        temporary.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.1\"\nsources = [\"src\"]\n",
+    )
+    .expect("write project manifest");
+    fs::write(
+        source_dir.join("math.al"),
+        "agentlang 0.1;\nmodule math;\nfn add(acc: U64, item: U64) -> U64 !pure {\n    @sum: U64 = core::add(acc, item);\n    return @sum;\n}\nfn even(item: U64) -> Bool !pure {\n    @remainder: U64 = core::rem(item, 2u64);\n    @matches: Bool = core::eq(@remainder, 0u64);\n    return @matches;\n}\n",
+    )
+    .expect("write callback module");
+    fs::write(
+        source_dir.join("app.al"),
+        "agentlang 0.1;\nmodule app;\nfn sum_even(xs: List<U64>) -> U64 !pure {\n    @selected: List<U64> = core::filter(xs, &math::even);\n    @total: U64 = core::fold(@selected, 0u64, &math::add);\n    return @total;\n}\n",
+    )
+    .expect("write entry module");
+
+    let generated = compile_project(temporary.path(), "app::sum_even")
+        .expect("lower qualified callbacks from another module");
+    assert!(generated.source_map.iter().any(|entry| {
+        entry.module == "math" && entry.function == "even" && entry.node_id == "matches"
+    }));
+    assert!(generated.source_map.iter().any(|entry| {
+        entry.module == "math" && entry.function == "add" && entry.node_id == "sum"
+    }));
+    generated
+        .write_to(temporary.path())
+        .expect("write generated Cargo project");
+
+    let lib_path = temporary.path().join("src/lib.rs");
+    let mut lib = OpenOptions::new()
+        .append(true)
+        .open(&lib_path)
+        .expect("open generated library for acceptance tests");
+    writeln!(
+        lib,
+        r#"
+#[cfg(test)]
+mod generated_acceptance {{
+    use super::sum_even;
+
+    #[test]
+    fn filter_and_fold_invoke_only_the_referenced_callbacks() {{
+        assert_eq!(sum_even(vec![]), 0);
+        assert_eq!(sum_even(vec![1, 3, 5]), 0);
+        assert_eq!(sum_even(vec![1, 2, 2, 3, 4]), 8);
+    }}
+}}
+"#
+    )
+    .expect("append generated acceptance tests");
+
+    for profile in ["debug", "release"] {
+        let mut command = Command::new("cargo");
+        command
+            .arg("test")
+            .arg("--offline")
+            .arg("--manifest-path")
+            .arg(temporary.path().join("Cargo.toml"))
+            .env("CARGO_TARGET_DIR", temporary.path().join(profile));
+        if profile == "release" {
+            command.arg("--release");
+        }
+        let output = command.output().expect("run generated Cargo project");
+        assert!(
+            output.status.success(),
+            "generated {profile} project failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn generated_helper_symbols_do_not_collide_with_entry_names() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source_dir = temporary.path().join("src");
+    fs::create_dir(&source_dir).expect("create AgentLang source directory");
+    fs::write(
+        temporary.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.1\"\nsources = [\"src\"]\n",
+    )
+    .expect("write project manifest");
+    fs::write(
+        source_dir.join("math.al"),
+        "agentlang 0.1;\nmodule math;\nfn double(value: U64) -> U64 !pure {\n    return value;\n}\n",
+    )
+    .expect("write dependency module");
+    fs::write(
+        source_dir.join("app.al"),
+        "agentlang 0.1;\nmodule app;\nfn __agentlang_fn_1_double(value: U64) -> U64 !pure {\n    @result: U64 = math::double(value);\n    return @result;\n}\n",
+    )
+    .expect("write entry module");
+
+    let generated = compile_project(temporary.path(), "app::__agentlang_fn_1_double")
+        .expect("lower an entry whose name matches the default helper symbol");
+    generated
+        .write_to(temporary.path())
+        .expect("write generated Cargo project");
+    let lib_path = temporary.path().join("src/lib.rs");
+    let mut lib = OpenOptions::new()
+        .append(true)
+        .open(&lib_path)
+        .expect("open generated library for acceptance tests");
+    writeln!(
+        lib,
+        r#"
+#[cfg(test)]
+mod generated_acceptance {{
+    use super::__agentlang_fn_1_double;
+
+    #[test]
+    fn entry_executes_after_internal_symbol_allocation() {{
+        assert_eq!(__agentlang_fn_1_double(42), 42);
+    }}
+}}
+"#
+    )
+    .expect("append generated acceptance test");
+
+    let output = Command::new("cargo")
+        .arg("test")
+        .arg("--offline")
+        .arg("--manifest-path")
+        .arg(temporary.path().join("Cargo.toml"))
+        .env("CARGO_TARGET_DIR", temporary.path().join("target"))
+        .output()
+        .expect("run generated Cargo project");
+    assert!(
+        output.status.success(),
+        "generated project failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn cross_module_nominal_types_are_rejected_with_a_located_backend_error() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source_dir = temporary.path().join("src");
+    fs::create_dir(&source_dir).expect("create AgentLang source directory");
+    fs::write(
+        temporary.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.1\"\nsources = [\"src\"]\n",
+    )
+    .expect("write project manifest");
+    fs::write(
+        source_dir.join("types.al"),
+        "agentlang 0.1;\nmodule types;\nrecord Box { value: U64 }\nfn wrap(value: U64) -> Box !pure {\n    @boxed: Box = Box(value);\n    return @boxed;\n}\n",
+    )
+    .expect("write record module");
+    fs::write(
+        source_dir.join("app.al"),
+        "agentlang 0.1;\nmodule app;\nfn extract(value: U64) -> U64 !pure {\n    @boxed: types::Box = types::wrap(value);\n    return @boxed.value;\n}\n",
+    )
+    .expect("write entry module");
+
+    let error = compile_project(temporary.path(), "app::extract")
+        .expect_err("reject cross-module nominal layout until its mapping is implemented");
+    let message = error.to_string();
+    assert!(
+        message.contains("cross-module nominal record types"),
+        "{message}"
+    );
+    assert!(
+        message.contains("at 4:"),
+        "the backend error must retain the declaration line: {message}"
+    );
+}
