@@ -46,6 +46,25 @@ def main():
             check=True,
         )
 
+        no_notes_project = temporary_path / "no-notes-project"
+        no_notes_source = no_notes_project / "src"
+        no_notes_source.mkdir(parents=True)
+        for name in ("alerts.al", "filters.al", "audit.al"):
+            (no_notes_source / name).write_text(
+                (test_source / name).read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+        (no_notes_project / "AgentLang.toml").write_text(
+            (test_project / "AgentLang.toml").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        assert not list(no_notes_source.glob("*.hum"))
+        no_notes_html = temporary_path / "without-notes.html"
+        subprocess.run(
+            [str(cli), "view", "--export", str(no_notes_project), str(no_notes_html)],
+            check=True,
+        )
+
         options = Options()
         options.add_argument("-headless")
         driver = webdriver.Firefox(options=options)
@@ -184,8 +203,32 @@ def main():
             load_anchor = driver.execute_script(
                 "const fn=[...document.querySelectorAll('details.function')].find(scope=>scope.querySelector(':scope > summary > code.technical')?.textContent.trim()==='alerts::load'); return fn?.querySelector(':scope > .function-anchor')?.id"
             )
-            assert load_anchor
-            driver.get(f"{html.as_uri()}?external#{quote(load_anchor)}")
+            run_anchor = driver.execute_script(
+                "const fn=[...document.querySelectorAll('details.function')].find(scope=>scope.querySelector(':scope > summary > code.technical')?.textContent.trim()==='alerts::run'); return fn?.querySelector(':scope > .function-anchor')?.id"
+            )
+            assert run_anchor
+            driver.get(f"{html.as_uri()}?external#{quote(run_anchor)}")
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script(
+                    "return location.hash.slice(1)"
+                )
+                == run_anchor,
+            )
+            load_link = wait_for(
+                driver,
+                lambda browser: browser.find_element(
+                    By.CSS_SELECTOR, "a[data-call-link='alerts::load']"
+                ),
+            )
+            load_call_anchor = driver.execute_script(
+                "return arguments[0].closest('[data-node]').id", load_link
+            )
+            load_call_button = driver.execute_script(
+                "return arguments[0].closest('[data-node]').querySelector(':scope > button[data-select-node]')",
+                load_link,
+            )
+            load_call_button.send_keys(Keys.ENTER)
             wait_for(
                 driver,
                 lambda browser: browser.execute_script(
@@ -193,6 +236,8 @@ def main():
                 )
                 == load_anchor,
             )
+            external_route = driver.execute_script("return history.state.routeAnchors")
+            assert external_route == [load_call_anchor, load_anchor]
             load_scope = driver.execute_script(
                 "return document.getElementById(arguments[0]).closest('details.function')",
                 load_anchor,
@@ -212,6 +257,54 @@ def main():
             assert "external load()" in technical.text
             assert "read(samples)" in technical.text
             assert "variable once" in technical.text
+            module_anchor = driver.execute_script(
+                "return document.getElementById(arguments[0]).closest('details.module')?.querySelector(':scope > .module-anchor')?.id",
+                load_anchor,
+            )
+            assert module_anchor
+            up = driver.find_element(By.ID, "graph-up")
+            assert up.get_attribute("data-target") == module_anchor
+            up.send_keys(Keys.ENTER)
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script(
+                    "return location.hash.slice(1)"
+                )
+                == module_anchor,
+            )
+            assert driver.execute_script(
+                "return {index:history.state.routeIndex,anchors:history.state.routeAnchors}"
+            ) == {
+                "index": 2,
+                "anchors": [load_call_anchor, load_anchor, module_anchor],
+            }
+
+            driver.get(no_notes_html.as_uri())
+            note_free_labels = driver.execute_script(
+                "return {modules:[...document.querySelectorAll('details.module')].map(scope=>scope.querySelector(':scope > summary > .prose').textContent.trim()),functions:[...document.querySelectorAll('details.function')].map(scope=>scope.querySelector(':scope > summary > .prose').textContent.trim())}"
+            )
+            assert len(note_free_labels["modules"]) == 3
+            assert all(label == "Description unavailable" for label in note_free_labels["modules"])
+            assert note_free_labels["functions"]
+            assert all(label == "Description unavailable" for label in note_free_labels["functions"])
+            run_summary = driver.execute_script(
+                "const fn=[...document.querySelectorAll('details.function')].find(scope=>scope.querySelector(':scope > summary > code.technical')?.textContent.trim()==='alerts::run'); return fn?.querySelector(':scope > summary')"
+            )
+            run_scope = driver.execute_script(
+                "return arguments[0].closest('details.function')", run_summary
+            )
+            module_scope = run_scope.find_element(By.XPATH, "..")
+            module_scope.find_element(By.CSS_SELECTOR, ":scope > summary").send_keys(Keys.ENTER)
+            run_summary.send_keys(Keys.ENTER)
+            assert driver.find_element(By.ID, "inspector-title").text == "Description unavailable"
+            assert driver.find_element(By.ID, "inspector-rationale").text == "No current explanation is available."
+            technical = driver.find_element(By.ID, "inspector-technical")
+            assert not technical.is_displayed()
+            driver.find_element(
+                By.CSS_SELECTOR, "button[data-set-mode='details']"
+            ).send_keys(Keys.ENTER)
+            wait_for(driver, lambda _browser: technical.is_displayed())
+            assert "fn run()" in technical.text
 
             driver.get(html.as_uri())
             driver.find_element(
@@ -350,6 +443,10 @@ def main():
                 <= 1,
             )
             assert driver.find_element(By.ID, "graph-forward").get_attribute("disabled") is None
+            driver.find_element(
+                By.CSS_SELECTOR, "button[data-set-mode='details']"
+            ).send_keys(Keys.ENTER)
+            assert driver.execute_script("return document.body.dataset.mode") == "details"
             driver.find_element(By.ID, "graph-forward").send_keys(Keys.ENTER)
             wait_for(
                 driver,
@@ -358,6 +455,7 @@ def main():
                 )
                 == filter_anchor,
             )
+            assert driver.execute_script("return document.body.dataset.mode") == "details"
             driver.execute_script(
                 "document.getElementById(arguments[0]).remove()", filter_anchor
             )
