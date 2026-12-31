@@ -767,6 +767,120 @@ mod generated_acceptance {{
 }
 
 #[test]
+fn preconditions_and_postconditions_execute_in_debug_and_release() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source_dir = temporary.path().join("src");
+    fs::create_dir(&source_dir).expect("create AgentLang source directory");
+    fs::write(
+        temporary.path().join("AgentLang.toml"),
+        r#"[project]
+language = "0.1"
+sources = ["src"]
+"#,
+    )
+    .expect("write project manifest");
+    fs::write(
+        source_dir.join("contracts.al"),
+        r#"agentlang 0.1;
+module contracts;
+fn positive(value: U64) -> U64 !pure
+    requires core::gt(value, 0u64);
+    ensures core::gt(result, 0u64);
+{
+    return value;
+}
+fn invalid_post(value: U64) -> U64 !pure
+    ensures core::gt(result, value);
+{
+    return value;
+}
+"#,
+    )
+    .expect("write contract fixture");
+
+    let positive_dir = temporary.path().join("generated-positive");
+    let positive = compile_project(temporary.path(), "contracts::positive")
+        .expect("lower pre- and postcondition function");
+    positive
+        .write_to(&positive_dir)
+        .expect("write generated contract project");
+    let mut positive_lib = OpenOptions::new()
+        .append(true)
+        .open(positive_dir.join("src/lib.rs"))
+        .expect("open generated precondition test library");
+    writeln!(
+        positive_lib,
+        r#"
+#[cfg(test)]
+mod generated_contract_acceptance {{
+    use super::positive;
+
+    #[test]
+    fn precondition_is_checked_and_valid_result_is_returned() {{
+        assert_eq!(positive(9), 9);
+        assert!(std::panic::catch_unwind(|| positive(0)).is_err());
+    }}
+}}
+"#
+    )
+    .expect("append generated precondition acceptance test");
+
+    let invalid_post_dir = temporary.path().join("generated-invalid-post");
+    let invalid_post = compile_project(temporary.path(), "contracts::invalid_post")
+        .expect("lower postcondition function");
+    invalid_post
+        .write_to(&invalid_post_dir)
+        .expect("write generated postcondition project");
+    let mut invalid_post_lib = OpenOptions::new()
+        .append(true)
+        .open(invalid_post_dir.join("src/lib.rs"))
+        .expect("open generated postcondition test library");
+    writeln!(
+        invalid_post_lib,
+        r#"
+#[cfg(test)]
+mod generated_contract_acceptance {{
+    use super::invalid_post;
+
+    #[test]
+    fn postcondition_is_checked_after_computation() {{
+        assert!(std::panic::catch_unwind(|| invalid_post(9)).is_err());
+    }}
+}}
+"#
+    )
+    .expect("append generated postcondition acceptance test");
+
+    for (kind, directory) in [
+        ("precondition", positive_dir),
+        ("postcondition", invalid_post_dir),
+    ] {
+        for profile in ["debug", "release"] {
+            let mut command = Command::new("cargo");
+            command
+                .arg("test")
+                .arg("--offline")
+                .arg("--manifest-path")
+                .arg(directory.join("Cargo.toml"))
+                .env(
+                    "CARGO_TARGET_DIR",
+                    temporary.path().join(format!("{kind}-{profile}")),
+                );
+            if profile == "release" {
+                command.arg("--release");
+            }
+            let output = command.output().expect("run generated Cargo project");
+            assert!(
+                output.status.success(),
+                "generated {kind} {profile} project failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+}
+
+#[test]
 fn cross_module_nominal_record_values_execute_in_debug_and_release() {
     let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
     let source_dir = temporary.path().join("src");
