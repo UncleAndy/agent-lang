@@ -394,6 +394,9 @@ fn emit_project(
     if needs_iterate_while(project, reachable) {
         generated.source.push_str("fn iterate_while<S: Clone>(mut state: S, predicate: fn(S) -> bool, step: fn(S) -> S) -> S {\n    while predicate(state.clone()) {\n        state = step(state);\n    }\n    state\n}\n\n");
     }
+    if needs_ordering(project, reachable) {
+        emit_ordering_support(nat_needed, &mut generated.source);
+    }
     let context = LoweringContext {
         project,
         function_names: &function_names,
@@ -578,6 +581,45 @@ fn needs_iterate_while(project: &Project, reachable: &BTreeSet<FunctionAddress>)
                 body.nodes
                     .iter()
                     .any(|node| node.callee == "core::iterate_while")
+            })
+    })
+}
+
+const ORDERING_OPERATIONS: [&str; 4] = ["core::gt", "core::ge", "core::lt", "core::le"];
+
+fn node_uses_ordering(node: &GraphNode) -> bool {
+    ORDERING_OPERATIONS.contains(&node.callee.as_str())
+        || node.arguments.iter().any(|argument| {
+            ORDERING_OPERATIONS
+                .iter()
+                .any(|operation| argument.contains(operation))
+        })
+        || node.argument_calls.iter().flatten().any(node_uses_ordering)
+        || node.nested_calls.iter().any(node_uses_ordering)
+}
+
+fn needs_ordering(project: &Project, reachable: &BTreeSet<FunctionAddress>) -> bool {
+    reachable.iter().any(|address| {
+        project
+            .modules
+            .get(&address.module_path)
+            .is_some_and(|module| {
+                module.contracts.iter().any(|contract| {
+                    contract.owner == address.function
+                        && ORDERING_OPERATIONS
+                            .iter()
+                            .any(|operation| contract.expression.contains(operation))
+                }) || module
+                    .bodies
+                    .iter()
+                    .find(|body| body.function == address.function)
+                    .is_some_and(|body| {
+                        body.nodes
+                            .iter()
+                            .chain(&body.return_calls)
+                            .any(node_uses_ordering)
+                            || body.return_call.as_ref().is_some_and(node_uses_ordering)
+                    })
             })
     })
 }
@@ -835,6 +877,50 @@ impl From<usize> for Nat {
 
 "#,
     );
+}
+
+fn emit_ordering_support(needs_nat: bool, output: &mut String) {
+    output.push_str(
+        r#"trait __AgentLangOrdering {
+    fn compare(&self, other: &Self) -> std::cmp::Ordering;
+}
+
+impl __AgentLangOrdering for u64 {
+    fn compare(&self, other: &Self) -> std::cmp::Ordering {
+        std::cmp::Ord::cmp(self, other)
+    }
+}
+
+fn __agentlang_compare<T: __AgentLangOrdering>(left: &T, right: &T) -> std::cmp::Ordering {
+    left.compare(right)
+}
+
+"#,
+    );
+    if needs_nat {
+        output.push_str(
+            r#"impl __AgentLangOrdering for Nat {
+    fn compare(&self, other: &Self) -> std::cmp::Ordering {
+        let left_len = self.limbs.iter().rposition(|limb| *limb != 0).map_or(0, |index| index + 1);
+        let right_len = other.limbs.iter().rposition(|limb| *limb != 0).map_or(0, |index| index + 1);
+        match left_len.cmp(&right_len) {
+            std::cmp::Ordering::Equal => {
+                for index in (0..left_len).rev() {
+                    let ordering = self.limbs[index].cmp(&other.limbs[index]);
+                    if ordering != std::cmp::Ordering::Equal {
+                        return ordering;
+                    }
+                }
+                std::cmp::Ordering::Equal
+            }
+            ordering => ordering,
+        }
+    }
+}
+
+"#,
+        );
+    }
 }
 
 fn emit_add_support(needs_nat: bool, output: &mut String) {
@@ -1342,10 +1428,6 @@ fn lower_call(
 
 fn lower_core_call(callee: &str, arguments: &[String]) -> Result<String, String> {
     let binary = match callee {
-        "core::gt" => Some(">"),
-        "core::ge" => Some(">="),
-        "core::lt" => Some("<"),
-        "core::le" => Some("<="),
         "core::eq" => Some("=="),
         "core::and" => Some("&&"),
         "core::or" => Some("||"),
@@ -1356,6 +1438,10 @@ fn lower_core_call(callee: &str, arguments: &[String]) -> Result<String, String>
         return binary_expression(callee, arguments, operator);
     }
     match callee {
+        "core::gt" => ordering_expression(callee, arguments, "Greater", false),
+        "core::ge" => ordering_expression(callee, arguments, "Less", true),
+        "core::lt" => ordering_expression(callee, arguments, "Less", false),
+        "core::le" => ordering_expression(callee, arguments, "Greater", true),
         "core::not" => unary_expression(callee, arguments, "!"),
         "core::add" => add_expression(arguments),
         "core::sub" => subtract_expression(arguments),
@@ -1481,6 +1567,23 @@ fn iterate_while_expression(arguments: &[String]) -> Result<String, String> {
     Ok(format!(
         "iterate_while({}, {}, {})",
         arguments[0], arguments[1], arguments[2]
+    ))
+}
+
+fn ordering_expression(
+    callee: &str,
+    arguments: &[String],
+    ordering: &str,
+    inclusive: bool,
+) -> Result<String, String> {
+    require_argument_count(callee, arguments, 2)?;
+    let comparison = format!(
+        "__agentlang_compare(&({}), &({}))",
+        arguments[0], arguments[1]
+    );
+    let operator = if inclusive { "!=" } else { "==" };
+    Ok(format!(
+        "{comparison} {operator} std::cmp::Ordering::{ordering}"
     ))
 }
 

@@ -1551,6 +1551,85 @@ mod generated_acceptance {{
 }
 
 #[test]
+fn nat_ordering_is_numeric_across_limbs_in_debug_and_release() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source_dir = temporary.path().join("src");
+    fs::create_dir_all(&source_dir).expect("create AgentLang source directory");
+    fs::write(
+        temporary.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.1\"\nsources = [\"src\"]\n",
+    )
+    .expect("write project manifest");
+    fs::write(
+        source_dir.join("naturals.al"),
+        r#"agentlang 0.1;
+module naturals;
+record Comparisons { less: Bool, greater: Bool, at_most: Bool, at_least: Bool, equal: Bool }
+fn compare(left: Nat, right: Nat) -> Comparisons !pure {
+    @less: Bool = core::lt(left, right);
+    @greater: Bool = core::gt(left, right);
+    @at_most: Bool = core::le(left, right);
+    @at_least: Bool = core::ge(left, right);
+    @equal: Bool = core::eq(left, right);
+    @result: Comparisons = Comparisons(@less, @greater, @at_most, @at_least, @equal);
+    return @result;
+}
+"#,
+    )
+    .expect("write Nat comparison source");
+    let generated =
+        compile_project(temporary.path(), "naturals::compare").expect("lower Nat comparisons");
+    generated
+        .write_to(temporary.path())
+        .expect("write generated Cargo project");
+
+    let lib_path = temporary.path().join("src/lib.rs");
+    let mut lib = OpenOptions::new()
+        .append(true)
+        .open(&lib_path)
+        .expect("open generated library for acceptance tests");
+    writeln!(
+        lib,
+        r#"
+#[cfg(test)]
+mod generated_acceptance {{
+    use super::{{compare, Comparisons, Nat}};
+
+    #[test]
+    fn compares_big_endian_magnitude_over_little_endian_limbs() {{
+        let maximum_u64 = Nat {{ limbs: vec![u32::MAX, u32::MAX] }};
+        let two_to_64 = Nat {{ limbs: vec![0, 0, 1] }};
+        assert_eq!(compare(maximum_u64.clone(), two_to_64.clone()), Comparisons {{ less: true, greater: false, at_most: true, at_least: false, equal: false }});
+        assert_eq!(compare(two_to_64.clone(), maximum_u64), Comparisons {{ less: false, greater: true, at_most: false, at_least: true, equal: false }});
+        assert_eq!(compare(two_to_64.clone(), two_to_64), Comparisons {{ less: false, greater: false, at_most: true, at_least: true, equal: true }});
+    }}
+}}
+"#
+    )
+    .expect("append generated Nat comparison acceptance test");
+
+    for profile in ["debug", "release"] {
+        let mut command = Command::new("cargo");
+        command
+            .arg("test")
+            .arg("--offline")
+            .arg("--manifest-path")
+            .arg(temporary.path().join("Cargo.toml"))
+            .env("CARGO_TARGET_DIR", temporary.path().join(profile));
+        if profile == "release" {
+            command.arg("--release");
+        }
+        let output = command.output().expect("run generated Cargo project");
+        assert!(
+            output.status.success(),
+            "generated Nat comparison {profile} project failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
 fn nat_multiplication_is_exact_beyond_u64_in_debug_and_release() {
     let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
     let source_dir = temporary.path().join("src");
