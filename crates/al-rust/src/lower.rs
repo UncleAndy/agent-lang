@@ -379,11 +379,6 @@ fn emit_project(
     if rem_needed {
         emit_rem_support(nat_needed, &mut generated.source);
     }
-    let entry_module = project
-        .modules
-        .get(&entry.module_path)
-        .ok_or_else(|| BackendError::EntryNotFound(entry.module_path.clone()))?;
-    emit_records(entry_module, &entry.module_path, &mut generated.source)?;
     let reachable_modules = reachable
         .iter()
         .map(|address| address.module_path.as_str())
@@ -393,6 +388,7 @@ fn emit_project(
             .modules
             .get(module_name)
             .ok_or_else(|| BackendError::EntryNotFound(module_name.to_string()))?;
+        emit_records(module, &entry.module_path, &mut generated.source)?;
         emit_enums(module, &entry.module_path, &mut generated.source);
     }
     if needs_iterate_while(project, reachable) {
@@ -464,9 +460,22 @@ fn emit_records(
     entry_module_name: &str,
     output: &mut String,
 ) -> Result<(), BackendError> {
+    if module.records.is_empty() {
+        return Ok(());
+    }
+    let is_entry_module = module.name == entry_module_name;
+    if !is_entry_module {
+        output.push_str(&format!("mod {} {{\n", record_module_name(module)));
+    }
+    let indent = if is_entry_module { "" } else { "    " };
+    let visibility = if is_entry_module { "" } else { "pub(super) " };
+    let field_visibility = visibility;
     for (name, fields) in &module.records {
-        output.push_str("#[derive(Clone, Debug, PartialEq, Eq)]\n");
-        output.push_str(&format!("struct {} {{\n", rust_ident(name)));
+        output.push_str(&format!("{indent}#[derive(Clone, Debug, PartialEq, Eq)]\n"));
+        output.push_str(&format!(
+            "{indent}{visibility}struct {} {{\n",
+            rust_ident(name)
+        ));
         for (field, field_type) in fields {
             let mapped = rust_type(module, field_type, entry_module_name).map_err(|reason| {
                 BackendError::Unsupported {
@@ -475,11 +484,37 @@ fn emit_records(
                     span: module.type_spans.get(name).cloned(),
                 }
             })?;
-            output.push_str(&format!("    {}: {mapped},\n", rust_ident(field)));
+            output.push_str(&format!(
+                "{indent}    {field_visibility}{}: {mapped},\n",
+                rust_ident(field)
+            ));
         }
+        output.push_str(&format!("{indent}}}\n\n"));
+    }
+    if !is_entry_module {
         output.push_str("}\n\n");
     }
     Ok(())
+}
+
+fn record_module_name(module: &Module) -> String {
+    let encoded_name = module
+        .name
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<Vec<_>>()
+        .join("");
+    format!("__agentlang_records_{encoded_name}")
+}
+
+fn record_rust_name(module: &Module, record_name: &str, entry_module_name: &str) -> String {
+    let record_name = rust_ident(record_name);
+    if module.name == entry_module_name {
+        record_name
+    } else {
+        format!("crate::{}::{record_name}", record_module_name(module))
+    }
 }
 
 fn emit_enums(module: &Module, entry_module_name: &str, output: &mut String) {
@@ -565,7 +600,9 @@ fn ensure_supported_cross_module_types(
             .iter()
             .chain(std::iter::once(&signature.returns))
             .any(|type_name| {
-                !is_supported_scalar_type(type_name) && enum_type_name(module, type_name).is_none()
+                !is_supported_scalar_type(type_name)
+                    && enum_type_name(module, type_name).is_none()
+                    && !contains_record_type(module, type_name)
             })
         {
             return Err(unsupported_signature(
@@ -576,11 +613,9 @@ fn ensure_supported_cross_module_types(
         }
         let body = find_body(module, address)?;
         if let Some(node) = body.nodes.iter().chain(&body.return_calls).find(|node| {
-            module
-                .records
-                .contains_key(node.callee.trim_start_matches('&'))
-                || (!is_supported_scalar_type(&node.result_type)
-                    && node_enum_type(module, node).is_none())
+            !is_supported_scalar_type(&node.result_type)
+                && node_enum_type(module, node).is_none()
+                && !contains_record_type(module, &node.result_type)
         }) {
             return Err(unsupported_span(
                 module,
@@ -621,6 +656,23 @@ fn node_enum_type<'a>(module: &'a Module, node: &GraphNode) -> Option<&'a str> {
             .then_some(name.as_str())
         })
     })
+}
+
+fn contains_record_type(module: &Module, type_name: &str) -> bool {
+    if module.records.contains_key(type_name) {
+        return true;
+    }
+    if let Some(item_type) = type_name
+        .strip_prefix("List<")
+        .and_then(|inner| inner.strip_suffix('>'))
+    {
+        return contains_record_type(module, item_type);
+    }
+    if let Some((success_type, error_type)) = result_type_arguments(type_name) {
+        return contains_record_type(module, success_type)
+            || contains_record_type(module, error_type);
+    }
+    false
 }
 
 fn is_supported_scalar_type(type_name: &str) -> bool {
@@ -1255,7 +1307,10 @@ fn lower_call(
             .map(|((name, _), argument)| format!("{}: {argument}", rust_ident(name)))
             .collect::<Vec<_>>()
             .join(", ");
-        return Ok(format!("{} {{ {fields} }}", rust_ident(callee)));
+        return Ok(format!(
+            "{} {{ {fields} }}",
+            record_rust_name(module, callee, context.entry_module_name)
+        ));
     }
     if let Some((enum_name, tag)) = callee.rsplit_once("::")
         && let Some(tags) = module.enums.get(enum_name)
@@ -1598,7 +1653,9 @@ fn rust_type(module: &Module, type_name: &str, entry_module_name: &str) -> Resul
         "Bool" => Ok("bool".into()),
         "Unit" => Ok("()".into()),
         "Nat" => Ok("Nat".into()),
-        other if module.records.contains_key(other) => Ok(rust_ident(other)),
+        other if module.records.contains_key(other) => {
+            Ok(record_rust_name(module, other, entry_module_name))
+        }
         other
             if let Some(element_type) = other
                 .strip_prefix("List<")

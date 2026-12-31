@@ -767,37 +767,87 @@ mod generated_acceptance {{
 }
 
 #[test]
-fn cross_module_nominal_types_are_rejected_with_a_located_backend_error() {
+fn cross_module_nominal_record_values_execute_in_debug_and_release() {
     let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
     let source_dir = temporary.path().join("src");
     fs::create_dir(&source_dir).expect("create AgentLang source directory");
     fs::write(
         temporary.path().join("AgentLang.toml"),
-        "[project]\nlanguage = \"0.1\"\nsources = [\"src\"]\n",
+        r#"[project]
+language = "0.1"
+sources = ["src"]
+"#,
     )
     .expect("write project manifest");
     fs::write(
         source_dir.join("types.al"),
-        "agentlang 0.1;\nmodule types;\nrecord Box { value: U64 }\nfn wrap(value: U64) -> Box !pure {\n    @boxed: Box = Box(value);\n    return @boxed;\n}\n",
+        r#"agentlang 0.1;
+module types;
+record Box { value: U64 }
+fn wrap(value: U64) -> Box !pure {
+    @boxed: Box = Box(value);
+    return @boxed;
+}
+"#,
     )
     .expect("write record module");
     fs::write(
         source_dir.join("app.al"),
-        "agentlang 0.1;\nmodule app;\nfn extract(value: U64) -> U64 !pure {\n    @boxed: types::Box = types::wrap(value);\n    return @boxed.value;\n}\n",
+        r#"agentlang 0.1;
+module app;
+fn extract(value: U64) -> U64 !pure {
+    @boxed: types::Box = types::wrap(value);
+    return @boxed.value;
+}
+"#,
     )
     .expect("write entry module");
 
-    let error = compile_project(temporary.path(), "app::extract")
-        .expect_err("reject cross-module nominal layout until its mapping is implemented");
-    let message = error.to_string();
-    assert!(
-        message.contains("cross-module nominal record types"),
-        "{message}"
-    );
-    assert!(
-        message.contains("at 4:"),
-        "the backend error must retain the declaration line: {message}"
-    );
+    let generated = compile_project(temporary.path(), "app::extract")
+        .expect("lower and project cross-module nominal record values");
+    generated
+        .write_to(temporary.path())
+        .expect("write generated Cargo project");
+    let lib_path = temporary.path().join("src/lib.rs");
+    let mut lib = OpenOptions::new()
+        .append(true)
+        .open(&lib_path)
+        .expect("open generated library for acceptance test");
+    writeln!(
+        lib,
+        r#"
+#[cfg(test)]
+mod generated_acceptance {{
+    use super::extract;
+
+    #[test]
+    fn record_value_and_field_cross_module_boundary() {{
+        assert_eq!(extract(42), 42);
+    }}
+}}
+"#
+    )
+    .expect("append generated nominal record acceptance test");
+
+    for profile in ["debug", "release"] {
+        let mut command = Command::new("cargo");
+        command
+            .arg("test")
+            .arg("--offline")
+            .arg("--manifest-path")
+            .arg(temporary.path().join("Cargo.toml"))
+            .env("CARGO_TARGET_DIR", temporary.path().join(profile));
+        if profile == "release" {
+            command.arg("--release");
+        }
+        let output = command.output().expect("run generated Cargo project");
+        assert!(
+            output.status.success(),
+            "generated cross-module record {profile} project failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
 
 #[test]
