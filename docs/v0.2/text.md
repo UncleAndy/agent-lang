@@ -63,7 +63,7 @@ The viewer has exactly two display modes:
 
 A **projection** selects the question: control flow shows which action follows a decision; dataflow shows the origin and destination of a value. **Depth** selects how much of the graph is expanded. Neither changes the display mode. Switching modes preserves the current projection, call site, selection, expanded blocks and viewport. Drilling down, going back and moving up keep the chosen mode. Apply the same rules to the keyboard-accessible outline.
 
-Explanations are not executable specifications. If a note is missing or stale, mark it in plain language. Use a neutral label such as “Read records” when the graph establishes that fact, or “Description unavailable” otherwise. Do not invent an intention, present an outdated note as current or switch to code automatically. The graph determines the branches, dependencies and effects in both modes.
+Explanations are not executable specifications. If a note is missing or stale, mark it in plain language. Use a neutral, factual label derived from the graph and mark it as auto-generated. Do not invent an intention, present an outdated note as current, expose raw symbols or types in explanations-only mode, or show a generic “Description unavailable” placeholder. The graph determines the branches, dependencies and effects in both modes.
 
 ### Walkthrough: one block in both modes
 

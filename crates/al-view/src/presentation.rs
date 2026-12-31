@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 const MAX_COORDINATE: f64 = 100_000.0;
-const PROJECTIONS: [&str; 2] = ["flow", "data"];
+const PROJECTIONS: [&str; 3] = ["overview", "flow", "data"];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Position {
@@ -80,7 +80,9 @@ fn parse_positions(
         .keys()
         .any(|key| !PROJECTIONS.contains(&key.as_str()))
     {
-        return Err("layout positions may contain only flow and data projections".to_owned());
+        return Err(
+            "layout positions may contain only overview, flow, and data projections".to_owned(),
+        );
     }
     PROJECTIONS
         .into_iter()

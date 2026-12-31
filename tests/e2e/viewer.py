@@ -95,6 +95,57 @@ def main():
         driver = webdriver.Firefox(options=options)
         try:
             driver.set_window_size(1280, 900)
+            driver.get(html.as_uri())
+            overview_nodes = driver.find_elements(
+                By.CSS_SELECTOR, "[data-layout-projection='overview'][data-node]"
+            )
+            assert len(overview_nodes) >= 7
+            assert "Description unavailable" not in driver.find_element(By.TAG_NAME, "body").text
+            entry = driver.find_element(
+                By.CSS_SELECTOR,
+                "[data-layout-projection='overview'][data-node='alerts::run'] button[data-select-node]",
+            )
+            entry.click()
+            run_anchor = "function-616c65727473-72756e"
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script("return location.hash.slice(1)")
+                == run_anchor,
+            )
+            publish_node = driver.find_element(
+                By.CSS_SELECTOR,
+                "[data-layout-projection='overview'][data-node='alerts::publish'] button[data-select-node]",
+            )
+            publish_node.click()
+            publish_anchor = "function-616c65727473-7075626c697368"
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script("return location.hash.slice(1)")
+                == publish_anchor,
+            )
+            count_call = driver.find_element(
+                By.CSS_SELECTOR, "button[data-drill-target='function-616c65727473-636f756e745f68696768']"
+            )
+            count_call.send_keys(Keys.ENTER)
+            count_anchor = "function-616c65727473-636f756e745f68696768"
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script("return location.hash.slice(1)")
+                == count_anchor,
+            )
+            driver.find_element(
+                By.CSS_SELECTOR, "button[data-set-mode='details']"
+            ).click()
+            high_link = driver.find_element(
+                By.CSS_SELECTOR, "a[data-callback-link='filters::high']"
+            )
+            high_link.click()
+            filter_anchor = "function-66696c74657273-68696768"
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script("return location.hash.slice(1)")
+                == filter_anchor,
+            )
             driver.get(f"{html.as_uri()}#{quote(port_id)}")
             wait_for(
                 driver,
@@ -146,7 +197,9 @@ def main():
                 data_node,
             )
             assert outline_label == graph_label, f"outline={outline_label!r}, graph={graph_label!r}"
-            assert "alerts::run::report" not in outline_entry.text
+            assert "alerts::run::report" not in outline_entry.find_element(
+                By.CSS_SELECTOR, ".prose"
+            ).text
             outline_entry.send_keys(Keys.ENTER)
             expected_outline_target = outline_entry.get_attribute("data-outline-target")
             wait_for(
@@ -365,7 +418,7 @@ def main():
             )
             technical = driver.find_element(By.ID, "inspector-technical")
             assert not load_scope.find_elements(By.CSS_SELECTOR, ":scope > ol.flow")
-            assert driver.find_element(By.ID, "inspector-title").text == "Description unavailable"
+            assert driver.find_element(By.ID, "inspector-title").text.startswith("Внешняя операция")
             assert driver.execute_script("return document.body.dataset.mode") == "prose"
             driver.find_element(
                 By.CSS_SELECTOR, "button[data-set-mode='details']"
@@ -406,9 +459,13 @@ def main():
                 "return {modules:[...document.querySelectorAll('details.module')].map(scope=>scope.querySelector(':scope > summary > .prose').textContent.trim()),functions:[...document.querySelectorAll('details.function')].map(scope=>scope.querySelector(':scope > summary > .prose').textContent.trim())}"
             )
             assert len(note_free_labels["modules"]) == 3
-            assert all(label == "Description unavailable" for label in note_free_labels["modules"])
+            assert all("Автоматическое описание" in label for label in note_free_labels["modules"])
             assert note_free_labels["functions"]
-            assert all(label == "Description unavailable" for label in note_free_labels["functions"])
+            assert all(
+                "Автоматическое описание" in label
+                for label in note_free_labels["functions"]
+            )
+            assert all(label != "Функция программы" for label in note_free_labels["functions"])
             run_summary = driver.execute_script(
                 "const fn=[...document.querySelectorAll('details.function')].find(scope=>scope.querySelector(':scope > summary > code.technical')?.textContent.trim()==='alerts::run'); return fn?.querySelector(':scope > summary')"
             )
@@ -418,8 +475,15 @@ def main():
             module_scope = run_scope.find_element(By.XPATH, "..")
             module_scope.find_element(By.CSS_SELECTOR, ":scope > summary").send_keys(Keys.ENTER)
             run_summary.send_keys(Keys.ENTER)
-            assert driver.find_element(By.ID, "inspector-title").text == "Description unavailable"
-            assert driver.find_element(By.ID, "inspector-rationale").text == "No current explanation is available."
+            run_title = driver.find_element(By.ID, "inspector-title").text
+            assert run_title.startswith(
+                "Обработать результат вызова; Передать управление связанной функции"
+            ), run_title
+            run_rationale = driver.find_element(By.ID, "inspector-rationale").text
+            assert run_rationale.startswith(
+                "Количество параметров: 0; возвращает значение; объявлено эффектов: 2."
+            )
+            assert "Графовых шагов: 2." in run_rationale
             technical = driver.find_element(By.ID, "inspector-technical")
             assert not technical.is_displayed()
             driver.find_element(
@@ -626,7 +690,9 @@ def main():
                 == recount_anchor,
             )
             assert driver.execute_script("return document.body.dataset.mode") == "prose"
-            assert driver.find_element(By.ID, "inspector-title").text == "Description unavailable"
+            assert driver.find_element(By.ID, "inspector-title").text.startswith(
+                "Передать управление связанной функции"
+            )
             assert not driver.find_element(By.ID, "inspector-technical").is_displayed()
             driver.find_element(
                 By.CSS_SELECTOR, "button[data-set-mode='details']"
@@ -732,6 +798,24 @@ def main():
                 "anchors": [alternate_caller_anchor, recount_anchor],
             }
 
+            overview_node = driver.find_element(
+                By.CSS_SELECTOR,
+                "[data-layout-projection='overview'][data-layout-address='alerts::run']",
+            )
+            overview_handle = overview_node.find_element(
+                By.CSS_SELECTOR, "button[data-layout-handle]"
+            )
+            driver.execute_script("arguments[0].scrollIntoView({block:'center'});", overview_handle)
+            overview_x = int(overview_node.get_attribute("data-layout-x"))
+            overview_y = int(overview_node.get_attribute("data-layout-y"))
+            overview_handle.send_keys(Keys.ARROW_RIGHT)
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script(
+                    "return arguments[0].dataset.layoutX", overview_node
+                )
+                == str(overview_x + 12),
+            )
             driver.find_element(By.CSS_SELECTOR, "button[data-set-projection='flow']").click()
             flow_node = driver.find_element(
                 By.CSS_SELECTOR,
@@ -807,6 +891,10 @@ def main():
             )
             layout = json.loads(layout_file.read_text(encoding="utf-8"))
             assert layout["schema"] == 1
+            assert layout["positions"]["overview"]["alerts::run"] == {
+                "x": overview_x + 12,
+                "y": overview_y,
+            }
             assert layout["positions"]["flow"]["alerts::run::batch"] == {
                 "x": flow_x + 48,
                 "y": flow_y + 24,

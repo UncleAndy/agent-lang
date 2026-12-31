@@ -81,6 +81,23 @@ fn every_graph_node_has_independently_movable_flow_and_data_views() {
 }
 
 #[test]
+fn overview_nodes_accept_saved_positions_in_the_presentation_sidecar() {
+    let project_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&project_path).unwrap();
+    let snapshot = project_snapshot(&project).unwrap();
+    let layout = PresentationLayout::parse_json(
+        r#"{"schema":1,"positions":{"overview":{"alerts::run":{"x":501,"y":307}}}}"#,
+    )
+    .unwrap();
+
+    let html = render_with_layout(&project, &snapshot, &load_notes(&project).unwrap(), &layout);
+
+    assert!(html.contains(
+        "data-layout-projection=\"overview\" data-layout-address=\"alerts::run\" data-layout-x=\"501\" data-layout-y=\"307\""
+    ));
+}
+
+#[test]
 fn return_barrier_can_be_moved_as_a_control_flow_node() {
     let project_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
     let project = load_project(&project_path).unwrap();

@@ -282,13 +282,83 @@ fn flow_projection_draws_visible_directed_edges_between_nodes() {
 }
 
 #[test]
-fn project_overview_explains_how_to_open_and_read_a_function_graph() {
+fn project_opens_on_a_global_call_graph_with_drillable_function_nodes() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
     let project = load_project(&root).unwrap();
-    let html = render_project(&project, &load_notes(&project).unwrap());
+    let snapshot = project_snapshot(&project).unwrap();
+    let html = render(&project, &snapshot, &load_notes(&project).unwrap());
 
-    assert!(html.contains("Откройте модуль и функцию"));
-    assert!(html.contains("сверху вниз"));
+    assert!(html.contains("Проектная карта вызовов"));
+    assert!(html.contains("data-layout-stage=\"overview\""));
+    assert!(html.contains("data-node=\"alerts::run\""));
+    assert!(html.contains("data-node=\"alerts::count_high\""));
+    assert!(html.contains("data-edge-kind=\"call\" data-from=\"alerts::run\""));
+    assert!(html.contains(
+        "data-edge-kind=\"call\" data-from=\"alerts::count_high\" data-to=\"filters::high\""
+    ));
+    assert!(html.contains("data-drill-target=\"function-616c65727473-72756e\""));
+}
+
+#[test]
+fn missing_human_notes_use_truthful_russian_fallbacks_not_empty_placeholders() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let html = render_project(&project, &[]);
+
+    assert!(!html.contains("Description unavailable"));
+    assert!(!html.contains("No current explanation is available."));
+    assert!(html.contains("Обработать результат вызова"));
+    assert!(html.contains("Сформировать ошибочный результат"));
+    assert!(html.contains("Отфильтровать элементы списка; Получить длину списка"));
+    assert!(html.contains("Число входных значений: 1; дополнительных обработчиков: 1."));
+    let overview = html
+        .split("class=\"project-overview-graph\"")
+        .nth(1)
+        .unwrap()
+        .split("</ol>")
+        .next()
+        .unwrap();
+    let count_high = overview
+        .split("data-node=\"alerts::count_high\"")
+        .nth(1)
+        .unwrap()
+        .split("</li>")
+        .next()
+        .unwrap();
+    let title = count_high
+        .split("data-drill-on-click=\"true\" aria-controls=\"graph-inspector\">")
+        .nth(1)
+        .unwrap()
+        .split("</button>")
+        .next()
+        .unwrap();
+    assert!(!title.contains("Функция программы"));
+    assert!(title.contains("Отфильтровать элементы списка"));
+    assert!(title.contains("Получить длину списка"));
+}
+
+#[test]
+fn generated_prose_fallbacks_do_not_leak_raw_symbols_or_types() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let html = render_project(&project, &[]);
+    let prose = html
+        .split("class=\"prose\">")
+        .skip(1)
+        .filter_map(|element| element.split_once("</").map(|(text, _)| text));
+
+    for text in prose {
+        assert!(!text.contains("::"), "raw symbol in prose: {text}");
+        assert!(!text.contains("alerts"), "raw module name in prose: {text}");
+        assert!(
+            !text.contains("filters"),
+            "raw module name in prose: {text}"
+        );
+        assert!(!text.contains("U64"), "raw type in prose: {text}");
+        assert!(!text.contains("Result<"), "raw type in prose: {text}");
+        assert!(!text.contains("read("), "raw effect in prose: {text}");
+        assert!(!text.contains('@'), "raw node reference in prose: {text}");
+    }
 }
 
 #[test]
@@ -372,6 +442,7 @@ fn collapsed_summaries_show_human_titles_and_purposes() {
 
     let function_summary = html
         .split("<details class=\"function\"")
+        .skip(1)
         .find(|section| section.contains("Подсчитать значения выше порога"))
         .unwrap()
         .split("</summary>")

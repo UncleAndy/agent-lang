@@ -3,7 +3,7 @@ use al_core::{
     ProjectSnapshot, SnapshotEdgeKind, project_semantic_revision,
 };
 use al_hum::Note;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::fmt::Write;
 
 mod presentation;
@@ -51,9 +51,12 @@ impl RenderContext<'_> {
     }
 }
 
-fn label(context: &RenderContext<'_>, module: &str, target: &str) -> String {
+fn label(context: &RenderContext<'_>, module: &str, target: &str, fallback: &str) -> String {
     let Some(note) = explanation(context.notes, module, target) else {
-        return "Description unavailable".to_owned();
+        return format!(
+            "{} <span class=\"generated\">Автоматическое описание</span>",
+            escaped(fallback)
+        );
     };
     format!(
         "{}{}",
@@ -62,11 +65,115 @@ fn label(context: &RenderContext<'_>, module: &str, target: &str) -> String {
     )
 }
 
-fn rationale(context: &RenderContext<'_>, module: &str, target: &str) -> String {
-    explanation(context.notes, module, target).map_or_else(
-        || "No current explanation is available.".to_owned(),
-        |note| escaped(&note.why),
+fn rationale(context: &RenderContext<'_>, module: &str, target: &str, fallback: &str) -> String {
+    explanation(context.notes, module, target)
+        .map_or_else(|| escaped(fallback), |note| escaped(&note.why))
+}
+
+fn module_fallback(module: &Module) -> (String, String) {
+    let declarations = module.functions.len() + module.external.len();
+    (
+        "Раздел программы".to_owned(),
+        format!(
+            "Содержит {declarations} функций и {} типов.",
+            module.declared_types.len()
+        ),
     )
+}
+
+fn function_fallback(snapshot: &ProjectSnapshot, address: &FunctionAddress) -> (String, String) {
+    let Some(function) = snapshot.functions.get(address) else {
+        return (
+            "Функция проекта".to_owned(),
+            "Графовые шаги не найдены.".to_owned(),
+        );
+    };
+    if function.external {
+        return external_function_fallback(&function.signature);
+    }
+    let steps = function_step_titles(snapshot, address);
+    let step_count = snapshot
+        .nodes
+        .keys()
+        .filter(|node| node.function == *address)
+        .count();
+    let rationale = format!(
+        "{} Графовых шагов: {step_count}.",
+        signature_rationale(&function.signature)
+    );
+    (function_title(&steps), rationale)
+}
+
+fn function_title(steps: &[String]) -> String {
+    if steps.is_empty() {
+        return "Функция без графовых шагов".to_owned();
+    }
+    steps.join("; ")
+}
+
+fn external_function_fallback(signature: &al_core::Signature) -> (String, String) {
+    declaration_fallback("Внешняя операция", signature)
+}
+
+fn function_step_titles(snapshot: &ProjectSnapshot, address: &FunctionAddress) -> Vec<String> {
+    snapshot
+        .nodes
+        .values()
+        .filter(|node| node.address.function == *address)
+        .map(|node| node_operation_title(&node.callee))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+fn declaration_fallback(title: &str, signature: &al_core::Signature) -> (String, String) {
+    (title.to_owned(), signature_rationale(signature))
+}
+
+fn signature_rationale(signature: &al_core::Signature) -> String {
+    format!(
+        "Количество параметров: {}; возвращает значение; объявлено эффектов: {}.",
+        signature.args.len(),
+        signature.effects.len()
+    )
+}
+
+fn node_fallback(node: &GraphNode) -> (String, String) {
+    (
+        node_operation_title(&node.callee),
+        node_fallback_rationale(node),
+    )
+}
+
+fn node_operation_title(callee: &str) -> String {
+    match callee {
+        "core::case_result" => "Обработать результат вызова".to_owned(),
+        "core::err" => "Сформировать ошибочный результат".to_owned(),
+        "core::ok" => "Сформировать успешный результат".to_owned(),
+        "core::filter" => "Отфильтровать элементы списка".to_owned(),
+        "core::map" => "Преобразовать элементы списка".to_owned(),
+        "core::fold" => "Свернуть список в одно значение".to_owned(),
+        "core::len" => "Получить длину списка".to_owned(),
+        "core::gt" => "Сравнить значения: больше ли первое".to_owned(),
+        "core::eq" => "Проверить равенство значений".to_owned(),
+        operation if operation.starts_with("core::") => "Выполнить операцию".to_owned(),
+        _ => "Передать управление связанной функции".to_owned(),
+    }
+}
+
+fn node_fallback_rationale(node: &GraphNode) -> String {
+    format!(
+        "Число входных значений: {}; дополнительных обработчиков: {}.",
+        node.arguments.len(),
+        node.callbacks.len()
+    )
+}
+
+fn overview_function_fallback(
+    snapshot: &ProjectSnapshot,
+    function: &FunctionAddress,
+) -> (String, String) {
+    function_fallback(snapshot, function)
 }
 
 fn ordered_nodes(body: &FunctionBody) -> Vec<&GraphNode> {
@@ -103,7 +210,24 @@ fn layout_attributes(
     address: &str,
     index: usize,
 ) -> String {
-    let position = layout.position_or_default(projection, address, index);
+    layout_attributes_at(
+        layout,
+        projection,
+        address,
+        layout.position_or_default(projection, address, index),
+    )
+}
+
+fn layout_attributes_at(
+    layout: &PresentationLayout,
+    projection: &str,
+    address: &str,
+    default: Position,
+) -> String {
+    let position = layout
+        .position(projection, address)
+        .copied()
+        .unwrap_or(default);
     format!(
         " data-layout-projection=\"{projection}\" data-layout-address=\"{}\" data-layout-x=\"{}\" data-layout-y=\"{}\" style=\"--node-x:{}px;--node-y:{}px\"",
         escaped(address),
@@ -124,8 +248,9 @@ fn node_html(
 ) {
     for (index, node) in ordered_nodes(body).into_iter().enumerate() {
         let target = format!("{}/@{}", body.function, node.id);
-        let node_label = label(context, &module.name, &target);
-        let node_why = rationale(context, &module.name, &target);
+        let (fallback_label, fallback_why) = node_fallback(node);
+        let node_label = label(context, &module.name, &target, &fallback_label);
+        let node_why = rationale(context, &module.name, &target, &fallback_why);
         let address = format!("{}::{}::{}", module.name, body.function, node.id);
         let placement = layout_attributes(context.layout, "flow", &address, index + index_offset);
         let drill_target = resolve_function_target(project, &module.name, &node.callee)
@@ -626,6 +751,221 @@ fn declaration_source_html(html: &mut String, module: &Module, signature: &al_co
     );
 }
 
+fn project_call_edges(snapshot: &ProjectSnapshot) -> BTreeSet<(FunctionAddress, FunctionAddress)> {
+    snapshot
+        .execution
+        .call_sites
+        .iter()
+        .filter_map(|site| {
+            let target = site
+                .target_region
+                .as_ref()
+                .map(|region| region.function.clone())
+                .or_else(|| snapshot_symbol_target(snapshot, &site.callee))?;
+            snapshot
+                .functions
+                .contains_key(&site.call_site.function)
+                .then_some((site.call_site.function.clone(), target))
+        })
+        .filter(|(_, target)| snapshot.functions.contains_key(target))
+        .collect()
+}
+
+fn snapshot_symbol_target(snapshot: &ProjectSnapshot, callee: &str) -> Option<FunctionAddress> {
+    match snapshot.symbol_index.get(callee)? {
+        al_core::DeclarationAddress::Function(address)
+        | al_core::DeclarationAddress::External(address) => Some(address.clone()),
+        al_core::DeclarationAddress::Type(_) => None,
+    }
+}
+
+fn call_adjacency(
+    edges: &BTreeSet<(FunctionAddress, FunctionAddress)>,
+) -> BTreeMap<FunctionAddress, Vec<FunctionAddress>> {
+    let mut outgoing = BTreeMap::<FunctionAddress, Vec<FunctionAddress>>::new();
+    for (source, target) in edges {
+        outgoing
+            .entry(source.clone())
+            .or_default()
+            .push(target.clone());
+    }
+    outgoing
+}
+
+fn project_entry(snapshot: &ProjectSnapshot) -> Option<FunctionAddress> {
+    let entry = snapshot.entry.as_deref()?;
+    snapshot
+        .functions
+        .keys()
+        .find(|address| function_identity(address) == entry)
+        .cloned()
+}
+
+fn reachable_function_depths(
+    entry: Option<FunctionAddress>,
+    outgoing: &BTreeMap<FunctionAddress, Vec<FunctionAddress>>,
+) -> BTreeMap<FunctionAddress, usize> {
+    let mut depths = BTreeMap::new();
+    let mut pending = VecDeque::new();
+    if let Some(entry) = entry {
+        depths.insert(entry.clone(), 0);
+        pending.push_back(entry);
+    }
+    while let Some(source) = pending.pop_front() {
+        let next_depth = depths[&source] + 1;
+        for target in outgoing.get(&source).into_iter().flatten() {
+            if !depths.contains_key(target) {
+                depths.insert(target.clone(), next_depth);
+                pending.push_back(target.clone());
+            }
+        }
+    }
+    depths
+}
+
+fn overview_function_order(
+    snapshot: &ProjectSnapshot,
+    edges: &BTreeSet<(FunctionAddress, FunctionAddress)>,
+) -> Vec<(FunctionAddress, usize)> {
+    let outgoing = call_adjacency(edges);
+    let mut depths = reachable_function_depths(project_entry(snapshot), &outgoing);
+    add_unreachable_functions(snapshot, &mut depths);
+    let mut ordered = depths.into_iter().collect::<Vec<_>>();
+    ordered.sort_by(|left, right| left.1.cmp(&right.1).then_with(|| left.0.cmp(&right.0)));
+    ordered
+}
+
+fn add_unreachable_functions(
+    snapshot: &ProjectSnapshot,
+    depths: &mut BTreeMap<FunctionAddress, usize>,
+) {
+    let next_depth = depths.values().copied().max().unwrap_or(0) + 1;
+    for address in snapshot.functions.keys() {
+        depths.entry(address.clone()).or_insert(next_depth);
+    }
+}
+
+fn project_overview_html(
+    html: &mut String,
+    snapshot: &ProjectSnapshot,
+    context: &RenderContext<'_>,
+) {
+    let edges = project_call_edges(snapshot);
+    let order = overview_function_order(snapshot, &edges);
+    project_overview_header(html);
+    project_overview_edges_html(html, &edges);
+    project_overview_nodes_html(html, snapshot, context, &order);
+    html.push_str("</ol></div></section>");
+}
+
+fn project_overview_header(html: &mut String) {
+    html.push_str("<section class=\"project-overview\" aria-labelledby=\"project-overview-heading\"><h2 id=\"project-overview-heading\">Проектная карта вызовов</h2><p>Нажмите функцию, чтобы открыть её блок-схему. Внутри схемы можно переходить к вызываемым функциям и обработчикам.</p><div class=\"graph-viewport\" data-layout-stage=\"overview\" role=\"region\" aria-label=\"Глобальная карта вызовов проекта\"><ol class=\"project-overview-graph\">");
+}
+
+fn project_overview_edges_html(
+    html: &mut String,
+    edges: &BTreeSet<(FunctionAddress, FunctionAddress)>,
+) {
+    html.push_str("<svg class=\"graph-links\" role=\"img\" aria-label=\"Связи вызовов функций\"><defs><marker id=\"graph-arrow-overview-call\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto\"><path d=\"M 0 0 L 10 5 L 0 10 z\"></path></marker></defs>");
+    for (source, target) in edges {
+        let from = function_identity(source);
+        let to = function_identity(target);
+        let _ = write!(
+            html,
+            "<path class=\"graph-edge graph-edge-call\" data-edge-kind=\"call\" data-from=\"{}\" data-to=\"{}\" marker-end=\"url(#graph-arrow-overview-call)\"><title>{} → {}</title></path>",
+            escaped(&from),
+            escaped(&to),
+            escaped(&from),
+            escaped(&to)
+        );
+    }
+    html.push_str("</svg>");
+}
+
+fn project_overview_nodes_html(
+    html: &mut String,
+    snapshot: &ProjectSnapshot,
+    context: &RenderContext<'_>,
+    order: &[(FunctionAddress, usize)],
+) {
+    let mut columns = BTreeMap::<usize, usize>::new();
+    for (address, depth) in order {
+        let position = overview_position(&mut columns, *depth);
+        let view = overview_node_view(snapshot, context, address, position);
+        project_overview_node_html(html, view);
+    }
+}
+
+fn overview_position(columns: &mut BTreeMap<usize, usize>, depth: usize) -> Position {
+    let column = columns.entry(depth).or_default();
+    let position = Position {
+        x: 40.0 + *column as f64 * 300.0,
+        y: 40.0 + depth as f64 * 190.0,
+    };
+    *column += 1;
+    position
+}
+
+struct OverviewNodeView {
+    identity: String,
+    title: String,
+    rationale: String,
+    placement: String,
+    target: String,
+    dom_id: String,
+    entry_class: &'static str,
+}
+
+fn overview_node_view(
+    snapshot: &ProjectSnapshot,
+    context: &RenderContext<'_>,
+    address: &FunctionAddress,
+    default_position: Position,
+) -> OverviewNodeView {
+    let identity = function_identity(address);
+    let (fallback_title, fallback_rationale) = overview_function_fallback(snapshot, address);
+    OverviewNodeView {
+        title: label(
+            context,
+            &address.module_path,
+            &address.function,
+            &fallback_title,
+        ),
+        rationale: rationale(
+            context,
+            &address.module_path,
+            &address.function,
+            &fallback_rationale,
+        ),
+        placement: layout_attributes_at(context.layout, "overview", &identity, default_position),
+        target: function_dom_id(&address.module_path, &address.function),
+        dom_id: function_dom_id(&address.module_path, &address.function),
+        entry_class: if snapshot.entry.as_deref() == Some(&identity) {
+            " project-entry"
+        } else {
+            ""
+        },
+        identity,
+    }
+}
+
+fn project_overview_node_html(html: &mut String, view: OverviewNodeView) {
+    let _ = write!(
+        html,
+        "<li class=\"graph-node project-function{}\" id=\"overview-node-{}\" data-node=\"{}\"{}><button class=\"node-move\" type=\"button\" data-layout-handle aria-label=\"Переместить функцию на карте\" title=\"Перетащите или используйте стрелки\">↕</button><button class=\"node-select\" type=\"button\" data-select-node=\"{}\" data-selection-rationale=\"{}\" data-drill-target=\"{}\" data-drill-on-click=\"true\" aria-controls=\"graph-inspector\">{}</button><small class=\"prose\">{}</small><code class=\"technical\">{}</code></li>",
+        view.entry_class,
+        escaped(&view.dom_id),
+        escaped(&view.identity),
+        view.placement,
+        escaped(&view.identity),
+        view.rationale,
+        escaped(&view.target),
+        view.title,
+        view.rationale,
+        escaped(&view.identity)
+    );
+}
+
 fn function_html(
     html: &mut String,
     project: &Project,
@@ -639,14 +979,23 @@ fn function_html(
             .external
             .iter()
             .any(|external| external.name == *name);
+        let address = FunctionAddress {
+            module_path: module.name.clone(),
+            function: name.clone(),
+        };
+        let (fallback_title, fallback_rationale) = if is_external {
+            external_function_fallback(signature)
+        } else {
+            function_fallback(snapshot, &address)
+        };
         let _ = write!(
             html,
             "<details class=\"function\" data-scope-anchor=\"{}\"><summary><span class=\"prose\">{}</span><small class=\"prose\">{}</small>\
             <code class=\"technical\">{}::{}</code></summary>\
             <p class=\"technical\">({:?}) → {} effects={:?}</p>",
             escaped(&function_dom_id(&module.name, name)),
-            label(context, &module.name, name),
-            rationale(context, &module.name, name),
+            label(context, &module.name, name, &fallback_title),
+            rationale(context, &module.name, name, &fallback_rationale),
             escaped(&module.name),
             escaped(name),
             escaped(&signature.arg_types.join(", ")),
@@ -663,10 +1012,6 @@ fn function_html(
                 "<p class=\"technical provider-status\">Provider binding is not present in the graph snapshot.</p>",
             );
         }
-        let address = FunctionAddress {
-            module_path: module.name.clone(),
-            function: name.clone(),
-        };
         if let Some(body) = module.bodies.iter().find(|body| body.function == *name) {
             html.push_str("<div class=\"graph-viewport\" data-layout-stage=\"flow\" role=\"region\" aria-label=\"Execution flow graph\"><ol class=\"flow\">");
             graph_edges_html(html, snapshot, &address, "flow");
@@ -688,8 +1033,19 @@ fn function_html(
                 let node_address = format!("{}::{name}::{}", module.name, node.id);
                 let placement =
                     layout_attributes(context.layout, "data", &node_address, index + index_offset);
-                let node_label = label(context, &module.name, &format!("{name}/@{}", node.id));
-                let node_why = rationale(context, &module.name, &format!("{name}/@{}", node.id));
+                let (fallback_title, fallback_rationale) = node_fallback(node);
+                let node_label = label(
+                    context,
+                    &module.name,
+                    &format!("{name}/@{}", node.id),
+                    &fallback_title,
+                );
+                let node_why = rationale(
+                    context,
+                    &module.name,
+                    &format!("{name}/@{}", node.id),
+                    &fallback_rationale,
+                );
                 let drill_target = resolve_function_target(project, &module.name, &node.callee)
                     .map(|target| {
                         format!(
@@ -760,10 +1116,10 @@ body{max-width:1080px;margin:auto;padding:2rem}h1{margin:0 0 .3rem}header p{colo
 nav{display:flex;gap:.6rem;flex-wrap:wrap;margin:1.5rem 0}button{background:#273449;color:inherit;border:1px solid #62748e;border-radius:.5rem;padding:.55rem .9rem;cursor:pointer}
 button[aria-pressed=true]{border-color:#8fdcd7;background:#22545c}button.outline-target{display:block;width:100%;text-align:left;font:inherit}button.outline-target:focus-visible{outline:2px solid #8fdcd7;outline-offset:2px}button.node-select{display:block;text-align:left;font:inherit;background:transparent;border:0;padding:0;color:inherit}button.node-select:focus-visible,button.node-move:focus-visible{outline:2px solid #8fdcd7;outline-offset:3px}button.node-move{float:right;padding:.1rem .4rem;line-height:1.25;touch-action:none;cursor:grab}button.node-move:active{cursor:grabbing}label.search{display:flex;align-items:center;gap:.5rem}input[type=search]{background:#101722;color:inherit;border:1px solid #62748e;border-radius:.4rem;padding:.55rem}details{border:1px solid #42516a;border-radius:.65rem;margin:.8rem 0;padding:.8rem 1rem;background:#182438}
 summary{cursor:pointer;font-size:1.15rem;font-weight:650}.function{margin-left:1rem;background:#1e2e41}.node{padding:.7rem;margin:.5rem 0;background:#24344a;border-left:3px solid #8fdcd7;border-radius:.3rem}.graph-viewport{max-width:100%;overflow:auto;border:1px solid #42516a;border-radius:.4rem;margin:.6rem 0}.graph-viewport > ol{box-sizing:border-box;position:relative;min-width:840px;min-height:240px;list-style:none;margin:0;padding:0;transform:scale(var(--graph-zoom,1));transform-origin:top left}.graph-viewport > ol > .graph-node,.graph-viewport > ol > li[data-layout-address]{position:absolute;z-index:1;box-sizing:border-box;left:var(--node-x);top:var(--node-y);width:220px;margin:0;padding:.7rem;background:#24344a;border:1px solid #62748e;border-left:3px solid #8fdcd7;border-radius:.4rem}.graph-links{position:absolute;z-index:0;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}.graph-links marker path{fill:#dce7f4}.graph-edge{fill:none;stroke:#69cfc2;stroke-width:2.5}.graph-edge-completion{stroke:#f4bd54;stroke-dasharray:8 6}.graph-edge-return-barrier{stroke:#98a7bd;stroke-dasharray:3 6}.graph-inputs{border-left-color:#90b8ff!important}.graph-inputs strong{display:block}.graph-legend{margin:.4rem 0;color:#c2cede;font-size:.95rem}#graph-inspector{border:1px solid #62748e;border-radius:.6rem;padding:.7rem 1rem;margin:.8rem 0;background:#182438}#graph-inspector h2{font-size:1rem;margin:.1rem 0 .4rem}
-small{display:block;color:#b7c2d2}.unverified{font-size:.7em;color:#ffd08a;margin-left:.5em}.stale{font-size:.7em;color:#ff9a9a;margin-left:.5em}.technical{display:none;color:#9ed7ee;white-space:pre-wrap;overflow-wrap:anywhere}
+small{display:block;color:#b7c2d2}.unverified{font-size:.7em;color:#ffd08a;margin-left:.5em}.stale{font-size:.7em;color:#ff9a9a;margin-left:.5em}.generated{font-size:.65em;color:#92c6ff;margin-left:.5em;font-weight:500}.project-overview{margin:1rem 0 1.5rem}.project-overview-graph .project-function{min-height:110px}.project-overview-graph .project-entry{border-color:#f4bd54;border-left-color:#f4bd54}.graph-edge-call{stroke:#f4bd54;stroke-width:3}.technical{display:none;color:#9ed7ee;white-space:pre-wrap;overflow-wrap:anywhere}
 body[data-mode="details"] .technical{display:block}body[data-projection="flow"] .data,body[data-projection="data"] .flow{display:none}
 code{font:14px/1.5 ui-monospace,monospace}ol{padding-left:1.5rem}#graph-breadcrumbs ol{display:flex;flex-wrap:wrap;gap:.4rem;list-style:none;padding:0;margin:0}#graph-breadcrumbs button{padding:.25rem .5rem}[hidden]{display:none!important}
-</style></head><body data-mode="prose" data-projection="flow" data-graph-zoom="1"><header><h1>Граф AgentLang</h1><p>Откройте модуль и функцию, чтобы увидеть блок-схему. Узлы идут сверху вниз; стрелки показывают направление связи.</p></header>
+</style></head><body data-mode="prose" data-projection="flow" data-graph-zoom="1"><header><h1>Граф AgentLang</h1><p>Сначала показана общая карта вызовов проекта. Нажмите функцию, чтобы открыть её блок-схему; затем переходите к вызываемым функциям и обработчикам.</p></header>
 <nav aria-label="Управление графом"><label class="search">Поиск <input id="graph-search" type="search" aria-label="Поиск по названию или символу"></label>
 <span id="search-status" role="status" aria-live="polite"></span>
 <button type="button" id="graph-up" aria-label="Up to containing scope" disabled>Up</button>
@@ -782,14 +1138,16 @@ code{font:14px/1.5 ui-monospace,monospace}ol{padding-left:1.5rem}#graph-breadcru
 <p id="inspector-title">Select a graph block.</p><p id="inspector-rationale"></p>
 <pre id="inspector-technical" class="technical" hidden><code></code></pre></aside>"#,
     );
+    project_overview_html(&mut html, snapshot, &context);
     for module in project.modules.values() {
+        let (fallback_title, fallback_rationale) = module_fallback(module);
         let _ = write!(
             html,
             "<details class=\"module\" data-scope-anchor=\"{}\"><summary><span class=\"prose\">{}</span><small class=\"prose\">{}</small>\
             <code class=\"technical\">{}</code></summary>",
             escaped(&module_dom_id(&module.name)),
-            label(&context, &module.name, "module"),
-            rationale(&context, &module.name, "module"),
+            label(&context, &module.name, "module", &fallback_title),
+            rationale(&context, &module.name, "module", &fallback_rationale),
             escaped(&module.name)
         );
         html.push_str(&format!(
@@ -891,7 +1249,7 @@ function setGraphNodePosition(node,x,y){
 }
 function presentationLayoutDocument(){
  const positions=JSON.parse(JSON.stringify(initialPresentationLayout.positions??{}));
- for(const projection of ['flow','data']){
+ for(const projection of ['overview','flow','data']){
   positions[projection]??={};
   for(const node of document.querySelectorAll(`[data-layout-projection="${projection}"][data-layout-address]`))
    positions[projection][node.dataset.layoutAddress]={x:Number(node.dataset.layoutX),y:Number(node.dataset.layoutY)};
@@ -979,7 +1337,8 @@ const forwardButton=document.getElementById('graph-forward');
 const breadcrumbs=document.querySelector('#graph-breadcrumbs ol');
 history.scrollRestoration='manual';
 function graphStageKey(stage){
- const anchor=stage.closest('details.function')?.querySelector(':scope > .function-anchor')?.id??'unknown';
+ const anchor=stage.closest('details.function')?.querySelector(':scope > .function-anchor')?.id??
+  (stage.dataset.layoutStage==='overview'?'project':'unknown');
  return `${anchor}:${stage.dataset.layoutStage}`;
 }
 function captureGraphPan(){
@@ -1229,7 +1588,7 @@ function updateInspector(){
  if(selectedButton){
   const node=selectedButton.closest('[data-node]');
   inspectorTitle.textContent=selectedButton.textContent.trim();
-  inspectorRationale.textContent=selectedButton.dataset.selectionRationale||'No current explanation is available.';
+  inspectorRationale.textContent=selectedButton.dataset.selectionRationale||'Для этого элемента нет дополнительного пояснения.';
   inspectorCode.textContent=node?.querySelector(':scope > .technical')?.textContent.trim()??'';
   return;
  }
@@ -1326,11 +1685,14 @@ function selectInspectorFromAnchor(anchor){
 }
 for(const button of document.querySelectorAll('button[data-select-node]')){
  button.setAttribute('aria-pressed','false');
- button.addEventListener('click',()=>selectNode(button));
+ button.addEventListener('click',()=>{
+  if(button.dataset.drillOnClick==='true')drillNode(button);
+  else selectNode(button);
+ });
  button.addEventListener('keydown',event=>{
   if(event.key==='Enter'&&button.dataset.drillTarget){event.preventDefault();drillNode(button);}
  });
- button.addEventListener('dblclick',()=>drillNode(button));
+ if(button.dataset.drillOnClick!=='true')button.addEventListener('dblclick',()=>drillNode(button));
 }
 for(const button of document.querySelectorAll('button[data-select-port]')){
  button.addEventListener('click',()=>{
