@@ -146,6 +146,21 @@ def main():
                 lambda browser: browser.execute_script("return location.hash.slice(1)")
                 == filter_anchor,
             )
+            threshold_node = driver.find_element(
+                By.CSS_SELECTOR,
+                "[data-layout-projection='flow'] [data-select-node='filters::high::above']",
+            )
+            threshold_node.click()
+            source_button = wait_for(
+                driver,
+                lambda browser: browser.find_element(By.ID, "inspector-show-source"),
+            )
+            assert source_button.is_displayed()
+            source_button.click()
+            source_code = driver.find_element(By.CSS_SELECTOR, "#inspector-source code")
+            wait_for(driver, lambda browser: source_code.is_displayed())
+            assert source_code.text == "@above: Bool = core::gt(x, 10u64);"
+            assert source_button.get_attribute("aria-expanded") == "true"
             driver.get(f"{html.as_uri()}#{quote(port_id)}")
             wait_for(
                 driver,

@@ -70,6 +70,57 @@ fn rationale(context: &RenderContext<'_>, module: &str, target: &str, fallback: 
         .map_or_else(|| escaped(fallback), |note| escaped(&note.why))
 }
 
+fn project_description_content(
+    snapshot: &ProjectSnapshot,
+    context: &RenderContext<'_>,
+) -> (String, String) {
+    let Some(entry) = snapshot.entry.as_deref() else {
+        return project_description_fallback(
+            "Точка входа не объявлена; ниже показаны доступные графы.",
+        );
+    };
+    let Some((module, _)) = entry.split_once("::") else {
+        return project_description_fallback(
+            "Точка входа не разрешена; ниже показаны доступные графы.",
+        );
+    };
+    let (fallback_title, fallback_description) = project_entry_fallback(snapshot, entry);
+    (
+        label(context, module, "module", &fallback_title),
+        rationale(context, module, "module", &fallback_description),
+    )
+}
+
+fn project_description_fallback(description: &str) -> (String, String) {
+    ("Обзор проекта".to_owned(), description.to_owned())
+}
+
+fn project_entry_fallback(snapshot: &ProjectSnapshot, entry: &str) -> (String, String) {
+    snapshot
+        .functions
+        .keys()
+        .find(|address| function_identity(address) == entry)
+        .map(|address| function_fallback(snapshot, address))
+        .unwrap_or_else(|| {
+            (
+                "Граф приложения".to_owned(),
+                "Граф точки входа не найден.".to_owned(),
+            )
+        })
+}
+
+fn project_description_html(
+    html: &mut String,
+    snapshot: &ProjectSnapshot,
+    context: &RenderContext<'_>,
+) {
+    let (title, description) = project_description_content(snapshot, context);
+    let _ = write!(
+        html,
+        "<section class=\"project-description\" aria-labelledby=\"project-description-heading\"><h2 id=\"project-description-heading\">Что делает приложение</h2><p><strong>{title}</strong></p><p>{description}</p></section>"
+    );
+}
+
 fn module_fallback(module: &Module) -> (String, String) {
     let declarations = module.functions.len() + module.external.len();
     (
@@ -112,7 +163,74 @@ fn function_title(steps: &[String]) -> String {
 }
 
 fn external_function_fallback(signature: &al_core::Signature) -> (String, String) {
-    declaration_fallback("Внешняя операция", signature)
+    (
+        "Внешняя операция".to_owned(),
+        external_operation_description(signature),
+    )
+}
+
+fn external_operation_description(signature: &al_core::Signature) -> String {
+    let action = external_effects_description(signature);
+    let output = external_return_description(&signature.returns);
+    format!("{action}. {output}. Провайдер не привязан.")
+}
+
+fn external_effects_description(signature: &al_core::Signature) -> String {
+    let effects = signature
+        .effects
+        .iter()
+        .map(|effect| external_effect_description(effect))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    if effects.is_empty() {
+        "Не объявляет чтение или запись ресурсов".to_owned()
+    } else {
+        effects.join(" и ")
+    }
+}
+
+fn external_return_description(return_type: &str) -> &'static str {
+    if return_type.starts_with("Result<") {
+        "Результат может быть успешным или ошибочным"
+    } else if return_type == "Unit" {
+        "Операция не возвращает значения"
+    } else {
+        "Возвращённое значение передаётся вызывающему графу"
+    }
+}
+
+fn external_effect_description(effect: &str) -> String {
+    let Some((kind, resource)) = effect
+        .split_once('(')
+        .and_then(|(kind, resource)| resource.strip_suffix(')').map(|resource| (kind, resource)))
+    else {
+        return "Выполняет объявленный внешний эффект".to_owned();
+    };
+    let action = match kind {
+        "read" => "Читает ресурс",
+        "write" => "Записывает ресурс",
+        "observe" => "Наблюдает ресурс",
+        _ => return "Выполняет объявленный внешний эффект".to_owned(),
+    };
+    format!("{action} «{resource}»")
+}
+
+fn node_fallback_for_project(
+    project: &Project,
+    module: &Module,
+    node: &GraphNode,
+) -> (String, String) {
+    let Some(target) = resolve_function_target(project, &module.name, &node.callee) else {
+        return node_fallback(node);
+    };
+    let Some(signature) = external_signature(project, &target) else {
+        return node_fallback(node);
+    };
+    (
+        "Вызвать внешнюю операцию".to_owned(),
+        external_operation_description(signature),
+    )
 }
 
 fn function_step_titles(snapshot: &ProjectSnapshot, address: &FunctionAddress) -> Vec<String> {
@@ -126,16 +244,52 @@ fn function_step_titles(snapshot: &ProjectSnapshot, address: &FunctionAddress) -
         .collect()
 }
 
-fn declaration_fallback(title: &str, signature: &al_core::Signature) -> (String, String) {
-    (title.to_owned(), signature_rationale(signature))
-}
-
 fn signature_rationale(signature: &al_core::Signature) -> String {
     format!(
         "Количество параметров: {}; возвращает значение; объявлено эффектов: {}.",
         signature.args.len(),
         signature.effects.len()
     )
+}
+
+fn node_visual_kind(
+    project: &Project,
+    module: &Module,
+    node: &GraphNode,
+) -> (&'static str, &'static str) {
+    if let Some(kind) = core_node_visual_kind(&node.callee) {
+        return kind;
+    }
+    let Some(target) = resolve_function_target(project, &module.name, &node.callee) else {
+        return ("operation", "Операция");
+    };
+    if external_signature(project, &target).is_some() {
+        ("external-operation", "Внешняя операция")
+    } else {
+        ("function-call", "Вызов функции")
+    }
+}
+
+fn core_node_visual_kind(callee: &str) -> Option<(&'static str, &'static str)> {
+    match callee {
+        "core::gt" | "core::eq" => Some(("decision", "Условие")),
+        "core::case_result" | "core::choose" => Some(("branch", "Ветвление")),
+        "core::ok" | "core::err" => Some(("result", "Результат")),
+        "core::filter" | "core::map" | "core::fold" => Some(("collection", "Коллекция")),
+        _ => None,
+    }
+}
+
+fn external_signature<'a>(
+    project: &'a Project,
+    target: &FunctionAddress,
+) -> Option<&'a al_core::Signature> {
+    project
+        .modules
+        .get(&target.module_path)?
+        .external
+        .iter()
+        .find(|signature| signature.name == target.function)
 }
 
 fn node_fallback(node: &GraphNode) -> (String, String) {
@@ -248,7 +402,7 @@ fn node_html(
 ) {
     for (index, node) in ordered_nodes(body).into_iter().enumerate() {
         let target = format!("{}/@{}", body.function, node.id);
-        let (fallback_label, fallback_why) = node_fallback(node);
+        let (fallback_label, fallback_why) = node_fallback_for_project(project, module, node);
         let node_label = label(context, &module.name, &target, &fallback_label);
         let node_why = rationale(context, &module.name, &target, &fallback_why);
         let address = format!("{}::{}::{}", module.name, body.function, node.id);
@@ -261,14 +415,21 @@ fn node_html(
                 )
             })
             .unwrap_or_default();
+        let source = module
+            .source_text
+            .get(node.source_span.byte_start..node.source_span.byte_end)
+            .expect("parsed node spans must reference the retained module source");
+        let source = escaped(source);
+        let (kind, badge) = node_visual_kind(project, module, node);
         let _ = write!(
             html,
-            "<li class=\"node graph-node\" id=\"{}\" data-node=\"{}\"{placement}><button class=\"node-move\" type=\"button\" data-layout-handle aria-label=\"Move graph block\" title=\"Drag or use arrow keys to move\">↕</button><button class=\"node-select\" type=\"button\" data-select-node=\"{}\" data-selection-rationale=\"{}\"{} aria-controls=\"graph-inspector\">{node_label}</button>\
+            "<li class=\"node graph-node node-{kind}\" data-node-kind=\"{kind}\" id=\"{}\" data-node=\"{}\"{placement}><button class=\"node-move\" type=\"button\" data-layout-handle aria-label=\"Move graph block\" title=\"Drag or use arrow keys to move\">↕</button><span class=\"node-kind\">{badge}</span><button class=\"node-select\" type=\"button\" data-select-node=\"{}\" data-selection-rationale=\"{}\" data-selection-source=\"{}\"{} aria-controls=\"graph-inspector\">{node_label}</button>\
             <small class=\"prose\">{node_why}</small><code class=\"technical\">@{}: {} = {}({})</code></li>",
             escaped(&node_dom_id(&module.name, &body.function, &node.id)),
             escaped(&address),
             escaped(&address),
             escaped(&node_why),
+            source,
             drill_target,
             escaped(&node.id),
             escaped(&node.result_type),
@@ -599,7 +760,7 @@ fn input_node_html(
         .join(", ");
     let _ = write!(
         html,
-        "<li class=\"graph-node graph-inputs\" data-node=\"{}\"{placement}><button class=\"node-move\" type=\"button\" data-layout-handle aria-label=\"Move graph input\" title=\"Drag or use arrow keys to move\">↕</button><strong>Входные данные</strong><small>{}</small></li>",
+        "<li class=\"graph-node graph-inputs node-input\" data-node-kind=\"input\" data-node=\"{}\"{placement}><button class=\"node-move\" type=\"button\" data-layout-handle aria-label=\"Move graph input\" title=\"Drag or use arrow keys to move\">↕</button><span class=\"node-kind\">Входные данные</span><strong>Входные данные</strong><small>{}</small></li>",
         escaped(&address),
         escaped(&inputs)
     );
@@ -733,7 +894,7 @@ fn return_barrier_html(
     let placement = layout_attributes(layout, projection, &layout_address, index);
     let _ = write!(
         html,
-        "<li class=\"return-barrier graph-node\" data-edge-kind=\"return-barrier\" data-function=\"{}\"{placement}><button class=\"node-move\" type=\"button\" data-layout-handle aria-label=\"Move graph block\" title=\"Drag or use arrow keys to move\">↕</button><span class=\"prose\">Function return</span><code class=\"technical\">return {}</code></li>",
+        "<li class=\"return-barrier graph-node node-return\" data-node-kind=\"return\" data-edge-kind=\"return-barrier\" data-function=\"{}\"{placement}><button class=\"node-move\" type=\"button\" data-layout-handle aria-label=\"Move graph block\" title=\"Drag or use arrow keys to move\">↕</button><span class=\"node-kind\">Возврат</span><span class=\"prose\">Function return</span><code class=\"technical\">return {}</code></li>",
         escaped(&address),
         escaped(&selector.expression)
     );
@@ -768,6 +929,22 @@ fn project_call_edges(snapshot: &ProjectSnapshot) -> BTreeSet<(FunctionAddress, 
                 .then_some((site.call_site.function.clone(), target))
         })
         .filter(|(_, target)| snapshot.functions.contains_key(target))
+        .collect()
+}
+
+fn returning_call_edges(
+    snapshot: &ProjectSnapshot,
+    edges: &BTreeSet<(FunctionAddress, FunctionAddress)>,
+) -> BTreeSet<(FunctionAddress, FunctionAddress)> {
+    edges
+        .iter()
+        .filter(|(_, target)| {
+            snapshot
+                .functions
+                .get(target)
+                .is_some_and(|function| function.signature.returns != "Unit")
+        })
+        .cloned()
         .collect()
 }
 
@@ -851,9 +1028,10 @@ fn project_overview_html(
     context: &RenderContext<'_>,
 ) {
     let edges = project_call_edges(snapshot);
+    let returns_value = returning_call_edges(snapshot, &edges);
     let order = overview_function_order(snapshot, &edges);
     project_overview_header(html);
-    project_overview_edges_html(html, &edges);
+    project_overview_edges_html(html, &edges, &returns_value);
     project_overview_nodes_html(html, snapshot, context, &order);
     html.push_str("</ol></div></section>");
 }
@@ -865,21 +1043,43 @@ fn project_overview_header(html: &mut String) {
 fn project_overview_edges_html(
     html: &mut String,
     edges: &BTreeSet<(FunctionAddress, FunctionAddress)>,
+    returning: &BTreeSet<(FunctionAddress, FunctionAddress)>,
 ) {
-    html.push_str("<svg class=\"graph-links\" role=\"img\" aria-label=\"Связи вызовов функций\"><defs><marker id=\"graph-arrow-overview-call\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto\"><path d=\"M 0 0 L 10 5 L 0 10 z\"></path></marker></defs>");
+    html.push_str("<svg class=\"graph-links\" role=\"img\" aria-label=\"Связи вызовов функций\"><defs><marker id=\"graph-arrow-overview-call\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto\"><path d=\"M 0 0 L 10 5 L 0 10 z\"></path></marker><marker id=\"graph-arrow-overview-call-start\" viewBox=\"0 0 10 10\" refX=\"1\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M 0 0 L 10 5 L 0 10 z\"></path></marker></defs>");
     for (source, target) in edges {
-        let from = function_identity(source);
-        let to = function_identity(target);
-        let _ = write!(
-            html,
-            "<path class=\"graph-edge graph-edge-call\" data-edge-kind=\"call\" data-from=\"{}\" data-to=\"{}\" marker-end=\"url(#graph-arrow-overview-call)\"><title>{} → {}</title></path>",
-            escaped(&from),
-            escaped(&to),
-            escaped(&from),
-            escaped(&to)
-        );
+        let returns_value = returning.contains(&(source.clone(), target.clone()));
+        project_overview_edge_html(html, source, target, returns_value);
     }
     html.push_str("</svg>");
+}
+
+fn project_overview_edge_html(
+    html: &mut String,
+    source: &FunctionAddress,
+    target: &FunctionAddress,
+    returns_value: bool,
+) {
+    let from = function_identity(source);
+    let to = function_identity(target);
+    let marker_start = if returns_value {
+        " marker-start=\"url(#graph-arrow-overview-call-start)\""
+    } else {
+        ""
+    };
+    let return_label = if returns_value {
+        "; значение возвращается"
+    } else {
+        ""
+    };
+    let _ = write!(
+        html,
+        "<path class=\"graph-edge graph-edge-call\" data-edge-kind=\"call\" data-from=\"{}\" data-to=\"{}\" data-returns-value=\"{}\"{marker_start} marker-end=\"url(#graph-arrow-overview-call)\"><title>{} → {}{return_label}</title></path>",
+        escaped(&from),
+        escaped(&to),
+        returns_value,
+        escaped(&from),
+        escaped(&to)
+    );
 }
 
 fn project_overview_nodes_html(
@@ -914,6 +1114,8 @@ struct OverviewNodeView {
     target: String,
     dom_id: String,
     entry_class: &'static str,
+    kind: &'static str,
+    badge: &'static str,
 }
 
 fn overview_node_view(
@@ -924,6 +1126,7 @@ fn overview_node_view(
 ) -> OverviewNodeView {
     let identity = function_identity(address);
     let (fallback_title, fallback_rationale) = overview_function_fallback(snapshot, address);
+    let (kind, badge) = overview_node_kind(snapshot, address);
     OverviewNodeView {
         title: label(
             context,
@@ -945,18 +1148,38 @@ fn overview_node_view(
         } else {
             ""
         },
+        kind,
+        badge,
         identity,
+    }
+}
+
+fn overview_node_kind(
+    snapshot: &ProjectSnapshot,
+    address: &FunctionAddress,
+) -> (&'static str, &'static str) {
+    let is_external = snapshot
+        .functions
+        .get(address)
+        .is_some_and(|function| function.external);
+    if is_external {
+        ("external-operation", "Внешняя операция")
+    } else {
+        ("function", "Функция")
     }
 }
 
 fn project_overview_node_html(html: &mut String, view: OverviewNodeView) {
     let _ = write!(
         html,
-        "<li class=\"graph-node project-function{}\" id=\"overview-node-{}\" data-node=\"{}\"{}><button class=\"node-move\" type=\"button\" data-layout-handle aria-label=\"Переместить функцию на карте\" title=\"Перетащите или используйте стрелки\">↕</button><button class=\"node-select\" type=\"button\" data-select-node=\"{}\" data-selection-rationale=\"{}\" data-drill-target=\"{}\" data-drill-on-click=\"true\" aria-controls=\"graph-inspector\">{}</button><small class=\"prose\">{}</small><code class=\"technical\">{}</code></li>",
+        "<li class=\"graph-node project-function node-{}{}\" data-node-kind=\"{}\" id=\"overview-node-{}\" data-node=\"{}\"{}><button class=\"node-move\" type=\"button\" data-layout-handle aria-label=\"Переместить функцию на карте\" title=\"Перетащите или используйте стрелки\">↕</button><span class=\"node-kind\">{}</span><button class=\"node-select\" type=\"button\" data-select-node=\"{}\" data-selection-rationale=\"{}\" data-drill-target=\"{}\" data-drill-on-click=\"true\" aria-controls=\"graph-inspector\">{}</button><small class=\"prose\">{}</small><code class=\"technical\">{}</code></li>",
+        view.kind,
         view.entry_class,
+        view.kind,
         escaped(&view.dom_id),
         escaped(&view.identity),
         view.placement,
+        view.badge,
         escaped(&view.identity),
         view.rationale,
         escaped(&view.target),
@@ -1008,8 +1231,10 @@ fn function_html(
         ));
         declaration_source_html(html, module, signature);
         if is_external {
-            html.push_str(
-                "<p class=\"technical provider-status\">Provider binding is not present in the graph snapshot.</p>",
+            let description = escaped(&external_operation_description(signature));
+            let _ = write!(
+                html,
+                "<p class=\"external-contract prose\">{description}</p><p class=\"technical provider-status\">Provider binding is not present in the graph snapshot.</p>"
             );
         }
         if let Some(body) = module.bodies.iter().find(|body| body.function == *name) {
@@ -1033,7 +1258,8 @@ fn function_html(
                 let node_address = format!("{}::{name}::{}", module.name, node.id);
                 let placement =
                     layout_attributes(context.layout, "data", &node_address, index + index_offset);
-                let (fallback_title, fallback_rationale) = node_fallback(node);
+                let (fallback_title, fallback_rationale) =
+                    node_fallback_for_project(project, module, node);
                 let node_label = label(
                     context,
                     &module.name,
@@ -1054,13 +1280,20 @@ fn function_html(
                         )
                     })
                     .unwrap_or_default();
+                let source = module
+                    .source_text
+                    .get(node.source_span.byte_start..node.source_span.byte_end)
+                    .expect("parsed node spans must reference the retained module source");
+                let source = escaped(source);
+                let (kind, badge) = node_visual_kind(project, module, node);
                 let _ = write!(
                     html,
-                    "<li class=\"graph-node\" id=\"{}\" data-node=\"{}\"{placement}><button class=\"node-move\" type=\"button\" data-layout-handle aria-label=\"Move graph block\" title=\"Drag or use arrow keys to move\">↕</button><button class=\"node-select\" type=\"button\" data-select-node=\"{}\" data-selection-rationale=\"{}\"{} aria-controls=\"graph-inspector\">{}</button><span class=\"technical\"> — inputs: {}; after: {}</span></li>",
+                    "<li class=\"graph-node node-{kind}\" data-node-kind=\"{kind}\" id=\"{}\" data-node=\"{}\"{placement}><button class=\"node-move\" type=\"button\" data-layout-handle aria-label=\"Move graph block\" title=\"Drag or use arrow keys to move\">↕</button><span class=\"node-kind\">{badge}</span><button class=\"node-select\" type=\"button\" data-select-node=\"{}\" data-selection-rationale=\"{}\" data-selection-source=\"{}\"{} aria-controls=\"graph-inspector\">{}</button><span class=\"technical\"> — inputs: {}; after: {}</span></li>",
                     escaped(&data_node_dom_id(&module.name, name, &node.id)),
                     escaped(&node_address),
                     escaped(&node_address),
                     escaped(&node_why),
+                    source,
                     drill_target,
                     node_label,
                     escaped(&node.arguments.join(", ")),
@@ -1115,7 +1348,7 @@ pub fn render_with_layout(
 body{max-width:1080px;margin:auto;padding:2rem}h1{margin:0 0 .3rem}header p{color:#aeb8c8}
 nav{display:flex;gap:.6rem;flex-wrap:wrap;margin:1.5rem 0}button{background:#273449;color:inherit;border:1px solid #62748e;border-radius:.5rem;padding:.55rem .9rem;cursor:pointer}
 button[aria-pressed=true]{border-color:#8fdcd7;background:#22545c}button.outline-target{display:block;width:100%;text-align:left;font:inherit}button.outline-target:focus-visible{outline:2px solid #8fdcd7;outline-offset:2px}button.node-select{display:block;text-align:left;font:inherit;background:transparent;border:0;padding:0;color:inherit}button.node-select:focus-visible,button.node-move:focus-visible{outline:2px solid #8fdcd7;outline-offset:3px}button.node-move{float:right;padding:.1rem .4rem;line-height:1.25;touch-action:none;cursor:grab}button.node-move:active{cursor:grabbing}label.search{display:flex;align-items:center;gap:.5rem}input[type=search]{background:#101722;color:inherit;border:1px solid #62748e;border-radius:.4rem;padding:.55rem}details{border:1px solid #42516a;border-radius:.65rem;margin:.8rem 0;padding:.8rem 1rem;background:#182438}
-summary{cursor:pointer;font-size:1.15rem;font-weight:650}.function{margin-left:1rem;background:#1e2e41}.node{padding:.7rem;margin:.5rem 0;background:#24344a;border-left:3px solid #8fdcd7;border-radius:.3rem}.graph-viewport{max-width:100%;overflow:auto;border:1px solid #42516a;border-radius:.4rem;margin:.6rem 0}.graph-viewport > ol{box-sizing:border-box;position:relative;min-width:840px;min-height:240px;list-style:none;margin:0;padding:0;transform:scale(var(--graph-zoom,1));transform-origin:top left}.graph-viewport > ol > .graph-node,.graph-viewport > ol > li[data-layout-address]{position:absolute;z-index:1;box-sizing:border-box;left:var(--node-x);top:var(--node-y);width:220px;margin:0;padding:.7rem;background:#24344a;border:1px solid #62748e;border-left:3px solid #8fdcd7;border-radius:.4rem}.graph-links{position:absolute;z-index:0;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}.graph-links marker path{fill:#dce7f4}.graph-edge{fill:none;stroke:#69cfc2;stroke-width:2.5}.graph-edge-completion{stroke:#f4bd54;stroke-dasharray:8 6}.graph-edge-return-barrier{stroke:#98a7bd;stroke-dasharray:3 6}.graph-inputs{border-left-color:#90b8ff!important}.graph-inputs strong{display:block}.graph-legend{margin:.4rem 0;color:#c2cede;font-size:.95rem}#graph-inspector{border:1px solid #62748e;border-radius:.6rem;padding:.7rem 1rem;margin:.8rem 0;background:#182438}#graph-inspector h2{font-size:1rem;margin:.1rem 0 .4rem}
+summary{cursor:pointer;font-size:1.15rem;font-weight:650}.function{margin-left:1rem;background:#1e2e41}.node{padding:.7rem;margin:.5rem 0;background:#24344a;border-left:3px solid #8fdcd7;border-radius:.3rem}.graph-viewport{max-width:100%;overflow:auto;border:1px solid #42516a;border-radius:.4rem;margin:.6rem 0}.graph-viewport > ol{box-sizing:border-box;position:relative;min-width:840px;min-height:240px;list-style:none;margin:0;padding:0;transform:scale(var(--graph-zoom,1));transform-origin:top left}.graph-viewport > ol > .graph-node,.graph-viewport > ol > li[data-layout-address]{position:absolute;z-index:1;box-sizing:border-box;left:var(--node-x);top:var(--node-y);width:220px;margin:0;padding:.7rem;background:#24344a;border:1px solid #62748e;border-left:3px solid #8fdcd7;border-radius:.4rem}.graph-links{position:absolute;z-index:0;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}.graph-links marker path{fill:#dce7f4}.graph-edge{fill:none;stroke:#69cfc2;stroke-width:2.5}.graph-edge-completion{stroke:#f4bd54;stroke-dasharray:8 6}.graph-edge-return-barrier{stroke:#98a7bd;stroke-dasharray:3 6}.graph-inputs{border-left-color:#90b8ff!important}.graph-inputs strong{display:block}.graph-legend{margin:.4rem 0;color:#c2cede;font-size:.95rem}#graph-inspector{border:1px solid #62748e;border-radius:.6rem;padding:.7rem 1rem;margin:.8rem 0;background:#182438}#graph-inspector h2{font-size:1rem;margin:.1rem 0 .4rem}.source-inspector{padding:.7rem;background:#101722;border-radius:.4rem;overflow:auto}.source-inspector code{white-space:pre-wrap}.node-kind{display:inline-block;margin:0 0 .35rem;padding:.08rem .45rem;border:1px solid #7f90a8;border-radius:999px;color:#d2dceb;font-size:.68rem;font-weight:700;letter-spacing:.03em}.node-decision{border-radius:2rem!important;border-color:#e8b953!important}.node-branch{border-radius:0!important;border-style:double!important;border-width:3px!important}.node-result{border-radius:1.5rem!important;border-style:dashed!important}.node-collection{border-radius:1rem .2rem 1rem .2rem!important;border-bottom-width:4px!important}.node-external-operation{border-top:4px double #e89975!important;border-bottom:4px double #e89975!important}.node-function-call{box-shadow:inset 5px 0 #8fdcd7}.node-operation{border-left-color:#98a7bd!important}.node-input{border-radius:.2rem 1.2rem .2rem 1.2rem!important}.node-return{border-radius:1.5rem!important;border-color:#98a7bd!important}
 small{display:block;color:#b7c2d2}.unverified{font-size:.7em;color:#ffd08a;margin-left:.5em}.stale{font-size:.7em;color:#ff9a9a;margin-left:.5em}.generated{font-size:.65em;color:#92c6ff;margin-left:.5em;font-weight:500}.project-overview{margin:1rem 0 1.5rem}.project-overview-graph .project-function{min-height:110px}.project-overview-graph .project-entry{border-color:#f4bd54;border-left-color:#f4bd54}.graph-edge-call{stroke:#f4bd54;stroke-width:3}.technical{display:none;color:#9ed7ee;white-space:pre-wrap;overflow-wrap:anywhere}
 body[data-mode="details"] .technical{display:block}body[data-projection="flow"] .data,body[data-projection="data"] .flow{display:none}
 code{font:14px/1.5 ui-monospace,monospace}ol{padding-left:1.5rem}#graph-breadcrumbs ol{display:flex;flex-wrap:wrap;gap:.4rem;list-style:none;padding:0;margin:0}#graph-breadcrumbs button{padding:.25rem .5rem}[hidden]{display:none!important}
@@ -1132,12 +1365,15 @@ code{font:14px/1.5 ui-monospace,monospace}ol{padding-left:1.5rem}#graph-breadcru
 <button type="button" id="graph-zoom-out" aria-label="Zoom out">−</button><span id="graph-zoom-value" role="status" aria-live="polite">100%</span><button type="button" id="graph-zoom-in" aria-label="Zoom in">+</button>
 <span id="layout-save-status" role="status" aria-live="polite"></span>
 <button type="button" id="save-presentation-layout">Сохранить расположение</button></nav>
-<p class="graph-legend">Сплошная линия — зависимость данных; пунктирная линия — порядок выполнения или барьер возврата; стрелка показывает направление связи.</p>
+<p class="graph-legend">Сплошная линия — зависимость данных; пунктирная линия — порядок выполнения или барьер возврата; стрелка показывает направление вызова, две стрелки — значение возвращается вызывающей функции.</p>
 <nav id="graph-breadcrumbs" aria-label="Navigation breadcrumb"><ol></ol></nav><nav id="graph-text-outline" aria-label="Text outline"><details><summary>Text outline</summary><ol id="graph-outline-list"></ol></details></nav><main>
 <aside id="graph-inspector" aria-labelledby="inspector-heading" aria-live="polite"><h2 id="inspector-heading">Selection</h2>
 <p id="inspector-title">Select a graph block.</p><p id="inspector-rationale"></p>
+<button type="button" id="inspector-show-source" aria-expanded="false" aria-controls="inspector-source" hidden>Показать исходный код блока</button>
+<pre id="inspector-source" class="source-inspector" hidden><code></code></pre>
 <pre id="inspector-technical" class="technical" hidden><code></code></pre></aside>"#,
     );
+    project_description_html(&mut html, snapshot, &context);
     project_overview_html(&mut html, snapshot, &context);
     for module in project.modules.values() {
         let (fallback_title, fallback_rationale) = module_fallback(module);
@@ -1572,11 +1808,24 @@ const inspectorTitle=document.getElementById('inspector-title');
 const inspectorRationale=document.getElementById('inspector-rationale');
 const inspectorTechnical=document.getElementById('inspector-technical');
 const inspectorCode=inspectorTechnical.querySelector('code');
+const inspectorShowSource=document.getElementById('inspector-show-source');
+const inspectorSource=document.getElementById('inspector-source');
+const inspectorSourceCode=inspectorSource.querySelector('code');
 let selectedButton=null;
 let selectedScope=null;
 let selectedPort=null;
 let staleAnchor=null;
+let sourceOwner=null;
 function updateInspector(){
+ const source=selectedButton?.dataset.selectionSource??'';
+ if(sourceOwner!==selectedButton){
+  inspectorSource.hidden=true;
+  inspectorShowSource.textContent='Показать исходный код блока';
+ }
+ sourceOwner=selectedButton;
+ inspectorShowSource.hidden=!source;
+ inspectorSourceCode.textContent=source;
+ inspectorShowSource.setAttribute('aria-expanded',String(!inspectorSource.hidden));
  const hasSelection=Boolean(selectedButton||selectedScope||selectedPort||staleAnchor);
  inspectorTechnical.hidden=!hasSelection||document.body.dataset.mode!=='details';
  if(staleAnchor){
@@ -1613,6 +1862,11 @@ function updateInspector(){
  inspectorRationale.textContent='';
  inspectorCode.textContent='';
 }
+inspectorShowSource.addEventListener('click',()=>{
+ inspectorSource.hidden=!inspectorSource.hidden;
+ inspectorShowSource.setAttribute('aria-expanded',String(!inspectorSource.hidden));
+ inspectorShowSource.textContent=inspectorSource.hidden?'Показать исходный код блока':'Скрыть исходный код блока';
+});
 function showStaleLocation(anchor){
  selectedButton=null;
  selectedScope=null;

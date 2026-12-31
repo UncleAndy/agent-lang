@@ -282,6 +282,103 @@ fn flow_projection_draws_visible_directed_edges_between_nodes() {
 }
 
 #[test]
+fn project_overview_explains_what_the_application_does() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let html = render_project(&project, &load_notes(&project).unwrap());
+
+    let description = html
+        .split("<section class=\"project-description\"")
+        .nth(1)
+        .expect("project-level description should be present")
+        .split("</section>")
+        .next()
+        .unwrap();
+    assert!(description.contains("Что делает приложение"));
+    assert!(description.contains("Подсчёт и публикация"));
+    assert!(description.contains("Сначала читаем данные"));
+}
+
+#[test]
+fn external_operations_explain_their_effect_and_unbound_provider() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let html = render_project(&project, &[]);
+    let external = html
+        .split_once("data-scope-anchor=\"function-616c65727473-6c6f6164\"")
+        .expect("load declaration should have a stable viewer anchor")
+        .1
+        .split("</details>")
+        .next()
+        .unwrap();
+
+    assert!(external.contains("class=\"external-contract prose\""));
+    assert!(external.contains("Читает ресурс «samples»"));
+    assert!(external.contains("Результат может быть успешным или ошибочным"));
+    assert!(external.contains("Провайдер не привязан"));
+}
+
+#[test]
+fn selecting_a_graph_node_offers_its_exact_source_in_the_inspector() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let html = render_project(&project, &[]);
+
+    assert!(html.contains("id=\"inspector-show-source\""));
+    assert!(html.contains("Показать исходный код блока"));
+    assert!(html.contains("data-select-node=\"filters::high::above\" data-selection-rationale=\""));
+    assert!(html.contains("data-selection-source=\"@above: Bool = core::gt(x, 10u64);\""));
+    assert!(html.contains("id=\"inspector-source\""));
+}
+
+#[test]
+fn graph_blocks_are_visually_classified_by_operation_kind() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let html = render_project(&project, &[]);
+
+    for (address, kind, label) in [
+        ("filters::high::above", "decision", "Условие"),
+        (
+            "alerts::run::batch",
+            "external-operation",
+            "Внешняя операция",
+        ),
+        ("alerts::run::report", "branch", "Ветвление"),
+        ("alerts::publish::count", "function-call", "Вызов функции"),
+        ("alerts::count_high::kept", "collection", "Коллекция"),
+        ("alerts::propagate::failure", "result", "Результат"),
+    ] {
+        let marker = format!("data-node=\"{address}\"");
+        let node_position = html
+            .find(&marker)
+            .expect("the fixture node should be rendered");
+        let node_start = html[..node_position].rfind("<li ").unwrap();
+        let node = html[node_start..].split("</li>").next().unwrap();
+        assert!(
+            node.contains(&format!("data-node-kind=\"{kind}\"")),
+            "unexpected kind for {address}: {node}"
+        );
+        assert!(
+            node.contains(&format!("class=\"node-kind\">{label}</span>")),
+            "missing kind label for {address}: {node}"
+        );
+    }
+    assert!(html.contains(".node-decision{border-radius:2rem!important"));
+    assert!(html.contains(".node-branch{border-radius:0!important"));
+    assert!(html.contains(".node-external-operation{border-top:4px double"));
+    let overview = html
+        .split("class=\"project-overview-graph\"")
+        .nth(1)
+        .unwrap();
+    let external_position = overview.find("data-node=\"alerts::load\"").unwrap();
+    let external_start = overview[..external_position].rfind("<li ").unwrap();
+    let global_external = overview[external_start..].split("</li>").next().unwrap();
+    assert!(global_external.contains("data-node-kind=\"external-operation\""));
+    assert!(global_external.contains("class=\"node-kind\">Внешняя операция</span>"));
+}
+
+#[test]
 fn project_opens_on_a_global_call_graph_with_drillable_function_nodes() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
     let project = load_project(&root).unwrap();
@@ -294,7 +391,7 @@ fn project_opens_on_a_global_call_graph_with_drillable_function_nodes() {
     assert!(html.contains("data-node=\"alerts::count_high\""));
     assert!(html.contains("data-edge-kind=\"call\" data-from=\"alerts::run\""));
     assert!(html.contains(
-        "data-edge-kind=\"call\" data-from=\"alerts::count_high\" data-to=\"filters::high\""
+        "data-edge-kind=\"call\" data-from=\"alerts::count_high\" data-to=\"filters::high\" data-returns-value=\"true\" marker-start=\"url(#graph-arrow-overview-call-start)\""
     ));
     assert!(html.contains("data-drill-target=\"function-616c65727473-72756e\""));
 }
@@ -370,7 +467,8 @@ fn flow_projection_shows_execution_order_and_data_connection_legend() {
     assert!(html.contains("class=\"graph-legend\""));
     assert!(html.contains("Сплошная линия"));
     assert!(html.contains("пунктирная линия"));
-    assert!(html.contains("стрелка показывает направление"));
+    assert!(html.contains("стрелка показывает направление вызова"));
+    assert!(html.contains("две стрелки — значение возвращается вызывающей функции"));
 }
 
 fn assert_project_edges_exported(path: &Path) {
@@ -419,7 +517,9 @@ fn flow_projection_shows_return_barrier_after_its_last_node() {
         .unwrap();
 
     let report = flow.find("data-node=\"alerts::run::report\"").unwrap();
-    let barrier = flow.find("class=\"return-barrier graph-node\"").unwrap();
+    let barrier = flow
+        .find("class=\"return-barrier graph-node node-return\"")
+        .unwrap();
     assert!(barrier > report);
     assert!(flow.contains("data-function=\"alerts::run\""));
 }
