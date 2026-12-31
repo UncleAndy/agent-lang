@@ -70,6 +70,27 @@ def press_enter(driver, element):
     ActionChains(driver).send_keys(Keys.ENTER).perform()
 
 
+ARROW_ENDPOINT_GAP = """
+const [container,path,atStart]=arguments;
+const endpoint=path.getPointAtLength(atStart?0:path.getTotalLength());
+const point=path.ownerSVGElement.createSVGPoint();
+point.x=endpoint.x; point.y=endpoint.y;
+const tip=point.matrixTransform(path.getScreenCTM());
+const source=container.querySelector(`[data-layout-address="${CSS.escape(path.dataset.from)}"]`).getBoundingClientRect();
+const target=container.querySelector(`[data-layout-address="${CSS.escape(path.dataset.to)}"]`).getBoundingClientRect();
+const sourceCenter=[source.left+source.width/2,source.top+source.height/2];
+const targetCenter=[target.left+target.width/2,target.top+target.height/2];
+const vertical=Math.abs(targetCenter[1]-sourceCenter[1])>=Math.abs(targetCenter[0]-sourceCenter[0]);
+const forward=vertical?targetCenter[1]>sourceCenter[1]:targetCenter[0]>sourceCenter[0];
+if(vertical)return atStart?(forward?tip.y-source.bottom:source.top-tip.y):(forward?target.top-tip.y:tip.y-target.bottom);
+return atStart?(forward?tip.x-source.right:source.left-tip.x):(forward?target.left-tip.x:tip.x-target.right);
+"""
+
+
+def arrow_endpoint_gap(driver, container, path, at_start=False):
+    return driver.execute_script(ARROW_ENDPOINT_GAP, container, path, at_start)
+
+
 @contextmanager
 def serve_directory(directory):
     handler = partial(SimpleHTTPRequestHandler, directory=str(directory))
@@ -161,10 +182,63 @@ def main():
             )
             assert len(overview_nodes) >= 7
             assert "Description unavailable" not in driver.find_element(By.TAG_NAME, "body").text
+            driver.find_element(By.CSS_SELECTOR, "button[data-set-projection='flow']").click()
+            detail_node = driver.find_element(
+                By.CSS_SELECTOR,
+                "[data-layout-projection='flow'][data-layout-address='alerts::run::batch']",
+            )
+            driver.execute_script(
+                "arguments[0].closest('details.function').open=true; "
+                "arguments[0].closest('details.module').open=true;",
+                detail_node,
+            )
+            wait_for(driver, lambda _browser: detail_node.is_displayed())
+            detail_diagram = detail_node.find_element(
+                By.XPATH, "ancestor::div[contains(@class,'graph-diagram')]"
+            )
+            detail_stage = detail_diagram.find_element(
+                By.CSS_SELECTOR, ".graph-viewport > ol"
+            )
+            before_details = driver.execute_script(
+                "return {stage:parseFloat(arguments[0].style.height), node:arguments[1].offsetHeight}",
+                detail_stage,
+                detail_node,
+            )
+            detail_mode_button = detail_diagram.find_element(
+                By.CSS_SELECTOR, "button[data-set-mode='details']"
+            )
+            driver.execute_script("arguments[0].click();", detail_mode_button)
+            assert detail_diagram.get_attribute("data-graph-mode") == "details"
+            after_details = driver.execute_script(
+                "return {stage:parseFloat(arguments[0].style.height),node:arguments[1].offsetHeight}",
+                detail_stage,
+                detail_node,
+            )
+            assert after_details["node"] > before_details["node"], (
+                before_details,
+                after_details,
+            )
+            assert after_details["stage"] > before_details["stage"], (
+                before_details,
+                after_details,
+            )
+            viewport_fit = driver.execute_script(
+                "const viewport=arguments[0].closest('.graph-viewport'); "
+                "return {client:viewport.clientHeight,scroll:viewport.scrollHeight}",
+                detail_stage,
+            )
+            assert viewport_fit["scroll"] <= viewport_fit["client"] + 1, viewport_fit
             return_edge = driver.find_element(
                 By.CSS_SELECTOR,
                 ".project-overview svg path[data-returns-value='true']",
             )
+            return_arrow_gap = arrow_endpoint_gap(
+                driver,
+                driver.find_element(By.CSS_SELECTOR, ".project-overview"),
+                return_edge,
+                at_start=True,
+            )
+            assert return_arrow_gap >= 4, return_arrow_gap
             edge_layer = driver.execute_script(
                 "return Number(getComputedStyle(arguments[0]).zIndex)", return_edge.find_element(By.XPATH, "..")
             )
@@ -176,7 +250,7 @@ def main():
                 By.CSS_SELECTOR,
                 "[data-layout-projection='overview'][data-node='alerts::run'] button[data-select-node]",
             )
-            entry.click()
+            press_enter(driver, entry)
             run_anchor = "function-616c65727473-72756e"
             wait_for(
                 driver,
@@ -946,6 +1020,21 @@ def main():
                 By.CSS_SELECTOR,
                 "svg[data-graph-projection='flow'] path[data-from='alerts::run::batch'][data-to='alerts::run::report']",
             )
+            flow_diagram = flow_node.find_element(
+                By.XPATH, "ancestor::div[contains(@class,'graph-diagram')]"
+            )
+            arrow_gaps = [
+                (
+                    path.get_attribute("data-from"),
+                    path.get_attribute("data-to"),
+                    arrow_endpoint_gap(driver, flow_diagram, path),
+                )
+                for path in flow_diagram.find_elements(
+                    By.CSS_SELECTOR, "path.graph-edge[marker-end]"
+                )
+                if path.get_attribute("hidden") is None
+            ]
+            assert arrow_gaps and all(gap >= 4 for _source, _target, gap in arrow_gaps), arrow_gaps
             flow_edge_before_move = driver.execute_script(
                 "return arguments[0].getAttribute('d')", flow_edge
             )

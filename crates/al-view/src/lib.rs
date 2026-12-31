@@ -708,7 +708,7 @@ fn graph_edges_html(
     );
     let _ = write!(
         html,
-        "<svg class=\"graph-links\" data-graph-projection=\"{projection}\" role=\"img\" aria-label=\"Graph connections\"><defs><marker id=\"{marker}\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M 0 0 L 10 5 L 0 10 z\"></path></marker></defs>"
+        "<svg class=\"graph-links\" data-graph-projection=\"{projection}\" role=\"img\" aria-label=\"Graph connections\"><defs><marker id=\"{marker}\" viewBox=\"0 0 10 10\" refX=\"10\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M 0 0 L 10 5 L 0 10 z\"></path></marker></defs>"
     );
     for edge in snapshot.edges.iter().filter(|edge| {
         &edge.function == function && edge_is_visible_in_projection(edge.kind, projection)
@@ -1062,7 +1062,7 @@ fn project_overview_edges_html(
     edges: &BTreeSet<(FunctionAddress, FunctionAddress)>,
     returning: &BTreeSet<(FunctionAddress, FunctionAddress)>,
 ) {
-    html.push_str("<svg class=\"graph-links\" role=\"img\" aria-label=\"Связи вызовов функций\"><defs><marker id=\"graph-arrow-overview-call\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto\"><path d=\"M 0 0 L 10 5 L 0 10 z\"></path></marker><marker id=\"graph-arrow-overview-call-start\" viewBox=\"0 0 10 10\" refX=\"1\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M 0 0 L 10 5 L 0 10 z\"></path></marker></defs>");
+    html.push_str("<svg class=\"graph-links\" role=\"img\" aria-label=\"Связи вызовов функций\"><defs><marker id=\"graph-arrow-overview-call\" viewBox=\"0 0 10 10\" refX=\"10\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto\"><path d=\"M 0 0 L 10 5 L 0 10 z\"></path></marker><marker id=\"graph-arrow-overview-call-start\" viewBox=\"0 0 10 10\" refX=\"0\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M 0 0 L 10 5 L 0 10 z\"></path></marker></defs>");
     for (source, target) in edges {
         let returns_value = returning.contains(&(source.clone(), target.clone()));
         project_overview_edge_html(html, source, target, returns_value);
@@ -1454,7 +1454,7 @@ function resizeGraphStages(){
   layoutGraphStage(viewport);
  drawGraphEdges();
 }
-function graphEdgePath(svg,from,to){
+function graphEdgePath(svg,from,to,hasStartArrow){
  const stage=svg.parentElement;
  const scale=Number(stage?.dataset.graphScale??1);
  const origin=svg.getBoundingClientRect();
@@ -1464,16 +1464,17 @@ function graphEdgePath(svg,from,to){
  const y1=(source.top+source.height/2-origin.top)/scale;
  const x2=(target.left+target.width/2-origin.left)/scale;
  const y2=(target.top+target.height/2-origin.top)/scale;
+ const arrowClearance=6/scale;
  if(Math.abs(y2-y1)>=Math.abs(x2-x1)){
   const direction=Math.sign(y2-y1)||1;
-  const startY=y1+direction*source.height/scale/2;
-  const endY=y2-direction*target.height/scale/2;
+  const startY=y1+direction*(source.height/scale/2+(hasStartArrow?arrowClearance:0));
+  const endY=y2-direction*(target.height/scale/2+arrowClearance);
   const bend=(startY+endY)/2;
   return `M ${x1} ${startY} C ${x1} ${bend}, ${x2} ${bend}, ${x2} ${endY}`;
  }
  const direction=Math.sign(x2-x1)||1;
- const startX=x1+direction*source.width/scale/2;
- const endX=x2-direction*target.width/scale/2;
+ const startX=x1+direction*(source.width/scale/2+(hasStartArrow?arrowClearance:0));
+ const endX=x2-direction*(target.width/scale/2+arrowClearance);
  const bend=(startX+endX)/2;
  return `M ${startX} ${y1} C ${bend} ${y1}, ${bend} ${y2}, ${endX} ${y2}`;
 }
@@ -1488,7 +1489,7 @@ function drawGraphEdges(){
    const from=nodes.get(edge.dataset.from);
    const to=nodes.get(edge.dataset.to);
    edge.hidden=Boolean(!from||!to||!from.getClientRects().length||!to.getClientRects().length);
-   if(!edge.hidden)edge.setAttribute('d',graphEdgePath(svg,from,to));
+   if(!edge.hidden)edge.setAttribute('d',graphEdgePath(svg,from,to,edge.hasAttribute('marker-start')));
   }
  }
 }
@@ -1601,6 +1602,7 @@ function setDiagramMode(diagram,mode){
  diagram.dataset.graphMode=mode;
  for(const button of diagram.querySelectorAll('button[data-set-mode]'))
   button.setAttribute('aria-pressed',String(button.dataset.setMode===mode));
+ resizeGraphStages();
  if(activeDiagram()===diagram)document.body.dataset.mode=mode;
  updateInspector();
  renderTextOutline();
