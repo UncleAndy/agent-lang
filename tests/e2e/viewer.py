@@ -238,7 +238,46 @@ def main():
                 return_edge,
                 at_start=True,
             )
-            assert return_arrow_gap >= 4, return_arrow_gap
+            return_marker_ref_x = driver.execute_script(
+                "const id=arguments[0].getAttribute('marker-start').match(/#([^)]*)/)[1]; "
+                "return Number(document.getElementById(id).getAttribute('refX'));",
+                return_edge,
+            )
+            assert return_marker_ref_x == 10, return_marker_ref_x
+            assert abs(return_arrow_gap) <= 1, return_arrow_gap
+            incoming_publish_edge = driver.find_element(
+                By.CSS_SELECTOR,
+                ".project-overview svg path[data-from='alerts::run'][data-to='alerts::publish']",
+            )
+            publish_return_edge = driver.find_element(
+                By.CSS_SELECTOR,
+                ".project-overview svg path[data-from='alerts::publish'][data-to='alerts::count_high'][data-returns-value='true']",
+            )
+            overview = driver.find_element(By.CSS_SELECTOR, ".project-overview")
+            incoming_publish_gap = arrow_endpoint_gap(driver, overview, incoming_publish_edge)
+            publish_return_gap = arrow_endpoint_gap(
+                driver, overview, publish_return_edge, at_start=True
+            )
+            assert abs(incoming_publish_gap) <= 1, incoming_publish_gap
+            assert abs(publish_return_gap) <= 1, publish_return_gap
+            arrow_tip_distance = driver.execute_script(
+                """
+                const tip=(path,atStart)=>{
+                  const point=path.getPointAtLength(atStart?0:path.getTotalLength());
+                  const svgPoint=path.ownerSVGElement.createSVGPoint();
+                  svgPoint.x=point.x; svgPoint.y=point.y;
+                  const screen=svgPoint.matrixTransform(path.getScreenCTM());
+                  return {x:screen.x,y:screen.y};
+                };
+                const incoming=tip(arguments[0],false);
+                const returning=tip(arguments[1],true);
+                return {distance:Math.hypot(incoming.x-returning.x,incoming.y-returning.y),incomingY:incoming.y,returningY:returning.y};
+                """,
+                incoming_publish_edge,
+                publish_return_edge,
+            )
+            assert arrow_tip_distance["distance"] >= 16, arrow_tip_distance
+            assert arrow_tip_distance["incomingY"] < arrow_tip_distance["returningY"], arrow_tip_distance
             edge_layer = driver.execute_script(
                 "return Number(getComputedStyle(arguments[0]).zIndex)", return_edge.find_element(By.XPATH, "..")
             )
@@ -1034,7 +1073,7 @@ def main():
                 )
                 if path.get_attribute("hidden") is None
             ]
-            assert arrow_gaps and all(gap >= 4 for _source, _target, gap in arrow_gaps), arrow_gaps
+            assert arrow_gaps and all(abs(gap) <= 1 for _source, _target, gap in arrow_gaps), arrow_gaps
             flow_edge_before_move = driver.execute_script(
                 "return arguments[0].getAttribute('d')", flow_edge
             )

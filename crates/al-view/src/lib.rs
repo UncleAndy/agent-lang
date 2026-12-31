@@ -1062,7 +1062,7 @@ fn project_overview_edges_html(
     edges: &BTreeSet<(FunctionAddress, FunctionAddress)>,
     returning: &BTreeSet<(FunctionAddress, FunctionAddress)>,
 ) {
-    html.push_str("<svg class=\"graph-links\" role=\"img\" aria-label=\"Связи вызовов функций\"><defs><marker id=\"graph-arrow-overview-call\" viewBox=\"0 0 10 10\" refX=\"10\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto\"><path d=\"M 0 0 L 10 5 L 0 10 z\"></path></marker><marker id=\"graph-arrow-overview-call-start\" viewBox=\"0 0 10 10\" refX=\"0\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M 0 0 L 10 5 L 0 10 z\"></path></marker></defs>");
+    html.push_str("<svg class=\"graph-links\" role=\"img\" aria-label=\"Связи вызовов функций\"><defs><marker id=\"graph-arrow-overview-call\" viewBox=\"0 0 10 10\" refX=\"10\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto\"><path d=\"M 0 0 L 10 5 L 0 10 z\"></path></marker><marker id=\"graph-arrow-overview-call-start\" viewBox=\"0 0 10 10\" refX=\"10\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M 0 0 L 10 5 L 0 10 z\"></path></marker></defs>");
     for (source, target) in edges {
         let returns_value = returning.contains(&(source.clone(), target.clone()));
         project_overview_edge_html(html, source, target, returns_value);
@@ -1454,42 +1454,77 @@ function resizeGraphStages(){
   layoutGraphStage(viewport);
  drawGraphEdges();
 }
-function graphEdgePath(svg,from,to,hasStartArrow){
- const stage=svg.parentElement;
- const scale=Number(stage?.dataset.graphScale??1);
+function graphEdgeSides(from,to){
+ const source=from.getBoundingClientRect(),target=to.getBoundingClientRect();
+ const dx=target.left+target.width/2-source.left-source.width/2;
+ const dy=target.top+target.height/2-source.top-source.height/2;
+ if(Math.abs(dx)>=Math.abs(dy))return dx>=0?['right','left']:['left','right'];
+ return dy>=0?['bottom','top']:['top','bottom'];
+}
+function graphEdgeCoordinates(svg,from,to,startOffset,endOffset){
+ const scale=Number(svg.parentElement?.dataset.graphScale??1);
  const origin=svg.getBoundingClientRect();
- const source=from.getBoundingClientRect();
- const target=to.getBoundingClientRect();
+ const source=from.getBoundingClientRect(),target=to.getBoundingClientRect();
  const x1=(source.left+source.width/2-origin.left)/scale;
  const y1=(source.top+source.height/2-origin.top)/scale;
  const x2=(target.left+target.width/2-origin.left)/scale;
  const y2=(target.top+target.height/2-origin.top)/scale;
- const arrowClearance=6/scale;
- if(Math.abs(y2-y1)>=Math.abs(x2-x1)){
-  const direction=Math.sign(y2-y1)||1;
-  const startY=y1+direction*(source.height/scale/2+(hasStartArrow?arrowClearance:0));
-  const endY=y2-direction*(target.height/scale/2+arrowClearance);
-  const bend=(startY+endY)/2;
-  return `M ${x1} ${startY} C ${x1} ${bend}, ${x2} ${bend}, ${x2} ${endY}`;
+ const horizontal=Math.abs(y2-y1)<Math.abs(x2-x1);
+ const direction=Math.sign(horizontal?x2-x1:y2-y1)||1;
+ if(horizontal)return {horizontal,startX:x1+direction*(source.width/scale/2),startY:y1+startOffset/scale,endX:x2-direction*(target.width/scale/2),endY:y2+endOffset/scale};
+ return {horizontal,startX:x1+startOffset/scale,startY:y1+direction*(source.height/scale/2),endX:x2+endOffset/scale,endY:y2-direction*(target.height/scale/2)};
+}
+function graphEdgePath(svg,from,to,startOffset,endOffset){
+ const edge=graphEdgeCoordinates(svg,from,to,startOffset,endOffset);
+ if(edge.horizontal){
+  const bend=(edge.startX+edge.endX)/2;
+  return `M ${edge.startX} ${edge.startY} C ${bend} ${edge.startY}, ${bend} ${edge.endY}, ${edge.endX} ${edge.endY}`;
  }
- const direction=Math.sign(x2-x1)||1;
- const startX=x1+direction*(source.width/scale/2+(hasStartArrow?arrowClearance:0));
- const endX=x2-direction*(target.width/scale/2+arrowClearance);
- const bend=(startX+endX)/2;
- return `M ${startX} ${y1} C ${bend} ${y1}, ${bend} ${y2}, ${endX} ${y2}`;
+ const bend=(edge.startY+edge.endY)/2;
+ return `M ${edge.startX} ${edge.startY} C ${edge.startX} ${bend}, ${edge.endX} ${bend}, ${edge.endX} ${edge.endY}`;
+}
+function addGraphEndpoint(groups,edge,node,side,other,kind){
+ const key=`${node.dataset.layoutAddress}|${side}`;
+ if(!groups.has(key))groups.set(key,[]);
+ groups.get(key).push({edge,node,side,other:other.dataset.layoutAddress,kind});
+}
+function setGraphEndpointOffsets(endpoints,offsets){
+ endpoints.sort((a,b)=>a.kind.localeCompare(b.kind)||a.other.localeCompare(b.other)||a.edge.dataset.from.localeCompare(b.edge.dataset.from)||a.edge.dataset.to.localeCompare(b.edge.dataset.to));
+ const side=endpoints[0].side;
+ const bounds=endpoints[0].node.getBoundingClientRect();
+ const extent=(side==='left'||side==='right')?bounds.height:bounds.width;
+ const spacing=endpoints.length>1?Math.min(18,Math.max(0,extent-32)/(endpoints.length-1)):0;
+ endpoints.forEach((endpoint,index)=>offsets.get(endpoint.edge)[endpoint.kind]=(index-(endpoints.length-1)/2)*spacing);
+}
+function graphEndpointOffsets(edges,nodes){
+ const groups=new Map(),offsets=new Map();
+ for(const edge of edges){
+  if(edge.hidden)continue;
+  const from=nodes.get(edge.dataset.from),to=nodes.get(edge.dataset.to);
+  const [startSide,endSide]=graphEdgeSides(from,to);
+  offsets.set(edge,{start:0,end:0});
+  addGraphEndpoint(groups,edge,from,startSide,to,'start');
+  addGraphEndpoint(groups,edge,to,endSide,from,'end');
+ }
+ for(const endpoints of groups.values())setGraphEndpointOffsets(endpoints,offsets);
+ return offsets;
 }
 function drawGraphEdges(){
  for(const viewport of document.querySelectorAll('[data-layout-stage]')){
   const stage=viewport.querySelector(':scope > ol');
   const svg=stage?.querySelector(':scope > svg.graph-links');
   if(!stage||!svg)continue;
-  const nodes=new Map([...stage.querySelectorAll(':scope > [data-layout-address]')]
-   .map(node=>[node.dataset.layoutAddress,node]));
-  for(const edge of svg.querySelectorAll('path.graph-edge')){
-   const from=nodes.get(edge.dataset.from);
-   const to=nodes.get(edge.dataset.to);
+  const nodes=new Map([...stage.querySelectorAll(':scope > [data-layout-address]')].map(node=>[node.dataset.layoutAddress,node]));
+  const edges=[...svg.querySelectorAll('path.graph-edge')];
+  for(const edge of edges){
+   const from=nodes.get(edge.dataset.from),to=nodes.get(edge.dataset.to);
    edge.hidden=Boolean(!from||!to||!from.getClientRects().length||!to.getClientRects().length);
-   if(!edge.hidden)edge.setAttribute('d',graphEdgePath(svg,from,to,edge.hasAttribute('marker-start')));
+  }
+  const offsets=graphEndpointOffsets(edges,nodes);
+  for(const edge of edges){
+   if(edge.hidden)continue;
+   const endpoint=offsets.get(edge);
+   edge.setAttribute('d',graphEdgePath(svg,nodes.get(edge.dataset.from),nodes.get(edge.dataset.to),endpoint.start,endpoint.end));
   }
  }
 }
