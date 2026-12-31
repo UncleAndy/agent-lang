@@ -78,6 +78,27 @@ pub struct GeneratedProject {
 }
 
 impl GeneratedProject {
+    /// Maps one Cargo `--message-format=json` compiler message to generated AgentLang code.
+    pub fn map_rustc_diagnostic(&self, json_line: &str) -> Option<&SourceMapEntry> {
+        let value = serde_json::from_str::<serde_json::Value>(json_line).ok()?;
+        if value.get("reason")?.as_str()? != "compiler-message" {
+            return None;
+        }
+        let spans = value.get("message")?.get("spans")?.as_array()?;
+        let span = spans
+            .iter()
+            .find(|span| span.get("is_primary").and_then(serde_json::Value::as_bool) == Some(true))
+            .or_else(|| spans.first())?;
+        let file_name = span.get("file_name")?.as_str()?;
+        if file_name != "src/lib.rs" && !file_name.ends_with("/src/lib.rs") {
+            return None;
+        }
+        let generated_line = usize::try_from(span.get("line_start")?.as_u64()?).ok()?;
+        self.source_map
+            .iter()
+            .find(|entry| entry.generated_line == generated_line)
+    }
+
     pub fn write_to(&self, root: &Path) -> Result<(), BackendError> {
         let source_dir = root.join("src");
         fs::create_dir_all(&source_dir).map_err(|source| BackendError::Io {

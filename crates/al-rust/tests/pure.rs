@@ -902,3 +902,72 @@ fn cross_module_enum_usage_is_rejected_with_a_located_backend_error() {
         other => panic!("expected a located unsupported-enum diagnostic, got {other:?}"),
     }
 }
+
+#[test]
+fn rustc_diagnostic_line_maps_to_agentlang_source_node() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source = temporary.path().join("arithmetic.al");
+    fs::write(
+        &source,
+        r#"agentlang 0.1;
+module arithmetic;
+fn run(value: U64) -> U64 !pure {
+    @doubled: U64 = core::mul(value, 2u64);
+    return @doubled;
+}
+"#,
+    )
+    .expect("write source for compiler diagnostic mapping");
+
+    let generated = compile_project(&source, "arithmetic::run")
+        .expect("lower arithmetic graph before injecting a Rust compiler error");
+    let mapped_line = generated
+        .source_map
+        .iter()
+        .find(|entry| entry.node_id == "doubled")
+        .expect("generated node source-map entry")
+        .generated_line;
+    let generated_dir = temporary.path().join("generated");
+    generated
+        .write_to(&generated_dir)
+        .expect("write generated Cargo project");
+    let mut lines = generated.lib_rs.lines().collect::<Vec<_>>();
+    lines[mapped_line - 1] = "    let doubled: u64 = __agentlang_missing_symbol;";
+    fs::write(generated_dir.join("src/lib.rs"), lines.join("\n") + "\n")
+        .expect("inject one compiler error into a mapped generated line");
+
+    let output = Command::new("cargo")
+        .arg("check")
+        .arg("--offline")
+        .arg("--message-format=json")
+        .arg("--manifest-path")
+        .arg(generated_dir.join("Cargo.toml"))
+        .env(
+            "CARGO_TARGET_DIR",
+            temporary.path().join("generated-target"),
+        )
+        .output()
+        .expect("compile generated Rust and capture machine-readable diagnostics");
+    assert!(
+        !output.status.success(),
+        "injected Rust error unexpectedly compiled"
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let diagnostic = stdout
+        .lines()
+        .find(|line| {
+            serde_json::from_str::<serde_json::Value>(line)
+                .ok()
+                .is_some_and(|value| {
+                    value["reason"] == "compiler-message" && value["message"]["level"] == "error"
+                })
+        })
+        .expect("Cargo JSON compiler error message");
+    let mapped = generated
+        .map_rustc_diagnostic(diagnostic)
+        .expect("map generated Rust line back to its AgentLang node");
+    assert_eq!(mapped.module, "arithmetic");
+    assert_eq!(mapped.function, "run");
+    assert_eq!(mapped.node_id, "doubled");
+    assert_eq!(mapped.source_span.line_start, 4);
+}
