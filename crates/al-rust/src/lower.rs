@@ -325,6 +325,9 @@ fn emit_module(
 ) -> Result<(String, Vec<SourceMapEntry>), BackendError> {
     let mut output = String::new();
     let mut source_map = Vec::new();
+    if needs_nat(module, reachable) {
+        emit_nat(&mut output);
+    }
     emit_records(module, &mut output)?;
     if needs_iterate_while(module, reachable) {
         output.push_str("fn iterate_while<S: Clone>(mut state: S, predicate: fn(S) -> bool, step: fn(S) -> S) -> S {\n    while predicate(state.clone()) {\n        state = step(state);\n    }\n    state\n}\n\n");
@@ -342,6 +345,48 @@ fn emit_module(
         )?;
     }
     Ok((output, source_map))
+}
+
+fn needs_nat(module: &Module, reachable: &BTreeSet<FunctionAddress>) -> bool {
+    reachable.iter().any(|address| {
+        module
+            .functions
+            .iter()
+            .find(|signature| signature.name == address.function)
+            .is_some_and(|signature| {
+                signature.returns.contains("Nat")
+                    || signature
+                        .arg_types
+                        .iter()
+                        .any(|type_name| type_name.contains("Nat"))
+            })
+    }) || module
+        .records
+        .values()
+        .flatten()
+        .any(|(_, type_name)| type_name.contains("Nat"))
+}
+
+fn emit_nat(output: &mut String) {
+    output.push_str(
+        r#"#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Nat { limbs: Vec<u32> }
+
+impl From<usize> for Nat {
+    fn from(value: usize) -> Self {
+        let mut remaining = value as u128;
+        let mut limbs = Vec::new();
+        while remaining > 0 {
+            limbs.push((remaining & u32::MAX as u128) as u32);
+            remaining >>= u32::BITS;
+        }
+        if limbs.is_empty() { limbs.push(0); }
+        Self { limbs }
+    }
+}
+
+"#,
+    );
 }
 
 fn emit_records(module: &Module, output: &mut String) -> Result<(), BackendError> {
@@ -645,6 +690,9 @@ fn lower_core_call(callee: &str, arguments: &[String]) -> Result<String, String>
         "core::sub" => checked_binary(callee, arguments, "checked_sub", "subtraction"),
         "core::mul" => checked_binary(callee, arguments, "checked_mul", "multiplication"),
         "core::rem" => checked_binary(callee, arguments, "checked_rem", "remainder"),
+        "core::fold" => fold_expression(arguments),
+        "core::filter" => filter_expression(arguments),
+        "core::len" => len_expression(arguments),
         "core::choose" => choose_expression(arguments),
         "core::iterate_while" => iterate_while_expression(arguments),
         _ => Err(format!("unsupported core operation {callee}")),
@@ -675,6 +723,27 @@ fn checked_binary(
     Ok(format!(
         "({}).{method}({}).expect(\"AgentLang checked {operation} failed\")",
         arguments[0], arguments[1]
+    ))
+}
+
+fn len_expression(arguments: &[String]) -> Result<String, String> {
+    require_argument_count("core::len", arguments, 1)?;
+    Ok(format!("Nat::from(({}).len())", arguments[0]))
+}
+
+fn filter_expression(arguments: &[String]) -> Result<String, String> {
+    require_argument_count("core::filter", arguments, 2)?;
+    Ok(format!(
+        "{{ let mut __agentlang_selected = Vec::new(); for __agentlang_element in {} {{ if {}(__agentlang_element.clone()) {{ __agentlang_selected.push(__agentlang_element); }} }} __agentlang_selected }}",
+        arguments[0], arguments[1]
+    ))
+}
+
+fn fold_expression(arguments: &[String]) -> Result<String, String> {
+    require_argument_count("core::fold", arguments, 3)?;
+    Ok(format!(
+        "{{ let mut __agentlang_accumulator = {}; for __agentlang_element in {} {{ __agentlang_accumulator = {}(__agentlang_accumulator, __agentlang_element); }} __agentlang_accumulator }}",
+        arguments[1], arguments[0], arguments[2]
     ))
 }
 
@@ -849,8 +918,15 @@ fn rust_type(module: &Module, type_name: &str) -> Result<String, String> {
         "U64" => Ok("u64".into()),
         "Bool" => Ok("bool".into()),
         "Unit" => Ok("()".into()),
+        "Nat" => Ok("Nat".into()),
         other if module.records.contains_key(other) => Ok(rust_ident(other)),
-        "Nat" => Err("unbounded Nat representation is not implemented".into()),
+        other
+            if let Some(element_type) = other
+                .strip_prefix("List<")
+                .and_then(|item| item.strip_suffix('>')) =>
+        {
+            Ok(format!("Vec<{}>", rust_type(module, element_type)?))
+        }
         other => Err(format!(
             "type {other:?} is not in the supported compute subset"
         )),
