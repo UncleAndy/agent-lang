@@ -493,10 +493,16 @@ fn ensure_supported_cross_module_types(
 fn is_supported_scalar_type(type_name: &str) -> bool {
     match type_name {
         "U64" | "Bool" | "Unit" | "Nat" => true,
-        other => other
-            .strip_prefix("List<")
-            .and_then(|item| item.strip_suffix('>'))
-            .is_some_and(is_supported_scalar_type),
+        other => {
+            if let Some((success_type, error_type)) = result_type_arguments(other) {
+                is_supported_scalar_type(success_type) && is_supported_scalar_type(error_type)
+            } else {
+                other
+                    .strip_prefix("List<")
+                    .and_then(|item| item.strip_suffix('>'))
+                    .is_some_and(is_supported_scalar_type)
+            }
+        }
     }
 }
 
@@ -819,6 +825,9 @@ fn lower_core_call(callee: &str, arguments: &[String]) -> Result<String, String>
         "core::filter" => filter_expression(arguments),
         "core::len" => len_expression(arguments),
         "core::choose" => choose_expression(arguments),
+        "core::ok" => result_injection(callee, "Ok", arguments),
+        "core::err" => result_injection(callee, "Err", arguments),
+        "core::case_result" => case_result_expression(arguments),
         "core::iterate_while" => iterate_while_expression(arguments),
         _ => Err(format!("unsupported core operation {callee}")),
     }
@@ -877,6 +886,19 @@ fn choose_expression(arguments: &[String]) -> Result<String, String> {
     Ok(format!(
         "if {} {{ {}({}) }} else {{ {}({}) }}",
         arguments[0], arguments[2], arguments[1], arguments[3], arguments[1]
+    ))
+}
+
+fn result_injection(callee: &str, variant: &str, arguments: &[String]) -> Result<String, String> {
+    require_argument_count(callee, arguments, 1)?;
+    Ok(format!("{variant}({})", arguments[0]))
+}
+
+fn case_result_expression(arguments: &[String]) -> Result<String, String> {
+    require_argument_count("core::case_result", arguments, 3)?;
+    Ok(format!(
+        "match {} {{ Ok(__agentlang_result_value) => {}(__agentlang_result_value), Err(__agentlang_error_value) => {}(__agentlang_error_value) }}",
+        arguments[0], arguments[1], arguments[2]
     ))
 }
 
@@ -1065,10 +1087,44 @@ fn rust_type(module: &Module, type_name: &str) -> Result<String, String> {
         {
             Ok(format!("Vec<{}>", rust_type(module, element_type)?))
         }
+        other if let Some((success_type, error_type)) = result_type_arguments(other) => {
+            Ok(format!(
+                "Result<{}, {}>",
+                rust_type(module, success_type)?,
+                rust_type(module, error_type)?
+            ))
+        }
         other => Err(format!(
             "type {other:?} is not in the supported compute subset"
         )),
     }
+}
+
+fn result_type_arguments(type_name: &str) -> Option<(&str, &str)> {
+    let inner = type_name.strip_prefix("Result<")?.strip_suffix('>')?;
+    let mut depth = 0_usize;
+    let mut separator = None;
+    for (index, character) in inner.char_indices() {
+        match character {
+            '<' => depth += 1,
+            '>' => {
+                if depth == 0 {
+                    return None;
+                }
+                depth -= 1;
+            }
+            ',' if depth == 0 && separator.is_some() => return None,
+            ',' if depth == 0 => separator = Some(index),
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    let separator = separator?;
+    let success_type = inner[..separator].trim();
+    let error_type = inner[separator + 1..].trim();
+    (!success_type.is_empty() && !error_type.is_empty()).then_some((success_type, error_type))
 }
 
 fn rust_ident(name: &str) -> String {

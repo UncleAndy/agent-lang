@@ -565,6 +565,145 @@ mod generated_acceptance {{
 }
 
 #[test]
+fn result_tags_and_case_result_lower_and_execute_in_debug_and_release() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source_dir = temporary.path().join("src");
+    fs::create_dir(&source_dir).expect("create AgentLang source directory");
+    fs::write(
+        temporary.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.1\"\nsources = [\"src\"]\n",
+    )
+    .expect("write project manifest");
+    fs::write(
+        source_dir.join("app.al"),
+        "agentlang 0.1;\nmodule app;\nfn accept(value: U64) -> U64 !pure {\n    @twice: U64 = core::mul(value, 2u64);\n    return @twice;\n}\nfn reject(error: U64) -> U64 !pure {\n    @offset: U64 = core::add(error, 100u64);\n    return @offset;\n}\nfn run(value: U64) -> U64 !pure {\n    @success: Result<U64, U64> = core::ok(value);\n    @failure: Result<U64, U64> = core::err(value);\n    @accepted: U64 = core::case_result(@success, &accept, &reject);\n    @rejected: U64 = core::case_result(@failure, &accept, &reject);\n    @total: U64 = core::add(@accepted, @rejected);\n    return @total;\n}\n",
+    )
+    .expect("write Result and callback graph");
+
+    let generated = compile_project(temporary.path(), "app::run")
+        .expect("lower Result constructors and case analysis");
+    assert!(generated.source_map.iter().any(|entry| {
+        entry.module == "app" && entry.function == "run" && entry.node_id == "accepted"
+    }));
+    generated
+        .write_to(temporary.path())
+        .expect("write generated Cargo project");
+
+    let lib_path = temporary.path().join("src/lib.rs");
+    let mut lib = OpenOptions::new()
+        .append(true)
+        .open(&lib_path)
+        .expect("open generated library for acceptance tests");
+    writeln!(
+        lib,
+        r#"
+#[cfg(test)]
+mod generated_acceptance {{
+    use super::run;
+
+    #[test]
+    fn result_tags_select_only_their_payload_callback() {{
+        assert_eq!(run(7), 121);
+    }}
+}}
+"#
+    )
+    .expect("append generated acceptance test");
+
+    for profile in ["debug", "release"] {
+        let mut command = Command::new("cargo");
+        command
+            .arg("test")
+            .arg("--offline")
+            .arg("--manifest-path")
+            .arg(temporary.path().join("Cargo.toml"))
+            .env("CARGO_TARGET_DIR", temporary.path().join(profile));
+        if profile == "release" {
+            command.arg("--release");
+        }
+        let output = command.output().expect("run generated Cargo project");
+        assert!(
+            output.status.success(),
+            "generated {profile} project failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn cross_module_result_values_lower_and_execute_in_debug_and_release() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source_dir = temporary.path().join("src");
+    fs::create_dir(&source_dir).expect("create AgentLang source directory");
+    fs::write(
+        temporary.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.1\"\nsources = [\"src\"]\n",
+    )
+    .expect("write project manifest");
+    fs::write(
+        source_dir.join("math.al"),
+        "agentlang 0.1;\nmodule math;\nfn wrap(value: U64) -> Result<U64, U64> !pure {\n    @wrapped: Result<U64, U64> = core::ok(value);\n    return @wrapped;\n}\n",
+    )
+    .expect("write Result-producing dependency module");
+    fs::write(
+        source_dir.join("app.al"),
+        "agentlang 0.1;\nmodule app;\nfn accept(value: U64) -> U64 !pure {\n    @twice: U64 = core::mul(value, 2u64);\n    return @twice;\n}\nfn reject(error: U64) -> U64 !pure {\n    @offset: U64 = core::add(error, 100u64);\n    return @offset;\n}\nfn run(value: U64) -> U64 !pure {\n    @wrapped: Result<U64, U64> = math::wrap(value);\n    @answer: U64 = core::case_result(@wrapped, &accept, &reject);\n    return @answer;\n}\n",
+    )
+    .expect("write entry module");
+
+    let generated =
+        compile_project(temporary.path(), "app::run").expect("lower a cross-module Result value");
+    assert!(generated.source_map.iter().any(|entry| {
+        entry.module == "math" && entry.function == "wrap" && entry.node_id == "wrapped"
+    }));
+    generated
+        .write_to(temporary.path())
+        .expect("write generated Cargo project");
+
+    let lib_path = temporary.path().join("src/lib.rs");
+    let mut lib = OpenOptions::new()
+        .append(true)
+        .open(&lib_path)
+        .expect("open generated library for acceptance tests");
+    writeln!(
+        lib,
+        r#"
+#[cfg(test)]
+mod generated_acceptance {{
+    use super::run;
+
+    #[test]
+    fn entry_consumes_a_result_from_another_module() {{
+        assert_eq!(run(21), 42);
+    }}
+}}
+"#
+    )
+    .expect("append generated acceptance test");
+
+    for profile in ["debug", "release"] {
+        let mut command = Command::new("cargo");
+        command
+            .arg("test")
+            .arg("--offline")
+            .arg("--manifest-path")
+            .arg(temporary.path().join("Cargo.toml"))
+            .env("CARGO_TARGET_DIR", temporary.path().join(profile));
+        if profile == "release" {
+            command.arg("--release");
+        }
+        let output = command.output().expect("run generated Cargo project");
+        assert!(
+            output.status.success(),
+            "generated {profile} project failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
 fn generated_helper_symbols_do_not_collide_with_entry_names() {
     let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
     let source_dir = temporary.path().join("src");
