@@ -371,6 +371,9 @@ fn emit_project(
     if needs_sub(project, reachable) {
         emit_sub_support(nat_needed, &mut generated.source);
     }
+    if needs_mul(project, reachable) {
+        emit_mul_support(nat_needed, &mut generated.source);
+    }
     let entry_module = project
         .modules
         .get(&entry.module_path)
@@ -711,6 +714,37 @@ fn needs_sub(project: &Project, reachable: &BTreeSet<FunctionAddress>) -> bool {
     })
 }
 
+fn node_uses_mul(node: &GraphNode) -> bool {
+    node.callee == "core::mul"
+        || node
+            .arguments
+            .iter()
+            .any(|argument| argument.contains("core::mul"))
+        || node.argument_calls.iter().flatten().any(node_uses_mul)
+        || node.nested_calls.iter().any(node_uses_mul)
+}
+
+fn needs_mul(project: &Project, reachable: &BTreeSet<FunctionAddress>) -> bool {
+    reachable.iter().any(|address| {
+        project
+            .modules
+            .get(&address.module_path)
+            .and_then(|module| {
+                module
+                    .bodies
+                    .iter()
+                    .find(|body| body.function == address.function)
+            })
+            .is_some_and(|body| {
+                body.nodes
+                    .iter()
+                    .chain(&body.return_calls)
+                    .any(node_uses_mul)
+                    || body.return_call.as_ref().is_some_and(node_uses_mul)
+            })
+    })
+}
+
 fn emit_nat(output: &mut String) {
     output.push_str(
         r#"#[derive(Clone, Debug, PartialEq, Eq)]
@@ -814,6 +848,57 @@ fn __agentlang_sub<T: __AgentLangSub>(left: &T, right: &T) -> T {
             borrow = u32::from(first_borrow || second_borrow);
         }
         assert_eq!(borrow, 0, "AgentLang checked subtraction failed");
+        while limbs.last() == Some(&0) {
+            limbs.pop();
+        }
+        if limbs.is_empty() {
+            limbs.push(0);
+        }
+        Self { limbs }
+    }
+}
+
+"#,
+        );
+    }
+}
+
+fn emit_mul_support(needs_nat: bool, output: &mut String) {
+    output.push_str(
+        r#"trait __AgentLangMul {
+    fn mul(&self, other: &Self) -> Self;
+}
+
+impl __AgentLangMul for u64 {
+    fn mul(&self, other: &Self) -> Self {
+        self.checked_mul(*other).expect("AgentLang checked multiplication failed")
+    }
+}
+
+fn __agentlang_mul<T: __AgentLangMul>(left: &T, right: &T) -> T {
+    left.mul(right)
+}
+
+"#,
+    );
+    if needs_nat {
+        output.push_str(
+            r#"impl __AgentLangMul for Nat {
+    fn mul(&self, other: &Self) -> Self {
+        let mut limbs = vec![0_u32; self.limbs.len() + other.limbs.len()];
+        for (left_index, left) in self.limbs.iter().enumerate() {
+            let mut carry = 0_u64;
+            for (right_index, right) in other.limbs.iter().enumerate() {
+                let index = left_index + right_index;
+                let product = u64::from(limbs[index])
+                    + u64::from(*left) * u64::from(*right)
+                    + carry;
+                limbs[index] = product as u32;
+                carry = product >> u32::BITS;
+            }
+            let carry_index = left_index + other.limbs.len();
+            limbs[carry_index] = carry as u32;
+        }
         while limbs.last() == Some(&0) {
             limbs.pop();
         }
@@ -1138,7 +1223,7 @@ fn lower_core_call(callee: &str, arguments: &[String]) -> Result<String, String>
         "core::not" => unary_expression(callee, arguments, "!"),
         "core::add" => add_expression(arguments),
         "core::sub" => subtract_expression(arguments),
-        "core::mul" => checked_binary(callee, arguments, "checked_mul", "multiplication"),
+        "core::mul" => multiply_expression(arguments),
         "core::rem" => checked_binary(callee, arguments, "checked_rem", "remainder"),
         "core::checked_add" => checked_result_binary(callee, arguments, "checked_add"),
         "core::checked_sub" => checked_result_binary(callee, arguments, "checked_sub"),
@@ -1167,6 +1252,14 @@ fn subtract_expression(arguments: &[String]) -> Result<String, String> {
     require_argument_count("core::sub", arguments, 2)?;
     Ok(format!(
         "__agentlang_sub(&({}), &({}))",
+        arguments[0], arguments[1]
+    ))
+}
+
+fn multiply_expression(arguments: &[String]) -> Result<String, String> {
+    require_argument_count("core::mul", arguments, 2)?;
+    Ok(format!(
+        "__agentlang_mul(&({}), &({}))",
         arguments[0], arguments[1]
     ))
 }
