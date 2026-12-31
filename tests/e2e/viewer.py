@@ -21,9 +21,28 @@ def main():
     port_id = "port-" + "alerts::count_high::parameter:0".encode().hex()
 
     with tempfile.TemporaryDirectory(prefix="agentlang-viewer-e2e-") as temporary:
-        html = Path(temporary) / "split-alerts.html"
+        temporary_path = Path(temporary)
+        test_project = temporary_path / "project"
+        test_source = test_project / "src"
+        test_source.mkdir(parents=True)
+        for name in ("alerts.al", "alerts.hum", "filters.al", "filters.hum"):
+            (test_source / name).write_text(
+                (project / "src" / name).read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+        (test_project / "AgentLang.toml").write_text(
+            (project / "AgentLang.toml").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        (test_source / "audit.al").write_text(
+            "agentlang 0.1;\nmodule audit;\n"
+            "fn recount(xs: List<U64>) -> Nat !pure {\n"
+            "    @count: Nat = alerts::count_high(xs);\n    return @count;\n}\n",
+            encoding="utf-8",
+        )
+        html = temporary_path / "split-alerts.html"
         subprocess.run(
-            [str(cli), "view", "--export", str(project), str(html)],
+            [str(cli), "view", "--export", str(test_project), str(html)],
             check=True,
         )
 
@@ -131,38 +150,70 @@ def main():
             driver.find_element(
                 By.CSS_SELECTOR, "button[data-set-mode='details']"
             ).click()
-            link = wait_for(
+            publish_link = wait_for(
+                driver,
+                lambda browser: browser.find_element(
+                    By.CSS_SELECTOR, "a[data-callback-link='alerts::publish']"
+                ),
+            )
+            publish_anchor = publish_link.get_attribute("href").split("#", 1)[1]
+            publish_link.click()
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script(
+                    "return location.hash.slice(1)"
+                )
+                == publish_anchor,
+            )
+            count_link = wait_for(
                 driver,
                 lambda browser: browser.find_element(
                     By.CSS_SELECTOR, "a[data-call-link='alerts::count_high']"
                 ),
             )
-            target_anchor = link.get_attribute("href").split("#", 1)[1]
+            count_high_anchor = count_link.get_attribute("href").split("#", 1)[1]
             node_button = driver.execute_script(
                 "return arguments[0].closest('[data-node]').querySelector(':scope > button[data-select-node]')",
-                link,
+                count_link,
             )
             driver.execute_script(
                 "arguments[0].scrollIntoView({block:'center'}); arguments[0].focus({preventScroll:true});",
                 node_button,
             )
-            caller_scroll_y = driver.execute_script("return window.scrollY")
             node_button.send_keys(Keys.ENTER)
             wait_for(
                 driver,
                 lambda browser: browser.execute_script(
                     "return location.hash.slice(1)"
                 )
-                == target_anchor,
+                == count_high_anchor,
+            )
+            filter_link = wait_for(
+                driver,
+                lambda browser: browser.find_element(
+                    By.CSS_SELECTOR, "a[data-callback-link='filters::high']"
+                ),
+            )
+            filter_anchor = filter_link.get_attribute("href").split("#", 1)[1]
+            driver.execute_script(
+                "arguments[0].scrollIntoView({block:'center'});", filter_link
+            )
+            filter_link.click()
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script(
+                    "return location.hash.slice(1)"
+                )
+                == filter_anchor,
             )
             route = driver.execute_script(
-                "return {anchor:history.state.anchor,index:history.state.routeIndex,anchors:history.state.routeAnchors,callerScroll:history.state.routeViews[0].scrollY}"
+                "return {anchor:history.state.anchor,index:history.state.routeIndex,anchors:history.state.routeAnchors,filterCallerScroll:history.state.routeViews[2].scrollY}"
             )
-            assert route["anchor"] == target_anchor
-            assert route["index"] == 1
-            assert len(route["anchors"]) == 2
-            assert route["callerScroll"] > 0
-            caller_anchor = route["anchors"][0]
+            assert route["anchor"] == filter_anchor
+            assert route["index"] == 3
+            assert len(route["anchors"]) == 4
+            assert route["filterCallerScroll"] > 0
+            count_high_filter_call_anchor = route["anchors"][2]
 
             driver.refresh()
             wait_for(
@@ -170,13 +221,13 @@ def main():
                 lambda browser: browser.execute_script(
                     "return location.hash.slice(1)"
                 )
-                == target_anchor,
+                == filter_anchor,
             )
             restored = driver.execute_script(
                 "return {index:history.state.routeIndex,anchors:history.state.routeAnchors}"
             )
-            assert restored["index"] == 1
-            assert len(restored["anchors"]) == 2
+            assert restored["index"] == 3
+            assert len(restored["anchors"]) == 4
             assert (
                 driver.find_element(By.CSS_SELECTOR, "button[data-set-mode='details']")
                 .get_attribute("aria-pressed")
@@ -189,12 +240,13 @@ def main():
                 lambda browser: browser.execute_script(
                     "return location.hash.slice(1)"
                 )
-                == caller_anchor,
+                == count_high_filter_call_anchor,
             )
             wait_for(
                 driver,
                 lambda browser: abs(
-                    browser.execute_script("return window.scrollY") - route["callerScroll"]
+                    browser.execute_script("return window.scrollY")
+                    - route["filterCallerScroll"]
                 )
                 <= 1,
             )
@@ -205,10 +257,10 @@ def main():
                 lambda browser: browser.execute_script(
                     "return location.hash.slice(1)"
                 )
-                == target_anchor,
+                == filter_anchor,
             )
             driver.execute_script(
-                "document.getElementById(arguments[0]).remove()", target_anchor
+                "document.getElementById(arguments[0]).remove()", filter_anchor
             )
             driver.find_element(By.ID, "graph-back").click()
             wait_for(
@@ -216,7 +268,7 @@ def main():
                 lambda browser: browser.execute_script(
                     "return location.hash.slice(1)"
                 )
-                == caller_anchor,
+                == count_high_filter_call_anchor,
             )
             driver.find_element(By.ID, "graph-forward").click()
             wait_for(
@@ -233,10 +285,85 @@ def main():
                     "return document.documentElement.scrollWidth <= window.innerWidth + 1"
                 ),
             )
+
+            driver.refresh()
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script(
+                    "return location.hash.slice(1)"
+                )
+                == filter_anchor,
+            )
+            recount_anchor = driver.execute_script(
+                "const fn=[...document.querySelectorAll('details.function')].find(scope=>scope.querySelector(':scope > summary > code.technical')?.textContent.trim()==='audit::recount'); return fn?.querySelector(':scope > .function-anchor')?.id"
+            )
+            assert recount_anchor
+            driver.get(f"{html.as_uri()}?caller=alternate#{quote(recount_anchor)}")
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script(
+                    "return location.hash.slice(1)"
+                )
+                == recount_anchor,
+            )
+            assert driver.execute_script("return document.body.dataset.mode") == "prose"
+            assert driver.find_element(By.ID, "inspector-title").text == "Description unavailable"
+            assert not driver.find_element(By.ID, "inspector-technical").is_displayed()
+            driver.find_element(
+                By.CSS_SELECTOR, "button[data-set-mode='details']"
+            ).click()
+            recount_scope = driver.execute_script(
+                "return document.getElementById(arguments[0]).closest('details.function')",
+                recount_anchor,
+            )
+            alternate_link = recount_scope.find_element(
+                By.CSS_SELECTOR, "a[data-call-link='alerts::count_high']"
+            )
+            alternate_caller_anchor = driver.execute_script(
+                "return arguments[0].closest('[data-node]').id", alternate_link
+            )
+            alternate_button = driver.execute_script(
+                "return arguments[0].closest('[data-node]').querySelector(':scope > button[data-select-node]')",
+                alternate_link,
+            )
+            alternate_button.send_keys(Keys.ENTER)
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script(
+                    "return location.hash.slice(1)"
+                )
+                == count_high_anchor,
+            )
+            alternate_route = driver.execute_script(
+                "return {index:history.state.routeIndex,anchors:history.state.routeAnchors}"
+            )
+            assert alternate_route["index"] == 1
+            assert alternate_route["anchors"] == [
+                alternate_caller_anchor,
+                count_high_anchor,
+            ]
+            driver.find_element(By.ID, "graph-back").click()
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script(
+                    "return location.hash.slice(1)"
+                )
+                == alternate_caller_anchor,
+            )
+            driver.find_element(By.ID, "graph-forward").click()
+            wait_for(
+                driver,
+                lambda browser: browser.execute_script(
+                    "return location.hash.slice(1)"
+                )
+                == count_high_anchor,
+            )
             print(
                 "viewer e2e: mode visibility and selection across projection switch; "
+                "run→publish→count_high→filters::high plus alternate caller; "
                 "typed-port search/disclosure restoration, direct hash, keyboard drill-down, "
-                "viewport restoration, stale-route handling, narrow-layout overflow, reload, and Back/Forward passed"
+                "new-module/missing-note handling, viewport and stale-route restoration, "
+                "narrow layout, reload, and Back/Forward passed"
             )
         finally:
             driver.quit()
