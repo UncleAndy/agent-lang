@@ -1,0 +1,907 @@
+use std::collections::BTreeSet;
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use al_core::{
+    ContractKind, ExecutionDomain, FunctionAddress, FunctionBody, GraphNode, Module, Project,
+    ProjectSnapshot, RegionAddress, Signature, SourceSpan, load_project, project_snapshot,
+};
+
+#[derive(Debug)]
+pub enum BackendError {
+    Graph(al_core::Error),
+    EntryNotFound(String),
+    Unsupported {
+        target: String,
+        reason: String,
+        span: Option<SourceSpan>,
+    },
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+}
+
+impl fmt::Display for BackendError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Graph(error) => write!(formatter, "graph check failed: {error}"),
+            Self::EntryNotFound(entry) => write!(formatter, "entry {entry:?} was not found"),
+            Self::Unsupported {
+                target,
+                reason,
+                span,
+            } => {
+                write!(formatter, "cannot lower {target}: {reason}")?;
+                if let Some(span) = span {
+                    write!(formatter, " at {}:{}", span.line_start, span.column_start)?;
+                }
+                Ok(())
+            }
+            Self::Io { path, source } => write!(formatter, "{}: {source}", path.display()),
+        }
+    }
+}
+
+impl std::error::Error for BackendError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Graph(error) => Some(error),
+            Self::Io { source, .. } => Some(source),
+            Self::EntryNotFound(_) | Self::Unsupported { .. } => None,
+        }
+    }
+}
+
+impl From<al_core::Error> for BackendError {
+    fn from(error: al_core::Error) -> Self {
+        Self::Graph(error)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceMapEntry {
+    pub generated_line: usize,
+    pub module: String,
+    pub function: String,
+    pub node_id: String,
+    pub source_path: PathBuf,
+    pub source_span: SourceSpan,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GeneratedProject {
+    pub cargo_toml: String,
+    pub lib_rs: String,
+    pub source_map: Vec<SourceMapEntry>,
+}
+
+impl GeneratedProject {
+    pub fn write_to(&self, root: &Path) -> Result<(), BackendError> {
+        let source_dir = root.join("src");
+        fs::create_dir_all(&source_dir).map_err(|source| BackendError::Io {
+            path: source_dir.clone(),
+            source,
+        })?;
+        write_file(&root.join("Cargo.toml"), &self.cargo_toml)?;
+        write_file(&source_dir.join("lib.rs"), &self.lib_rs)?;
+        let map = self.source_map_json();
+        write_file(&root.join("agentlang-source-map.json"), &map)
+    }
+
+    fn source_map_json(&self) -> String {
+        let entries = self
+            .source_map
+            .iter()
+            .map(|entry| {
+                serde_json::json!({
+                    "generated_line": entry.generated_line,
+                    "module": entry.module,
+                    "function": entry.function,
+                    "node_id": entry.node_id,
+                    "source_path": entry.source_path.display().to_string(),
+                    "source_span": {
+                        "byte_start": entry.source_span.byte_start,
+                        "byte_end": entry.source_span.byte_end,
+                        "line_start": entry.source_span.line_start,
+                        "column_start": entry.source_span.column_start,
+                        "line_end": entry.source_span.line_end,
+                        "column_end": entry.source_span.column_end,
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        serde_json::to_string_pretty(&serde_json::json!({"schema": 1, "entries": entries}))
+            .expect("source map JSON is serializable")
+    }
+}
+
+fn write_file(path: &Path, content: &str) -> Result<(), BackendError> {
+    fs::write(path, content).map_err(|source| BackendError::Io {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ExpressionContext {
+    Body,
+    Contract,
+}
+
+pub fn compile_project(path: &Path, entry: &str) -> Result<GeneratedProject, BackendError> {
+    let project = load_project(path)?;
+    let snapshot = project_snapshot(&project)?;
+    let entry_address = entry_address(entry)?;
+    let reachable = reachable_functions(&project, &entry_address)?;
+    ensure_compute_regions(&snapshot, &reachable)?;
+    let module = project
+        .modules
+        .get(&entry_address.module_path)
+        .ok_or_else(|| BackendError::EntryNotFound(entry.to_owned()))?;
+    ensure_single_module(&entry_address, &reachable)?;
+    let (lib_rs, source_map) = emit_module(module, &reachable, &entry_address)?;
+    Ok(GeneratedProject {
+        cargo_toml: generated_manifest(),
+        lib_rs,
+        source_map,
+    })
+}
+
+fn entry_address(entry: &str) -> Result<FunctionAddress, BackendError> {
+    let Some((module_path, function)) = entry.rsplit_once("::") else {
+        return Err(BackendError::EntryNotFound(entry.to_owned()));
+    };
+    Ok(FunctionAddress {
+        module_path: module_path.to_owned(),
+        function: function.to_owned(),
+    })
+}
+
+fn reachable_functions(
+    project: &Project,
+    entry: &FunctionAddress,
+) -> Result<BTreeSet<FunctionAddress>, BackendError> {
+    let mut pending = vec![entry.clone()];
+    let mut reachable = BTreeSet::new();
+    while let Some(address) = pending.pop() {
+        if !reachable.insert(address.clone()) {
+            continue;
+        }
+        let module = project.modules.get(&address.module_path).ok_or_else(|| {
+            BackendError::EntryNotFound(format!("{}::{}", address.module_path, address.function))
+        })?;
+        let Some(signature) = module
+            .functions
+            .iter()
+            .find(|item| item.name == address.function)
+        else {
+            if module
+                .external
+                .iter()
+                .any(|item| item.name == address.function)
+            {
+                return Err(unsupported_signature(
+                    module,
+                    &address.function,
+                    "external providers are not linked yet",
+                ));
+            }
+            return Err(BackendError::EntryNotFound(format!(
+                "{}::{}",
+                address.module_path, address.function
+            )));
+        };
+        let body = module
+            .bodies
+            .iter()
+            .find(|item| item.function == signature.name)
+            .ok_or_else(|| {
+                BackendError::EntryNotFound(format!(
+                    "{}::{}",
+                    address.module_path, address.function
+                ))
+            })?;
+        for target in body_targets(project, module, body) {
+            pending.push(target);
+        }
+    }
+    Ok(reachable)
+}
+
+fn body_targets(project: &Project, module: &Module, body: &FunctionBody) -> Vec<FunctionAddress> {
+    let mut targets = BTreeSet::new();
+    for node in body.nodes.iter().chain(&body.return_calls) {
+        collect_node_targets(project, module, node, &mut targets);
+    }
+    targets.into_iter().collect()
+}
+
+fn collect_node_targets(
+    project: &Project,
+    module: &Module,
+    node: &GraphNode,
+    targets: &mut BTreeSet<FunctionAddress>,
+) {
+    if let Some(target) = resolve_function(project, module, &node.callee) {
+        targets.insert(target);
+    }
+    for callback in &node.callbacks {
+        if let Some(target) = resolve_function(project, module, callback) {
+            targets.insert(target);
+        }
+    }
+    for nested in &node.nested_calls {
+        collect_node_targets(project, module, nested, targets);
+    }
+    for nested in node.argument_calls.iter().flatten() {
+        collect_node_targets(project, module, nested, targets);
+    }
+}
+
+fn resolve_function(project: &Project, module: &Module, name: &str) -> Option<FunctionAddress> {
+    let name = name.trim_start_matches('&');
+    if name.starts_with("core::")
+        || module.records.contains_key(name)
+        || module.enums.contains_key(name)
+    {
+        return None;
+    }
+    let (module_path, function) = name
+        .rsplit_once("::")
+        .map_or((module.name.as_str(), name), |parts| parts);
+    let candidate = FunctionAddress {
+        module_path: module_path.to_owned(),
+        function: function.to_owned(),
+    };
+    project
+        .modules
+        .get(module_path)
+        .filter(|target_module| {
+            target_module
+                .functions
+                .iter()
+                .any(|item| item.name == function)
+                || target_module
+                    .external
+                    .iter()
+                    .any(|item| item.name == function)
+        })
+        .map(|_| candidate)
+}
+
+fn ensure_compute_regions(
+    snapshot: &ProjectSnapshot,
+    reachable: &BTreeSet<FunctionAddress>,
+) -> Result<(), BackendError> {
+    for address in reachable {
+        let region_address = RegionAddress {
+            function: address.clone(),
+        };
+        let Some(region) = snapshot.execution.regions.get(&region_address) else {
+            return Err(BackendError::EntryNotFound(format!(
+                "{}::{}",
+                address.module_path, address.function
+            )));
+        };
+        if region.domain != ExecutionDomain::Compute {
+            return Err(BackendError::Unsupported {
+                target: format!("{}::{}", address.module_path, address.function),
+                reason: "the Rust backend lowers compute regions only".into(),
+                span: snapshot
+                    .declarations
+                    .get(&al_core::DeclarationAddress::Function(address.clone()))
+                    .cloned(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn ensure_single_module(
+    entry: &FunctionAddress,
+    reachable: &BTreeSet<FunctionAddress>,
+) -> Result<(), BackendError> {
+    for address in reachable {
+        if address.module_path != entry.module_path {
+            return Err(BackendError::Unsupported {
+                target: format!("{}::{}", entry.module_path, entry.function),
+                reason: format!(
+                    "cross-module lowering is not implemented (reaches {}::{})",
+                    address.module_path, address.function
+                ),
+                span: None,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn emit_module(
+    module: &Module,
+    reachable: &BTreeSet<FunctionAddress>,
+    entry: &FunctionAddress,
+) -> Result<(String, Vec<SourceMapEntry>), BackendError> {
+    let mut output = String::new();
+    let mut source_map = Vec::new();
+    emit_records(module, &mut output)?;
+    if needs_iterate_while(module, reachable) {
+        output.push_str("fn iterate_while<S: Clone>(mut state: S, predicate: fn(S) -> bool, step: fn(S) -> S) -> S {\n    while predicate(state.clone()) {\n        state = step(state);\n    }\n    state\n}\n\n");
+    }
+    for address in reachable {
+        let signature = find_signature(module, address)?;
+        let body = find_body(module, address)?;
+        emit_function(
+            module,
+            signature,
+            body,
+            address == entry,
+            &mut output,
+            &mut source_map,
+        )?;
+    }
+    Ok((output, source_map))
+}
+
+fn emit_records(module: &Module, output: &mut String) -> Result<(), BackendError> {
+    for (name, fields) in &module.records {
+        output.push_str("#[derive(Clone, Debug, PartialEq, Eq)]\n");
+        output.push_str(&format!("struct {} {{\n", rust_ident(name)));
+        for (field, field_type) in fields {
+            let mapped =
+                rust_type(module, field_type).map_err(|reason| BackendError::Unsupported {
+                    target: format!("{}::{name}", module.name),
+                    reason,
+                    span: module.type_spans.get(name).cloned(),
+                })?;
+            output.push_str(&format!("    {}: {mapped},\n", rust_ident(field)));
+        }
+        output.push_str("}\n\n");
+    }
+    Ok(())
+}
+
+fn needs_iterate_while(module: &Module, reachable: &BTreeSet<FunctionAddress>) -> bool {
+    reachable.iter().any(|address| {
+        module
+            .bodies
+            .iter()
+            .find(|body| body.function == address.function)
+            .is_some_and(|body| {
+                body.nodes
+                    .iter()
+                    .any(|node| node.callee == "core::iterate_while")
+            })
+    })
+}
+
+fn find_signature<'a>(
+    module: &'a Module,
+    address: &FunctionAddress,
+) -> Result<&'a Signature, BackendError> {
+    module
+        .functions
+        .iter()
+        .find(|signature| signature.name == address.function)
+        .ok_or_else(|| {
+            BackendError::EntryNotFound(format!("{}::{}", address.module_path, address.function))
+        })
+}
+
+fn find_body<'a>(
+    module: &'a Module,
+    address: &FunctionAddress,
+) -> Result<&'a FunctionBody, BackendError> {
+    module
+        .bodies
+        .iter()
+        .find(|body| body.function == address.function)
+        .ok_or_else(|| {
+            BackendError::EntryNotFound(format!("{}::{}", address.module_path, address.function))
+        })
+}
+
+fn emit_function(
+    module: &Module,
+    signature: &Signature,
+    body: &FunctionBody,
+    is_entry: bool,
+    output: &mut String,
+    source_map: &mut Vec<SourceMapEntry>,
+) -> Result<(), BackendError> {
+    if !signature.pure || !signature.effects.is_empty() {
+        return Err(unsupported_signature(
+            module,
+            &signature.name,
+            "effectful functions are not lowered in this backend slice",
+        ));
+    }
+    if signature.args.len() != signature.arg_types.len() {
+        return Err(unsupported_signature(
+            module,
+            &signature.name,
+            "parameter names and types do not match",
+        ));
+    }
+    let parameters = signature
+        .args
+        .iter()
+        .zip(&signature.arg_types)
+        .map(|(name, ty)| {
+            rust_type(module, ty).map(|mapped| format!("{}: {mapped}", rust_ident(name)))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|reason| unsupported_signature(module, &signature.name, &reason))?
+        .join(", ");
+    let return_type = rust_type(module, &signature.returns)
+        .map_err(|reason| unsupported_signature(module, &signature.name, &reason))?;
+    let visibility = if is_entry { "pub " } else { "" };
+    output.push_str(&format!(
+        "{visibility}fn {}({parameters}) -> {return_type} {{\n",
+        rust_ident(&signature.name)
+    ));
+    emit_preconditions(module, signature, output)?;
+    for node in ordered_nodes(body).map_err(|reason| unsupported_body(module, body, &reason))? {
+        emit_node(module, signature, node, output, source_map)?;
+    }
+    let result = lower_expression(&body.return_expression, module, ExpressionContext::Body)
+        .map_err(|reason| {
+            unsupported_span(
+                module,
+                &signature.name,
+                &reason,
+                Some(body.return_source_span.clone()),
+            )
+        })?;
+    output.push_str(&format!("    let __agentlang_result = {result};\n"));
+    emit_postconditions(module, signature, output)?;
+    output.push_str("    __agentlang_result\n}\n\n");
+    Ok(())
+}
+
+fn emit_preconditions(
+    module: &Module,
+    signature: &Signature,
+    output: &mut String,
+) -> Result<(), BackendError> {
+    for clause in module
+        .contracts
+        .iter()
+        .filter(|item| item.owner == signature.name && item.kind == ContractKind::Requires)
+    {
+        let condition = lower_expression(&clause.expression, module, ExpressionContext::Contract)
+            .map_err(|reason| {
+            unsupported_span(
+                module,
+                &signature.name,
+                &reason,
+                Some(clause.source_span.clone()),
+            )
+        })?;
+        output.push_str(&format!(
+            "    assert!({condition}, \"AgentLang precondition failed: {}::{}\");\n",
+            module.name, signature.name
+        ));
+    }
+    Ok(())
+}
+
+fn emit_postconditions(
+    module: &Module,
+    signature: &Signature,
+    output: &mut String,
+) -> Result<(), BackendError> {
+    for clause in module
+        .contracts
+        .iter()
+        .filter(|item| item.owner == signature.name && item.kind == ContractKind::Ensures)
+    {
+        let condition = lower_expression(&clause.expression, module, ExpressionContext::Contract)
+            .map_err(|reason| {
+            unsupported_span(
+                module,
+                &signature.name,
+                &reason,
+                Some(clause.source_span.clone()),
+            )
+        })?;
+        output.push_str(&format!(
+            "    assert!({condition}, \"AgentLang postcondition failed: {}::{}\");\n",
+            module.name, signature.name
+        ));
+    }
+    Ok(())
+}
+
+fn emit_node(
+    module: &Module,
+    signature: &Signature,
+    node: &GraphNode,
+    output: &mut String,
+    source_map: &mut Vec<SourceMapEntry>,
+) -> Result<(), BackendError> {
+    let expression = lower_call(module, &node.callee, &node.argument_values).map_err(|reason| {
+        unsupported_span(
+            module,
+            &signature.name,
+            &reason,
+            Some(node.source_span.clone()),
+        )
+    })?;
+    let generated_line = output.lines().count() + 2;
+    output.push_str(&format!(
+        "    // agentlang:{}::{}::{}\n",
+        module.name, signature.name, node.id
+    ));
+    output.push_str(&format!(
+        "    let {} = {expression};\n",
+        rust_ident(&node.id)
+    ));
+    source_map.push(SourceMapEntry {
+        generated_line,
+        module: module.name.clone(),
+        function: signature.name.clone(),
+        node_id: node.id.clone(),
+        source_path: module.path.clone(),
+        source_span: node.source_span.clone(),
+    });
+    Ok(())
+}
+
+fn ordered_nodes(body: &FunctionBody) -> Result<Vec<&GraphNode>, String> {
+    let ids = body
+        .nodes
+        .iter()
+        .map(|node| node.id.as_str())
+        .collect::<BTreeSet<_>>();
+    let mut emitted = BTreeSet::new();
+    let mut pending = body.nodes.iter().collect::<Vec<_>>();
+    let mut ordered = Vec::with_capacity(pending.len());
+    while !pending.is_empty() {
+        let next = pending.iter().position(|node| {
+            node_dependencies(node, &ids)
+                .iter()
+                .all(|dependency| emitted.contains(dependency))
+        });
+        let Some(index) = next else {
+            return Err("node dependencies do not admit a topological order".into());
+        };
+        let node = pending.remove(index);
+        emitted.insert(node.id.as_str());
+        ordered.push(node);
+    }
+    Ok(ordered)
+}
+
+fn node_dependencies<'a>(node: &'a GraphNode, node_ids: &BTreeSet<&'a str>) -> BTreeSet<&'a str> {
+    let mut dependencies = node
+        .after
+        .iter()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    for reference in &node.arguments {
+        if let Some(id) = reference.strip_prefix('@')
+            && let Some(id) = node_ids.get(id)
+        {
+            dependencies.insert(*id);
+        }
+    }
+    dependencies
+}
+
+fn lower_call(module: &Module, callee: &str, arguments: &[String]) -> Result<String, String> {
+    let lowered = arguments
+        .iter()
+        .map(|argument| lower_expression(argument, module, ExpressionContext::Body))
+        .collect::<Result<Vec<_>, _>>()?;
+    if callee.starts_with("core::") {
+        return lower_core_call(callee, &lowered);
+    }
+    if let Some(fields) = module.records.get(callee) {
+        if fields.len() != lowered.len() {
+            return Err(format!(
+                "record constructor {callee} has the wrong argument count"
+            ));
+        }
+        let fields = fields
+            .iter()
+            .zip(lowered)
+            .map(|((name, _), argument)| format!("{}: {argument}", rust_ident(name)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Ok(format!("{} {{ {fields} }}", rust_ident(callee)));
+    }
+    if module
+        .functions
+        .iter()
+        .any(|function| function.name == callee)
+    {
+        return Ok(format!("{}({})", rust_ident(callee), lowered.join(", ")));
+    }
+    Err(format!(
+        "call target {callee:?} is not in the supported compute subset"
+    ))
+}
+
+fn lower_core_call(callee: &str, arguments: &[String]) -> Result<String, String> {
+    let binary = match callee {
+        "core::gt" => Some(">"),
+        "core::ge" => Some(">="),
+        "core::lt" => Some("<"),
+        "core::le" => Some("<="),
+        "core::eq" => Some("=="),
+        "core::and" => Some("&&"),
+        "core::or" => Some("||"),
+        "core::implies" => Some("||"),
+        _ => None,
+    };
+    if let Some(operator) = binary {
+        return binary_expression(callee, arguments, operator);
+    }
+    match callee {
+        "core::not" => unary_expression(callee, arguments, "!"),
+        "core::add" => checked_binary(callee, arguments, "checked_add", "addition"),
+        "core::sub" => checked_binary(callee, arguments, "checked_sub", "subtraction"),
+        "core::mul" => checked_binary(callee, arguments, "checked_mul", "multiplication"),
+        "core::rem" => checked_binary(callee, arguments, "checked_rem", "remainder"),
+        "core::choose" => choose_expression(arguments),
+        "core::iterate_while" => iterate_while_expression(arguments),
+        _ => Err(format!("unsupported core operation {callee}")),
+    }
+}
+
+fn binary_expression(callee: &str, arguments: &[String], operator: &str) -> Result<String, String> {
+    require_argument_count(callee, arguments, 2)?;
+    if callee == "core::implies" {
+        Ok(format!("!({}) || ({})", arguments[0], arguments[1]))
+    } else {
+        Ok(format!("({}) {operator} ({})", arguments[0], arguments[1]))
+    }
+}
+
+fn unary_expression(callee: &str, arguments: &[String], operator: &str) -> Result<String, String> {
+    require_argument_count(callee, arguments, 1)?;
+    Ok(format!("{operator}({})", arguments[0]))
+}
+
+fn checked_binary(
+    callee: &str,
+    arguments: &[String],
+    method: &str,
+    operation: &str,
+) -> Result<String, String> {
+    require_argument_count(callee, arguments, 2)?;
+    Ok(format!(
+        "({}).{method}({}).expect(\"AgentLang checked {operation} failed\")",
+        arguments[0], arguments[1]
+    ))
+}
+
+fn choose_expression(arguments: &[String]) -> Result<String, String> {
+    require_argument_count("core::choose", arguments, 4)?;
+    Ok(format!(
+        "if {} {{ {}({}) }} else {{ {}({}) }}",
+        arguments[0], arguments[2], arguments[1], arguments[3], arguments[1]
+    ))
+}
+
+fn iterate_while_expression(arguments: &[String]) -> Result<String, String> {
+    require_argument_count("core::iterate_while", arguments, 3)?;
+    Ok(format!(
+        "iterate_while({}, {}, {})",
+        arguments[0], arguments[1], arguments[2]
+    ))
+}
+
+fn require_argument_count(
+    callee: &str,
+    arguments: &[String],
+    expected: usize,
+) -> Result<(), String> {
+    if arguments.len() == expected {
+        Ok(())
+    } else {
+        Err(format!(
+            "{callee} expects {expected} arguments, received {}",
+            arguments.len()
+        ))
+    }
+}
+
+fn lower_expression(
+    source: &str,
+    module: &Module,
+    context: ExpressionContext,
+) -> Result<String, String> {
+    let expression = trim_outer_parentheses(source.trim());
+    if let Some((callee, arguments)) = call_expression(expression) {
+        let arguments = split_arguments(arguments)
+            .into_iter()
+            .map(|argument| lower_expression(argument, module, context))
+            .collect::<Result<Vec<_>, _>>()?;
+        if callee.starts_with("core::") {
+            return lower_core_call(callee, &arguments);
+        }
+        if module.records.contains_key(callee) {
+            return lower_call(
+                module,
+                callee,
+                &split_arguments(expression_arguments(expression))
+                    .iter()
+                    .map(|part| part.to_string())
+                    .collect::<Vec<_>>(),
+            );
+        }
+        if module
+            .functions
+            .iter()
+            .any(|function| function.name == callee)
+        {
+            return Ok(format!("{}({})", rust_ident(callee), arguments.join(", ")));
+        }
+        return Err(format!("unsupported expression call {callee}"));
+    }
+    lower_value(expression, context)
+}
+
+fn expression_arguments(expression: &str) -> &str {
+    let open = expression.find('(').unwrap_or(expression.len());
+    expression
+        .get(open + 1..expression.len().saturating_sub(1))
+        .unwrap_or("")
+}
+
+fn call_expression(expression: &str) -> Option<(&str, &str)> {
+    let open = expression.find('(')?;
+    if !expression.ends_with(')') || open == 0 {
+        return None;
+    }
+    Some((
+        expression[..open].trim(),
+        &expression[open + 1..expression.len() - 1],
+    ))
+}
+
+fn split_arguments(source: &str) -> Vec<&str> {
+    let mut segments = Vec::new();
+    let mut depth = 0_usize;
+    let mut start = 0;
+    for (index, character) in source.char_indices() {
+        match character {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                segments.push(source[start..index].trim());
+                start = index + character.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    if start < source.len() {
+        segments.push(source[start..].trim());
+    }
+    segments
+}
+
+fn trim_outer_parentheses(mut expression: &str) -> &str {
+    while expression.starts_with('(') && expression.ends_with(')') {
+        expression = expression[1..expression.len() - 1].trim();
+    }
+    expression
+}
+
+fn lower_value(expression: &str, context: ExpressionContext) -> Result<String, String> {
+    let value = expression.trim().trim_start_matches('&');
+    if let Some(reference) = value.strip_prefix('@') {
+        return Ok(reference
+            .split('.')
+            .map(rust_ident)
+            .collect::<Vec<_>>()
+            .join("."));
+    }
+    if matches!(context, ExpressionContext::Contract) {
+        if value == "result" {
+            return Ok("__agentlang_result".into());
+        }
+        if let Some(field_path) = value.strip_prefix("result.") {
+            return Ok(format!(
+                "__agentlang_result.{}",
+                field_path
+                    .split('.')
+                    .map(rust_ident)
+                    .collect::<Vec<_>>()
+                    .join(".")
+            ));
+        }
+    }
+    if value == "true" || value == "false" || value.ends_with("u64") {
+        return Ok(value.into());
+    }
+    if is_rust_path(value) {
+        return Ok(value
+            .split("::")
+            .map(|segment| {
+                segment
+                    .split('.')
+                    .map(rust_ident)
+                    .collect::<Vec<_>>()
+                    .join(".")
+            })
+            .collect::<Vec<_>>()
+            .join("::"));
+    }
+    Err(format!("unsupported value expression {expression:?}"))
+}
+
+fn is_rust_path(value: &str) -> bool {
+    !value.is_empty()
+        && value.split('.').all(|segment| {
+            !segment.is_empty()
+                && segment
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric() || character == '_')
+        })
+}
+
+fn rust_type(module: &Module, type_name: &str) -> Result<String, String> {
+    match type_name {
+        "U64" => Ok("u64".into()),
+        "Bool" => Ok("bool".into()),
+        "Unit" => Ok("()".into()),
+        other if module.records.contains_key(other) => Ok(rust_ident(other)),
+        "Nat" => Err("unbounded Nat representation is not implemented".into()),
+        other => Err(format!(
+            "type {other:?} is not in the supported compute subset"
+        )),
+    }
+}
+
+fn rust_ident(name: &str) -> String {
+    match name {
+        "as" | "async" | "await" | "break" | "const" | "continue" | "crate" | "dyn" | "else"
+        | "enum" | "extern" | "false" | "final" | "fn" | "for" | "if" | "impl" | "in" | "let"
+        | "loop" | "match" | "mod" | "move" | "mut" | "pub" | "ref" | "return" | "self"
+        | "static" | "struct" | "super" | "trait" | "true" | "type" | "unsafe" | "use"
+        | "where" | "while" | "yield" => {
+            format!("r#{name}")
+        }
+        _ => name.to_owned(),
+    }
+}
+
+fn unsupported_signature(module: &Module, function: &str, reason: &str) -> BackendError {
+    let span = module
+        .functions
+        .iter()
+        .chain(&module.external)
+        .find(|signature| signature.name == function)
+        .map(|signature| signature.source_span.clone());
+    unsupported_span(module, function, reason, span)
+}
+
+fn unsupported_body(module: &Module, body: &FunctionBody, reason: &str) -> BackendError {
+    unsupported_span(
+        module,
+        &body.function,
+        reason,
+        Some(body.source_span.clone()),
+    )
+}
+
+fn unsupported_span(
+    module: &Module,
+    function: &str,
+    reason: &str,
+    span: Option<SourceSpan>,
+) -> BackendError {
+    BackendError::Unsupported {
+        target: format!("{}::{function}", module.name),
+        reason: reason.to_owned(),
+        span,
+    }
+}
+
+fn generated_manifest() -> String {
+    "[package]\nname = \"agentlang-generated\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\npath = \"src/lib.rs\"\n".into()
+}

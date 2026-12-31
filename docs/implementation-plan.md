@@ -174,6 +174,8 @@ why = "После удаления пробелов сообщение може�
 
 **Gate:** `crates/al-rust/tests/pure.rs`. Build and execute both debug and release artifacts. Compare GCD against an independent oracle including zero inputs. Test empty lists, equal maxima and the largest `U64`. Confirm `Nat` does not wrap. Capture generated source, executable results and mapped negative diagnostics, not just `cargo check` output.
 
+**Verified implementation slice (not Task 7 completion):** `al-rust` now lowers the single-module `euclid::gcd` graph and `peak::local_larger` (`core::choose`) into a separate Cargo project. The generated GCD runs in debug and release against boundary cases plus an independent 0–63 oracle; the generated source map resolves `euclid::gcd::final` to its emitted line. `Nat` is rejected with an `.al` source location rather than narrowed. Cross-module lowering, lists and `fold`/`filter`/`len`, unbounded `Nat` execution, enums/results, provider wiring, compiler-diagnostic remapping and CLI integration remain open, so the Task 7 gate is not yet met.
+
 ### Task 8: Link external operations without coupling the source to Rust
 
 - [ ] Generate the native entry point, marshalling, provider wiring and runtime initialization entirely in the backend. Accept native dependencies only from the approved, versioned provider catalog, never from an application path. Record the provenance of every executable input. Review each provider for domain independence: it must work unchanged for an unrelated application. Reject a guestbook-specific Rust adapter even if it is packaged separately.

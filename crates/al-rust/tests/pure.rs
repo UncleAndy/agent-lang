@@ -1,0 +1,178 @@
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::Path;
+use std::process::Command;
+
+use al_rust::compile_project;
+
+#[test]
+fn unbounded_nat_is_rejected_with_a_source_location() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source = temporary.path().join("numbers.al");
+    fs::write(
+        &source,
+        r#"agentlang 0.1;
+module numbers;
+fn identity(value: Nat) -> Nat !pure {
+    return value;
+}
+"#,
+    )
+    .expect("write AgentLang source");
+
+    let error = compile_project(&source, "numbers::identity")
+        .expect_err("unbounded Nat must not be lowered to a bounded Rust integer");
+    let diagnostic = error.to_string();
+    assert!(diagnostic.contains("unbounded Nat representation is not implemented"));
+    assert!(
+        diagnostic.contains("at 3:"),
+        "missing source location: {diagnostic}"
+    );
+}
+
+#[test]
+fn peak_local_larger_lowers_choose_and_runs_in_generated_rust() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1/examples/peak.al");
+    let generated =
+        compile_project(&source, "peak::local_larger").expect("lower checked peak graph");
+    let temporary = tempfile::tempdir().expect("create temporary generated project");
+    generated
+        .write_to(temporary.path())
+        .expect("write generated Cargo project");
+
+    let lib_path = temporary.path().join("src/lib.rs");
+    let mut lib = OpenOptions::new()
+        .append(true)
+        .open(&lib_path)
+        .expect("open generated library for acceptance tests");
+    writeln!(
+        lib,
+        r#"
+#[cfg(test)]
+mod generated_acceptance {{
+    use super::local_larger;
+
+    #[test]
+    fn maximum_preserves_left_and_right_and_equal_values() {{
+        assert_eq!(local_larger(8, 3), 8);
+        assert_eq!(local_larger(3, 8), 8);
+        assert_eq!(local_larger(5, 5), 5);
+        assert_eq!(local_larger(u64::MAX, 2), u64::MAX);
+    }}
+}}
+"#
+    )
+    .expect("append generated acceptance tests");
+
+    let output = Command::new("cargo")
+        .arg("test")
+        .arg("--offline")
+        .arg("--manifest-path")
+        .arg(temporary.path().join("Cargo.toml"))
+        .env("CARGO_TARGET_DIR", temporary.path().join("cargo-target"))
+        .output()
+        .expect("run generated Cargo project");
+    assert!(
+        output.status.success(),
+        "generated project failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn euclid_gcd_generates_and_executes_as_a_separate_rust_project() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1/examples/euclid.al");
+    let generated = compile_project(&source, "euclid::gcd").expect("lower checked euclid graph");
+    let temporary = tempfile::tempdir().expect("create temporary generated project");
+    generated
+        .write_to(temporary.path())
+        .expect("write generated Cargo project");
+
+    let lib_path = temporary.path().join("src/lib.rs");
+    let mut lib = OpenOptions::new()
+        .append(true)
+        .open(&lib_path)
+        .expect("open generated library for acceptance tests");
+    writeln!(
+        lib,
+        r#"
+#[cfg(test)]
+mod generated_acceptance {{
+    use super::gcd;
+
+    fn reference_gcd(mut a: u64, mut b: u64) -> u64 {{
+        while b != 0 {{
+            (a, b) = (b, a % b);
+        }}
+        a
+    }}
+
+    #[test]
+    fn gcd_matches_boundary_and_regular_cases() {{
+        assert_eq!(gcd(0, 0), 0);
+        assert_eq!(gcd(0, 7), 7);
+        assert_eq!(gcd(7, 0), 7);
+        assert_eq!(gcd(48, 18), 6);
+        assert_eq!(gcd(u64::MAX, 1), 1);
+        for a in 0..64 {{
+            for b in 0..64 {{
+                assert_eq!(gcd(a, b), reference_gcd(a, b), "gcd({{a}}, {{b}})");
+            }}
+        }}
+    }}
+}}
+"#
+    )
+    .expect("append generated acceptance tests");
+
+    for profile in ["debug", "release"] {
+        let mut command = Command::new("cargo");
+        command
+            .arg("test")
+            .arg("--offline")
+            .arg("--manifest-path")
+            .arg(temporary.path().join("Cargo.toml"))
+            .env("CARGO_TARGET_DIR", temporary.path().join(profile));
+        if profile == "release" {
+            command.arg("--release");
+        }
+        let output = command.output().expect("run generated Cargo project");
+        assert!(
+            output.status.success(),
+            "generated {profile} project failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    assert!(lib_path.is_file());
+    let generated_source = fs::read_to_string(&lib_path).expect("read generated Rust source");
+    let source_map: serde_json::Value = serde_json::from_slice(
+        &fs::read(temporary.path().join("agentlang-source-map.json"))
+            .expect("read generated source map"),
+    )
+    .expect("parse generated source map");
+    let final_node = source_map["entries"]
+        .as_array()
+        .expect("source map entries are an array")
+        .iter()
+        .find(|entry| {
+            entry["module"] == "euclid" && entry["function"] == "gcd" && entry["node_id"] == "final"
+        })
+        .expect("source map contains the final graph node");
+    let mapped_line = final_node["generated_line"]
+        .as_u64()
+        .expect("generated line is an integer") as usize;
+    assert!(
+        generated_source
+            .lines()
+            .nth(mapped_line - 1)
+            .expect("mapped line exists")
+            .contains("let r#final")
+    );
+    assert!(
+        fs::read_to_string(temporary.path().join("Cargo.toml"))
+            .expect("read generated manifest")
+            .contains("agentlang-generated")
+    );
+}

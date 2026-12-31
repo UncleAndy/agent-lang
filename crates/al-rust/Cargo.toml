@@ -1,0 +1,13 @@
+[package]
+name = "al-rust"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+al-core = { path = "../al-core" }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

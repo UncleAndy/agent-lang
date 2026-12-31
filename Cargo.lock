@@ -36,6 +36,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "al-rust"
+version = "0.1.0"
+dependencies = [
+ "al-core",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "al-view"
 version = "0.1.0"
 dependencies = [
