@@ -560,20 +560,14 @@ fn ensure_supported_cross_module_types(
             BackendError::EntryNotFound(format!("{}::{}", address.module_path, address.function))
         })?;
         let signature = find_signature(module, address)?;
-        if let Some(type_name) = signature
+        if signature
             .arg_types
             .iter()
             .chain(std::iter::once(&signature.returns))
-            .find(|type_name| !is_supported_scalar_type(type_name))
+            .any(|type_name| {
+                !is_supported_scalar_type(type_name) && enum_type_name(module, type_name).is_none()
+            })
         {
-            if let Some(enum_name) = enum_type_name(module, type_name) {
-                return Err(unsupported_span(
-                    module,
-                    &signature.name,
-                    "cross-module enum lowering is not implemented in this backend slice",
-                    module.type_spans.get(enum_name).cloned(),
-                ));
-            }
             return Err(unsupported_signature(
                 module,
                 &signature.name,
@@ -588,18 +582,6 @@ fn ensure_supported_cross_module_types(
                 || (!is_supported_scalar_type(&node.result_type)
                     && node_enum_type(module, node).is_none())
         }) {
-            if let Some(enum_name) = node_enum_type(module, node) {
-                return Err(unsupported_span(
-                    module,
-                    &signature.name,
-                    "cross-module enum lowering is not implemented in this backend slice",
-                    module
-                        .type_spans
-                        .get(enum_name)
-                        .cloned()
-                        .or_else(|| Some(node.source_span.clone())),
-                ));
-            }
             return Err(unsupported_span(
                 module,
                 &signature.name,

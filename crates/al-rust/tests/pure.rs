@@ -872,34 +872,93 @@ mod generated_acceptance {{
 }
 
 #[test]
-fn cross_module_enum_values_remain_rejected_with_a_located_backend_error() {
+fn cross_module_enum_values_execute_in_debug_and_release() {
     let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
     let source_dir = temporary.path().join("src");
     fs::create_dir(&source_dir).expect("create AgentLang source directory");
     fs::write(
         temporary.path().join("AgentLang.toml"),
-        "[project]\nlanguage = \"0.1\"\nsources = [\"src\"]\n",
+        r#"[project]
+language = "0.1"
+sources = ["src"]
+"#,
     )
     .expect("write project manifest");
     fs::write(
         source_dir.join("math.al"),
-        "agentlang 0.1;\nmodule math;\nenum Status { Ready, Failed }\nfn status() -> Status !pure {\n    @value: Status = Status::Ready();\n    return @value;\n}\n",
+        r#"agentlang 0.1;
+module math;
+enum Status { Ready, Failed }
+fn read_status() -> Status !pure {
+    @value: Status = Status::Ready();
+    return @value;
+}
+fn is_ready(value: Status) -> Bool !pure {
+    @expected: Status = Status::Ready();
+    @ready: Bool = core::eq(value, @expected);
+    return @ready;
+}
+"#,
     )
     .expect("write dependency enum module");
     fs::write(
         source_dir.join("app.al"),
-        "agentlang 0.1;\nmodule app;\nfn run() -> Bool !pure {\n    @value: math::Status = math::status();\n    return true;\n}\n",
+        r#"agentlang 0.1;
+module app;
+fn run() -> Bool !pure {
+    @status: math::Status = math::read_status();
+    @ready: Bool = math::is_ready(@status);
+    return @ready;
+}
+"#,
     )
     .expect("write entry module");
 
-    let error = compile_project(temporary.path(), "app::run")
-        .expect_err("reject an enum value crossing a module boundary");
-    match error {
-        al_rust::BackendError::Unsupported { reason, span, .. } => {
-            assert!(reason.contains("cross-module enum lowering"), "{reason}");
-            assert_eq!(span.expect("enum declaration location").line_start, 3);
+    let generated = compile_project(temporary.path(), "app::run")
+        .expect("lower enum values passed through cross-module calls");
+    generated
+        .write_to(temporary.path())
+        .expect("write generated Cargo project");
+
+    let lib_path = temporary.path().join("src/lib.rs");
+    let mut lib = OpenOptions::new()
+        .append(true)
+        .open(&lib_path)
+        .expect("open generated library for acceptance test");
+    writeln!(
+        lib,
+        r#"
+#[cfg(test)]
+mod generated_acceptance {{
+    use super::run;
+
+    #[test]
+    fn enum_value_crosses_module_boundaries() {{
+        assert!(run());
+    }}
+}}
+"#
+    )
+    .expect("append generated enum boundary acceptance test");
+
+    for profile in ["debug", "release"] {
+        let mut command = Command::new("cargo");
+        command
+            .arg("test")
+            .arg("--offline")
+            .arg("--manifest-path")
+            .arg(temporary.path().join("Cargo.toml"))
+            .env("CARGO_TARGET_DIR", temporary.path().join(profile));
+        if profile == "release" {
+            command.arg("--release");
         }
-        other => panic!("expected a located unsupported-enum diagnostic, got {other:?}"),
+        let output = command.output().expect("run generated Cargo project");
+        assert!(
+            output.status.success(),
+            "generated cross-module enum {profile} project failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }
 
