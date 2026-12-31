@@ -1175,3 +1175,82 @@ mod generated_acceptance {{
         );
     }
 }
+
+#[test]
+fn checked_arithmetic_returns_result_on_boundary_cases_in_debug_and_release() {
+    let temporary = tempfile::tempdir().expect("create temporary test root");
+    let cases = [
+        ("checked_add", "u64::MAX, 1", "4, 6", "10"),
+        ("checked_sub", "1, 2", "8, 3", "5"),
+        ("checked_mul", "u64::MAX, 2", "6, 7", "42"),
+    ];
+
+    for (operation, failure_args, success_args, expected) in cases {
+        let project = temporary.path().join(operation);
+        let source_dir = project.join("src");
+        fs::create_dir_all(&source_dir).expect("create AgentLang source directory");
+        fs::write(
+            project.join("AgentLang.toml"),
+            "[project]\nlanguage = \"0.1\"\nsources = [\"src\"]\n",
+        )
+        .expect("write project manifest");
+        fs::write(
+            source_dir.join("arithmetic.al"),
+            format!(
+                "agentlang 0.1;\nmodule arithmetic;\nfn run(left: U64, right: U64) -> Result<U64, Unit> !pure {{\n    @checked: Result<U64, Unit> = core::{operation}(left, right);\n    return @checked;\n}}\n"
+            ),
+        )
+        .expect("write checked arithmetic source");
+        let generated = compile_project(&project, "arithmetic::run")
+            .expect("lower checked arithmetic as a Result");
+        generated
+            .write_to(&project)
+            .expect("write generated Cargo project");
+
+        let lib_path = project.join("src/lib.rs");
+        let mut lib = OpenOptions::new()
+            .append(true)
+            .open(&lib_path)
+            .expect("open generated library for acceptance tests");
+        let acceptance = format!(
+            r#"
+#[cfg(test)]
+mod generated_acceptance {{
+    use super::run;
+
+    #[test]
+    fn overflow_or_underflow_is_returned_as_err() {{
+        assert_eq!(run({failure_args}), Err(()));
+    }}
+
+    #[test]
+    fn valid_arithmetic_returns_the_exact_value() {{
+        assert_eq!(run({success_args}), Ok({expected}));
+    }}
+}}
+"#
+        );
+        lib.write_all(acceptance.as_bytes())
+            .expect("append generated arithmetic acceptance tests");
+
+        for profile in ["debug", "release"] {
+            let mut command = Command::new("cargo");
+            command
+                .arg("test")
+                .arg("--offline")
+                .arg("--manifest-path")
+                .arg(project.join("Cargo.toml"))
+                .env("CARGO_TARGET_DIR", project.join(profile));
+            if profile == "release" {
+                command.arg("--release");
+            }
+            let output = command.output().expect("run generated Cargo project");
+            assert!(
+                output.status.success(),
+                "generated {operation} {profile} project failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+}

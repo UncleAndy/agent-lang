@@ -1057,6 +1057,9 @@ fn lower_core_call(callee: &str, arguments: &[String]) -> Result<String, String>
         "core::sub" => checked_binary(callee, arguments, "checked_sub", "subtraction"),
         "core::mul" => checked_binary(callee, arguments, "checked_mul", "multiplication"),
         "core::rem" => checked_binary(callee, arguments, "checked_rem", "remainder"),
+        "core::checked_add" => checked_result_binary(callee, arguments, "checked_add"),
+        "core::checked_sub" => checked_result_binary(callee, arguments, "checked_sub"),
+        "core::checked_mul" => checked_result_binary(callee, arguments, "checked_mul"),
         "core::fold" => fold_expression(arguments),
         "core::filter" => filter_expression(arguments),
         "core::len" => len_expression(arguments),
@@ -1100,6 +1103,18 @@ fn checked_binary(
     require_argument_count(callee, arguments, 2)?;
     Ok(format!(
         "({}).{method}({}).expect(\"AgentLang checked {operation} failed\")",
+        arguments[0], arguments[1]
+    ))
+}
+
+fn checked_result_binary(
+    callee: &str,
+    arguments: &[String],
+    method: &str,
+) -> Result<String, String> {
+    require_argument_count(callee, arguments, 2)?;
+    Ok(format!(
+        "({}).{method}({}).ok_or(())",
         arguments[0], arguments[1]
     ))
 }
