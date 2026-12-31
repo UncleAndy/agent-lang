@@ -282,6 +282,33 @@ fn flow_projection_draws_visible_directed_edges_between_nodes() {
 }
 
 #[test]
+fn every_diagram_owns_its_detail_mode_and_edges_are_not_hidden_by_nodes() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
+    let project = load_project(&root).unwrap();
+    let html = render_project(&project, &load_notes(&project).unwrap());
+
+    assert!(html.contains("<section class=\"project-overview\" data-graph-mode=\"prose\""));
+    assert!(html.contains(
+        "<div class=\"graph-diagram\" data-graph-mode=\"prose\" data-diagram-projection=\"flow\">"
+    ));
+    assert!(html.contains(
+        "<div class=\"graph-diagram\" data-graph-mode=\"prose\" data-diagram-projection=\"data\">"
+    ));
+    assert!(html.contains("data-set-mode=\"details\""));
+    let global_nav = html
+        .split("<nav aria-label=\"Управление графом\">")
+        .nth(1)
+        .unwrap()
+        .split("</nav>")
+        .next()
+        .unwrap();
+    assert!(!global_nav.contains("data-set-mode"));
+    assert!(html.contains("[data-graph-mode=\"details\"] .technical{display:block}"));
+    assert!(html.contains(".graph-links{position:absolute;z-index:2"));
+    assert!(!html.contains("min-width:840px"));
+}
+
+#[test]
 fn project_overview_explains_what_the_application_does() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/split-alerts");
     let project = load_project(&root).unwrap();
@@ -768,7 +795,7 @@ fn node_selection_opens_a_mode_aware_accessible_inspector() {
     assert!(html.contains("id=\"inspector-rationale\""));
     assert!(html.contains("id=\"inspector-technical\" class=\"technical\" hidden"));
     assert!(html.contains("data-select-node=\"alerts::count_high::kept\""));
-    assert!(html.contains("document.body.dataset.mode!=='details'"));
+    assert!(html.contains("inspectorDiagram()?.dataset.graphMode!=='details'"));
     assert!(html.contains("class=\"node-select\" type=\"button\""));
 }
 

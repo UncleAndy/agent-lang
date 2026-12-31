@@ -738,6 +738,21 @@ fn graph_edge_html(
     );
 }
 
+fn diagram_mode_controls_html(html: &mut String) {
+    html.push_str("<div class=\"diagram-mode-controls\" role=\"group\" aria-label=\"Детализация этой блок-схемы\">");
+    for (mode, title) in [
+        ("prose", "Только пояснения"),
+        ("details", "Пояснения, код и детали"),
+    ] {
+        let pressed = mode == "prose";
+        let _ = write!(
+            html,
+            "<button type=\"button\" data-set-mode=\"{mode}\" aria-pressed=\"{pressed}\">{title}</button>"
+        );
+    }
+    html.push_str("</div>");
+}
+
 fn input_node_html(
     html: &mut String,
     module: &Module,
@@ -1037,7 +1052,9 @@ fn project_overview_html(
 }
 
 fn project_overview_header(html: &mut String) {
-    html.push_str("<section class=\"project-overview\" aria-labelledby=\"project-overview-heading\"><h2 id=\"project-overview-heading\">Проектная карта вызовов</h2><p>Нажмите функцию, чтобы открыть её блок-схему. Внутри схемы можно переходить к вызываемым функциям и обработчикам.</p><div class=\"graph-viewport\" data-layout-stage=\"overview\" role=\"region\" aria-label=\"Глобальная карта вызовов проекта\"><ol class=\"project-overview-graph\">");
+    html.push_str("<section class=\"project-overview\" data-graph-mode=\"prose\" aria-labelledby=\"project-overview-heading\"><h2 id=\"project-overview-heading\">Проектная карта вызовов</h2><p>Нажмите функцию, чтобы открыть её блок-схему. Внутри схемы можно переходить к вызываемым функциям и обработчикам.</p>");
+    diagram_mode_controls_html(html);
+    html.push_str("<div class=\"graph-viewport\" data-layout-stage=\"overview\" role=\"region\" aria-label=\"Глобальная карта вызовов проекта\"><ol class=\"project-overview-graph\">");
 }
 
 fn project_overview_edges_html(
@@ -1234,10 +1251,12 @@ fn function_html(
             let description = escaped(&external_operation_description(signature));
             let _ = write!(
                 html,
-                "<p class=\"external-contract prose\">{description}</p><p class=\"technical provider-status\">Provider binding is not present in the graph snapshot.</p>"
+                "<p class=\"external-contract prose\">{description}</p><p class=\"external-contract prose provider-status\">Реализация этой операции находится вне проекта; подключённый поставщик не указан.</p>"
             );
         }
         if let Some(body) = module.bodies.iter().find(|body| body.function == *name) {
+            html.push_str("<div class=\"graph-diagram\" data-graph-mode=\"prose\" data-diagram-projection=\"flow\">");
+            diagram_mode_controls_html(html);
             html.push_str("<div class=\"graph-viewport\" data-layout-stage=\"flow\" role=\"region\" aria-label=\"Execution flow graph\"><ol class=\"flow\">");
             graph_edges_html(html, snapshot, &address, "flow");
             input_node_html(html, module, name, signature, context.layout, "flow");
@@ -1251,7 +1270,13 @@ fn function_html(
                 body.nodes.len() + index_offset,
                 "flow",
             );
-            html.push_str("</ol></div><div class=\"data\"><p>Потоки данных и зависимости</p><div class=\"graph-viewport\" data-layout-stage=\"data\" role=\"region\" aria-label=\"Dataflow graph\"><ol class=\"data-stage\">");
+            html.push_str("</ol></div>");
+            edges_html(html, snapshot, &address);
+            execution_details_html(html, snapshot, &address);
+            callback_slots_html(html, snapshot, &address);
+            html.push_str("</div><div class=\"data\"><div class=\"graph-diagram\" data-graph-mode=\"prose\" data-diagram-projection=\"data\">");
+            diagram_mode_controls_html(html);
+            html.push_str("<p>Потоки данных и зависимости</p><div class=\"graph-viewport\" data-layout-stage=\"data\" role=\"region\" aria-label=\"Dataflow graph\"><ol class=\"data-stage\">");
             graph_edges_html(html, snapshot, &address, "data");
             input_node_html(html, module, name, signature, context.layout, "data");
             for (index, node) in ordered_nodes(body).into_iter().enumerate() {
@@ -1309,12 +1334,14 @@ fn function_html(
                 "data",
             );
             html.push_str("</ol></div>");
-            edges_html(html, snapshot, &address);
-            execution_details_html(html, snapshot, &address);
-            html.push_str("</div>");
+            function_ports_html(html, snapshot, &address);
+            html.push_str("</div></div>");
+        } else {
+            html.push_str("<div class=\"data\"><div class=\"graph-diagram\" data-graph-mode=\"prose\" data-diagram-projection=\"data\">");
+            diagram_mode_controls_html(html);
+            function_ports_html(html, snapshot, &address);
+            html.push_str("</div></div>");
         }
-        callback_slots_html(html, snapshot, &address);
-        function_ports_html(html, snapshot, &address);
         html.push_str("</details>");
     }
 }
@@ -1348,9 +1375,9 @@ pub fn render_with_layout(
 body{max-width:1080px;margin:auto;padding:2rem}h1{margin:0 0 .3rem}header p{color:#aeb8c8}
 nav{display:flex;gap:.6rem;flex-wrap:wrap;margin:1.5rem 0}button{background:#273449;color:inherit;border:1px solid #62748e;border-radius:.5rem;padding:.55rem .9rem;cursor:pointer}
 button[aria-pressed=true]{border-color:#8fdcd7;background:#22545c}button.outline-target{display:block;width:100%;text-align:left;font:inherit}button.outline-target:focus-visible{outline:2px solid #8fdcd7;outline-offset:2px}button.node-select{display:block;text-align:left;font:inherit;background:transparent;border:0;padding:0;color:inherit}button.node-select:focus-visible,button.node-move:focus-visible{outline:2px solid #8fdcd7;outline-offset:3px}button.node-move{float:right;padding:.1rem .4rem;line-height:1.25;touch-action:none;cursor:grab}button.node-move:active{cursor:grabbing}label.search{display:flex;align-items:center;gap:.5rem}input[type=search]{background:#101722;color:inherit;border:1px solid #62748e;border-radius:.4rem;padding:.55rem}details{border:1px solid #42516a;border-radius:.65rem;margin:.8rem 0;padding:.8rem 1rem;background:#182438}
-summary{cursor:pointer;font-size:1.15rem;font-weight:650}.function{margin-left:1rem;background:#1e2e41}.node{padding:.7rem;margin:.5rem 0;background:#24344a;border-left:3px solid #8fdcd7;border-radius:.3rem}.graph-viewport{max-width:100%;overflow:auto;border:1px solid #42516a;border-radius:.4rem;margin:.6rem 0}.graph-viewport > ol{box-sizing:border-box;position:relative;min-width:840px;min-height:240px;list-style:none;margin:0;padding:0;transform:scale(var(--graph-zoom,1));transform-origin:top left}.graph-viewport > ol > .graph-node,.graph-viewport > ol > li[data-layout-address]{position:absolute;z-index:1;box-sizing:border-box;left:var(--node-x);top:var(--node-y);width:220px;margin:0;padding:.7rem;background:#24344a;border:1px solid #62748e;border-left:3px solid #8fdcd7;border-radius:.4rem}.graph-links{position:absolute;z-index:0;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}.graph-links marker path{fill:#dce7f4}.graph-edge{fill:none;stroke:#69cfc2;stroke-width:2.5}.graph-edge-completion{stroke:#f4bd54;stroke-dasharray:8 6}.graph-edge-return-barrier{stroke:#98a7bd;stroke-dasharray:3 6}.graph-inputs{border-left-color:#90b8ff!important}.graph-inputs strong{display:block}.graph-legend{margin:.4rem 0;color:#c2cede;font-size:.95rem}#graph-inspector{border:1px solid #62748e;border-radius:.6rem;padding:.7rem 1rem;margin:.8rem 0;background:#182438}#graph-inspector h2{font-size:1rem;margin:.1rem 0 .4rem}.source-inspector{padding:.7rem;background:#101722;border-radius:.4rem;overflow:auto}.source-inspector code{white-space:pre-wrap}.node-kind{display:inline-block;margin:0 0 .35rem;padding:.08rem .45rem;border:1px solid #7f90a8;border-radius:999px;color:#d2dceb;font-size:.68rem;font-weight:700;letter-spacing:.03em}.node-decision{border-radius:2rem!important;border-color:#e8b953!important}.node-branch{border-radius:0!important;border-style:double!important;border-width:3px!important}.node-result{border-radius:1.5rem!important;border-style:dashed!important}.node-collection{border-radius:1rem .2rem 1rem .2rem!important;border-bottom-width:4px!important}.node-external-operation{border-top:4px double #e89975!important;border-bottom:4px double #e89975!important}.node-function-call{box-shadow:inset 5px 0 #8fdcd7}.node-operation{border-left-color:#98a7bd!important}.node-input{border-radius:.2rem 1.2rem .2rem 1.2rem!important}.node-return{border-radius:1.5rem!important;border-color:#98a7bd!important}
-small{display:block;color:#b7c2d2}.unverified{font-size:.7em;color:#ffd08a;margin-left:.5em}.stale{font-size:.7em;color:#ff9a9a;margin-left:.5em}.generated{font-size:.65em;color:#92c6ff;margin-left:.5em;font-weight:500}.project-overview{margin:1rem 0 1.5rem}.project-overview-graph .project-function{min-height:110px}.project-overview-graph .project-entry{border-color:#f4bd54;border-left-color:#f4bd54}.graph-edge-call{stroke:#f4bd54;stroke-width:3}.technical{display:none;color:#9ed7ee;white-space:pre-wrap;overflow-wrap:anywhere}
-body[data-mode="details"] .technical{display:block}body[data-projection="flow"] .data,body[data-projection="data"] .flow{display:none}
+summary{cursor:pointer;font-size:1.15rem;font-weight:650}.function{margin-left:1rem;background:#1e2e41}.node{padding:.7rem;margin:.5rem 0;background:#24344a;border-left:3px solid #8fdcd7;border-radius:.3rem}.graph-viewport{max-width:100%;overflow:auto;border:1px solid #42516a;border-radius:.4rem;margin:.6rem 0}.graph-viewport > ol{box-sizing:border-box;position:relative;min-width:0;min-height:0;list-style:none;margin:0;padding:0;transform:scale(var(--graph-scale,var(--graph-zoom,1)));transform-origin:top left}.graph-viewport > ol > .graph-node,.graph-viewport > ol > li[data-layout-address]{position:absolute;z-index:1;box-sizing:border-box;left:var(--node-x);top:var(--node-y);width:220px;margin:0;padding:.7rem;background:#24344a;border:1px solid #62748e;border-left:3px solid #8fdcd7;border-radius:.4rem}.graph-links{position:absolute;z-index:2;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}.graph-links marker path{fill:#dce7f4}.graph-edge{fill:none;stroke:#69cfc2;stroke-width:2.5}.graph-edge-completion{stroke:#f4bd54;stroke-dasharray:8 6}.graph-edge-return-barrier{stroke:#98a7bd;stroke-dasharray:3 6}.graph-inputs{border-left-color:#90b8ff!important}.graph-inputs strong{display:block}.graph-legend{margin:.4rem 0;color:#c2cede;font-size:.95rem}#graph-inspector{border:1px solid #62748e;border-radius:.6rem;padding:.7rem 1rem;margin:.8rem 0;background:#182438}#graph-inspector h2{font-size:1rem;margin:.1rem 0 .4rem}.source-inspector{padding:.7rem;background:#101722;border-radius:.4rem;overflow:auto}.source-inspector code{white-space:pre-wrap}.node-kind{display:inline-block;margin:0 0 .35rem;padding:.08rem .45rem;border:1px solid #7f90a8;border-radius:999px;color:#d2dceb;font-size:.68rem;font-weight:700;letter-spacing:.03em}.node-decision{border-radius:2rem!important;border-color:#e8b953!important}.node-branch{border-radius:0!important;border-style:double!important;border-width:3px!important}.node-result{border-radius:1.5rem!important;border-style:dashed!important}.node-collection{border-radius:1rem .2rem 1rem .2rem!important;border-bottom-width:4px!important}.node-external-operation{border-top:4px double #e89975!important;border-bottom:4px double #e89975!important}.node-function-call{box-shadow:inset 5px 0 #8fdcd7}.node-operation{border-left-color:#98a7bd!important}.node-input{border-radius:.2rem 1.2rem .2rem 1.2rem!important}.node-return{border-radius:1.5rem!important;border-color:#98a7bd!important}
+small{display:block;color:#b7c2d2}.diagram-mode-controls{display:flex;gap:.45rem;flex-wrap:wrap;margin:.35rem 0}.diagram-mode-controls button{font-size:.85rem;padding:.35rem .6rem}.unverified{font-size:.7em;color:#ffd08a;margin-left:.5em}.stale{font-size:.7em;color:#ff9a9a;margin-left:.5em}.generated{font-size:.65em;color:#92c6ff;margin-left:.5em;font-weight:500}.project-overview{margin:1rem 0 1.5rem}.graph-diagram{margin:.5rem 0}.project-overview-graph .project-function{min-height:110px}.project-overview-graph .project-entry{border-color:#f4bd54;border-left-color:#f4bd54}.graph-edge-call{stroke:#f4bd54;stroke-width:3}.technical{display:none;color:#9ed7ee;white-space:pre-wrap;overflow-wrap:anywhere}
+[data-graph-mode="details"] .technical{display:block}#inspector-technical:not([hidden]){display:block}body[data-projection="flow"] .data,body[data-projection="data"] .flow{display:none}
 code{font:14px/1.5 ui-monospace,monospace}ol{padding-left:1.5rem}#graph-breadcrumbs ol{display:flex;flex-wrap:wrap;gap:.4rem;list-style:none;padding:0;margin:0}#graph-breadcrumbs button{padding:.25rem .5rem}[hidden]{display:none!important}
 </style></head><body data-mode="prose" data-projection="flow" data-graph-zoom="1"><header><h1>Граф AgentLang</h1><p>Сначала показана общая карта вызовов проекта. Нажмите функцию, чтобы открыть её блок-схему; затем переходите к вызываемым функциям и обработчикам.</p></header>
 <nav aria-label="Управление графом"><label class="search">Поиск <input id="graph-search" type="search" aria-label="Поиск по названию или символу"></label>
@@ -1358,8 +1385,6 @@ code{font:14px/1.5 ui-monospace,monospace}ol{padding-left:1.5rem}#graph-breadcru
 <button type="button" id="graph-up" aria-label="Up to containing scope" disabled>Up</button>
 <button type="button" id="graph-back" aria-label="Back" disabled>Back</button>
 <button type="button" id="graph-forward" aria-label="Forward" disabled>Forward</button>
-<button type="button" data-set-mode="prose" aria-pressed="true">Только пояснения</button>
-<button type="button" data-set-mode="details" aria-pressed="false">Пояснения, код и детали</button>
 <button type="button" data-set-projection="flow" aria-pressed="true">Порядок выполнения</button>
 <button type="button" data-set-projection="data" aria-pressed="false">Потоки данных</button>
 <button type="button" id="graph-zoom-out" aria-label="Zoom out">−</button><span id="graph-zoom-value" role="status" aria-live="polite">100%</span><button type="button" id="graph-zoom-in" aria-label="Zoom in">+</button>
@@ -1404,39 +1429,51 @@ code{font:14px/1.5 ui-monospace,monospace}ol{padding-left:1.5rem}#graph-breadcru
         r#"</script><script>
 const initialPresentationLayout=JSON.parse(document.getElementById('presentation-layout').textContent);
 const liveViewer=location.protocol==='http:'&&location.pathname==='/__agentlang/view';
-function resizeGraphStages(){
- for(const viewport of document.querySelectorAll('[data-layout-stage]')){
-  const stage=viewport.querySelector(':scope > ol');
-  if(!stage)continue;
-  let width=840,height=240;
-  for(const node of stage.querySelectorAll(':scope > [data-layout-address]')){
-   width=Math.max(width,Number(node.dataset.layoutX)+260);
-   height=Math.max(height,Number(node.dataset.layoutY)+140);
-  }
-  stage.style.width=`${width}px`;
-  stage.style.height=`${height}px`;
+function layoutGraphStage(viewport){
+ const stage=viewport.querySelector(':scope > ol');
+ if(!stage)return;
+ let width=0;
+ let height=0;
+ for(const node of stage.querySelectorAll(':scope > [data-layout-address]')){
+  const nodeWidth=node.offsetWidth||220;
+  const nodeHeight=node.offsetHeight||100;
+  width=Math.max(width,Number(node.dataset.layoutX)+nodeWidth+24);
+  height=Math.max(height,Number(node.dataset.layoutY)+nodeHeight+24);
  }
+ const contentWidth=Math.max(1,width);
+ const availableWidth=viewport.clientWidth||window.innerWidth;
+ const fit=Math.min(1,availableWidth/contentWidth);
+ const scale=fit*Number(document.body.dataset.graphZoom??1);
+ stage.dataset.graphScale=String(scale);
+ stage.style.setProperty('--graph-scale',String(scale));
+ stage.style.width=`${contentWidth}px`;
+ stage.style.height=`${Math.max(180,height)}px`;
+}
+function resizeGraphStages(){
+ for(const viewport of document.querySelectorAll('[data-layout-stage]'))
+  layoutGraphStage(viewport);
  drawGraphEdges();
 }
 function graphEdgePath(svg,from,to){
- const zoom=Number(document.body.dataset.graphZoom??1);
+ const stage=svg.parentElement;
+ const scale=Number(stage?.dataset.graphScale??1);
  const origin=svg.getBoundingClientRect();
  const source=from.getBoundingClientRect();
  const target=to.getBoundingClientRect();
- const x1=(source.left+source.width/2-origin.left)/zoom;
- const y1=(source.top+source.height/2-origin.top)/zoom;
- const x2=(target.left+target.width/2-origin.left)/zoom;
- const y2=(target.top+target.height/2-origin.top)/zoom;
+ const x1=(source.left+source.width/2-origin.left)/scale;
+ const y1=(source.top+source.height/2-origin.top)/scale;
+ const x2=(target.left+target.width/2-origin.left)/scale;
+ const y2=(target.top+target.height/2-origin.top)/scale;
  if(Math.abs(y2-y1)>=Math.abs(x2-x1)){
   const direction=Math.sign(y2-y1)||1;
-  const startY=y1+direction*source.height/zoom/2;
-  const endY=y2-direction*target.height/zoom/2;
+  const startY=y1+direction*source.height/scale/2;
+  const endY=y2-direction*target.height/scale/2;
   const bend=(startY+endY)/2;
   return `M ${x1} ${startY} C ${x1} ${bend}, ${x2} ${bend}, ${x2} ${endY}`;
  }
  const direction=Math.sign(x2-x1)||1;
- const startX=x1+direction*source.width/zoom/2;
- const endX=x2-direction*target.width/zoom/2;
+ const startX=x1+direction*source.width/scale/2;
+ const endX=x2-direction*target.width/scale/2;
  const bend=(startX+endX)/2;
  return `M ${startX} ${y1} C ${bend} ${y1}, ${bend} ${y2}, ${endX} ${y2}`;
 }
@@ -1456,12 +1493,12 @@ function drawGraphEdges(){
  }
 }
 resizeGraphStages();
+window.addEventListener('resize',resizeGraphStages);
 function applyGraphZoom(value){
  const zoom=Math.max(0.5,Math.min(2,Math.round(value*100)/100));
  document.body.dataset.graphZoom=String(zoom);
- document.documentElement.style.setProperty('--graph-zoom',String(zoom));
  document.getElementById('graph-zoom-value').textContent=`${Math.round(zoom*100)}%`;
- drawGraphEdges();
+ resizeGraphStages();
 }
 function setGraphZoom(value){
  applyGraphZoom(value);
@@ -1540,8 +1577,10 @@ for(const handle of document.querySelectorAll('button[data-layout-handle]')){
  });
  handle.addEventListener('pointermove',event=>{
   if(!drag||drag.pointerId!==event.pointerId)return;
-  setGraphNodePosition(handle.closest('[data-layout-address]'),
-   drag.nodeX+event.clientX-drag.startX,drag.nodeY+event.clientY-drag.startY);
+  const node=handle.closest('[data-layout-address]');
+  const scale=Number(node?.parentElement?.dataset.graphScale??1);
+  setGraphNodePosition(node,
+   drag.nodeX+(event.clientX-drag.startX)/scale,drag.nodeY+(event.clientY-drag.startY)/scale);
  });
  handle.addEventListener('pointerup',()=>{drag=null;});
  handle.addEventListener('pointercancel',()=>{drag=null;});
@@ -1557,14 +1596,47 @@ for(const handle of document.querySelectorAll('button[data-layout-handle]')){
    Number(node.dataset.layoutY)+direction[1]*step);
  });
 }
-for(const button of document.querySelectorAll('button[data-set-mode],button[data-set-projection]')){
+function setDiagramMode(diagram,mode){
+ if(!diagram||!['prose','details'].includes(mode))return;
+ diagram.dataset.graphMode=mode;
+ for(const button of diagram.querySelectorAll('button[data-set-mode]'))
+  button.setAttribute('aria-pressed',String(button.dataset.setMode===mode));
+ if(activeDiagram()===diagram)document.body.dataset.mode=mode;
+ updateInspector();
+ renderTextOutline();
+}
+function diagramForAnchor(anchor,projection=document.body.dataset.projection){
+ const target=anchor?document.getElementById(anchor):null;
+ const directDiagram=target?.closest('.graph-diagram');
+ if(directDiagram?.dataset.diagramProjection===projection)return directDiagram;
+ const overview=target?.closest('.project-overview');
+ if(overview)return overview;
+ const fn=target?.closest('details.function');
+ return fn?.querySelector(`.graph-diagram[data-diagram-projection="${projection}"]`)??
+  document.querySelector('.project-overview');
+}
+function activeDiagram(){
+ const anchor=routeIndex<0?null:routeAnchors[routeIndex];
+ return diagramForAnchor(anchor)??document.querySelector('.project-overview');
+}
+function syncActiveDiagramMode(){
+ document.body.dataset.mode=activeDiagram()?.dataset.graphMode??'prose';
+ updateInspector();
+}
+for(const button of document.querySelectorAll('button[data-set-mode]')){
  button.addEventListener('click',()=>{
-  const group=button.hasAttribute('data-set-mode')?'mode':'projection';
-  document.body.dataset[group]=button.dataset[group==='mode'?'setMode':'setProjection'];
-  for(const peer of document.querySelectorAll('button[data-set-'+group+']'))
+  const diagram=button.closest('.graph-diagram,.project-overview');
+  setDiagramMode(diagram,button.dataset.setMode);
+  if(activeDiagram()===diagram)saveCurrentRouteView();
+ });
+}
+for(const button of document.querySelectorAll('button[data-set-projection]')){
+ button.addEventListener('click',()=>{
+  document.body.dataset.projection=button.dataset.setProjection;
+  for(const peer of document.querySelectorAll('button[data-set-projection]'))
    peer.setAttribute('aria-pressed',String(peer===button));
-  if(group==='mode') updateInspector();
-  else { drawGraphEdges(); saveCurrentRouteView(); renderTextOutline(); }
+  syncActiveDiagramMode();
+  resizeGraphStages(); saveCurrentRouteView(); renderTextOutline();
  });
 }
 const upButton=document.getElementById('graph-up');
@@ -1602,6 +1674,7 @@ function selectedLocationAnchor(){
 function captureRouteView(){
  return {
   projection:document.body.dataset.projection,
+  mode:activeDiagram()?.dataset.graphMode??'prose',
   expanded:[...document.querySelectorAll('details[open][data-scope-anchor]')].map(scope=>scope.dataset.scopeAnchor),
   outlineOpen:document.querySelector('#graph-text-outline > details')?.open??false,
   zoom:Number(document.body.dataset.graphZoom??1),
@@ -1673,6 +1746,7 @@ function restoreLocation(anchor,scroll=true){
  if(!target){showStaleLocation(anchor);return;}
  for(let parent=target.parentElement;parent;parent=parent.parentElement)
   if(parent instanceof HTMLDetailsElement) parent.open=true;
+ resizeGraphStages();
  selectInspectorFromAnchor(anchor);
  const focusTarget=target.matches('[data-node]')
   ? target.querySelector(':scope > button[data-select-node]')
@@ -1685,6 +1759,8 @@ function restoreLocation(anchor,scroll=true){
 function restoreRouteView(state,anchor){
  const view=state??routeViews[routeIndex]??{};
  restoreProjection(view.projection??routeProjections[routeIndex]);
+ setDiagramMode(diagramForAnchor(anchor,view.projection??routeProjections[routeIndex]),
+  view.mode??diagramForAnchor(anchor,view.projection??routeProjections[routeIndex])?.dataset.graphMode??'prose');
  const expanded=new Set(view.expanded??[]);
  for(const scope of document.querySelectorAll('details[data-scope-anchor]'))
   scope.open=expanded.has(scope.dataset.scopeAnchor);
@@ -1816,6 +1892,14 @@ let selectedScope=null;
 let selectedPort=null;
 let staleAnchor=null;
 let sourceOwner=null;
+function inspectorDiagram(){
+ if(selectedButton)return selectedButton.closest('.graph-diagram,.project-overview');
+ if(selectedPort)return selectedPort.closest('.graph-diagram,.project-overview');
+ if(selectedScope?.classList.contains('function'))
+  return selectedScope.querySelector(`.graph-diagram[data-diagram-projection="${document.body.dataset.projection}"]`);
+ if(staleAnchor)return diagramForAnchor(staleAnchor);
+ return activeDiagram();
+}
 function updateInspector(){
  const source=selectedButton?.dataset.selectionSource??'';
  if(sourceOwner!==selectedButton){
@@ -1827,7 +1911,7 @@ function updateInspector(){
  inspectorSourceCode.textContent=source;
  inspectorShowSource.setAttribute('aria-expanded',String(!inspectorSource.hidden));
  const hasSelection=Boolean(selectedButton||selectedScope||selectedPort||staleAnchor);
- inspectorTechnical.hidden=!hasSelection||document.body.dataset.mode!=='details';
+ inspectorTechnical.hidden=!hasSelection||inspectorDiagram()?.dataset.graphMode!=='details';
  if(staleAnchor){
   inspectorTitle.textContent='Stale graph location';
   inspectorRationale.textContent='This location is no longer present in the current graph.';
@@ -2004,11 +2088,12 @@ function outlineLabel(source){
   source.querySelector(':scope > .prose')?.textContent.trim()||
   source.querySelector(':scope > summary > .prose')?.textContent.trim()||'Graph item';
 }
-function addOutlineEntry(parent,source,target,address){
+function addOutlineEntry(parent,source,target,address,mode='prose'){
  const item=document.createElement('li');
  const button=document.createElement('button');
  button.type='button';
  button.className='outline-target';
+ button.dataset.graphMode=mode;
  button.dataset.outlineTarget=target.id;
  button.dataset.outlineAddress=address;
  button.dataset.outlineSource=target.id;
@@ -2028,10 +2113,12 @@ function addOutlineEntry(parent,source,target,address){
 function addFunctionOutline(parent,fn,projection){
  const anchor=fn.querySelector(':scope > .function-anchor');
  if(!anchor)return;
+ const diagram=fn.querySelector(`.graph-diagram[data-diagram-projection="${projection}"]`);
+ const mode=diagram?.dataset.graphMode??'prose';
  const entries=addOutlineEntry(parent,fn,anchor,
-  fn.querySelector(':scope > summary > code.technical')?.textContent.trim()||anchor.id);
+  fn.querySelector(':scope > summary > code.technical')?.textContent.trim()||anchor.id,mode);
  for(const node of fn.querySelectorAll(`[data-layout-projection="${projection}"][data-layout-address]`))
-  addOutlineEntry(entries,node,node,node.dataset.layoutAddress);
+  addOutlineEntry(entries,node,node,node.dataset.layoutAddress,mode);
 }
 function addModuleOutline(list,module,projection){
  const anchor=module.querySelector(':scope > .module-anchor');
@@ -2049,7 +2136,7 @@ function renderTextOutline(){
  for(const module of document.querySelectorAll('details.module'))
   addModuleOutline(list,module,document.body.dataset.projection);
  disclosure.open=wasOpen;
- syncTextOutlineSearch(search.value.trim().toLocaleLowerCase());
+ syncTextOutlineSearch(document.getElementById('graph-search').value.trim().toLocaleLowerCase());
 }
 function syncTextOutlineSearch(query){
  for(const button of document.querySelectorAll('button[data-outline-source]')){

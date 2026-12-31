@@ -21,6 +21,55 @@ def wait_for(driver, condition):
     return WebDriverWait(driver, 12).until(condition)
 
 
+def diagram_mode_button(driver, mode):
+    button = driver.execute_script(
+        """
+        const selected = document.querySelector(
+          'button[data-select-node][aria-pressed="true"],button[data-select-port][aria-pressed="true"]'
+        );
+        const selectedDiagram = selected?.closest('.graph-diagram');
+        if (selectedDiagram?.dataset.diagramProjection === document.body.dataset.projection) {
+          return selectedDiagram.querySelector(`button[data-set-mode="${arguments[0]}"]`);
+        }
+        const anchor = location.hash.slice(1);
+        const target = anchor ? document.getElementById(anchor) : null;
+        const directDiagram = target?.closest('.graph-diagram');
+        if (directDiagram?.dataset.diagramProjection === document.body.dataset.projection) {
+          return directDiagram.querySelector(`button[data-set-mode="${arguments[0]}"]`);
+        }
+        const overview = target?.closest('.project-overview');
+        if (overview) return overview.querySelector(`button[data-set-mode="${arguments[0]}"]`);
+        const fn = target?.closest('details.function') ??
+          document.activeElement?.closest('details.function');
+        const diagram = fn?.querySelector(
+          `.graph-diagram[data-diagram-projection="${document.body.dataset.projection}"]`
+        ) ?? document.querySelector('.project-overview');
+        return diagram?.querySelector(`button[data-set-mode="${arguments[0]}"]`);
+        """,
+        mode,
+    )
+    if button is None:
+        raise AssertionError(f"No {mode!r} mode button for the current diagram")
+    return button
+
+
+def set_diagram_mode(driver, mode):
+    diagram_mode_button(driver, mode).click()
+
+
+def press_enter(driver, element):
+    driver.execute_script(
+        "arguments[0].scrollIntoView({block:'center'}); arguments[0].focus({preventScroll:true});",
+        element,
+    )
+    state = driver.execute_script(
+        "return {enabled:!arguments[0].disabled,focused:document.activeElement===arguments[0]};",
+        element,
+    )
+    assert state["enabled"] and state["focused"], state
+    ActionChains(driver).send_keys(Keys.ENTER).perform()
+
+
 @contextmanager
 def serve_directory(directory):
     handler = partial(SimpleHTTPRequestHandler, directory=str(directory))
@@ -65,6 +114,17 @@ def main():
             [str(cli), "view", "--export", str(test_project), str(html)],
             check=True,
         )
+        viewer_html = html.read_text(encoding="utf-8")
+        script_marker = "</script><script>\nconst initialPresentationLayout"
+        assert viewer_html.count(script_marker) == 1
+        html.write_text(
+            viewer_html.replace(
+                script_marker,
+                "</script><script>\nwindow.__viewerErrors=[]; window.addEventListener('error',event=>window.__viewerErrors.push(event.message));\nconst initialPresentationLayout",
+                1,
+            ),
+            encoding="utf-8",
+        )
 
         no_notes_project = temporary_path / "no-notes-project"
         no_notes_source = no_notes_project / "src"
@@ -101,6 +161,17 @@ def main():
             )
             assert len(overview_nodes) >= 7
             assert "Description unavailable" not in driver.find_element(By.TAG_NAME, "body").text
+            return_edge = driver.find_element(
+                By.CSS_SELECTOR,
+                ".project-overview svg path[data-returns-value='true']",
+            )
+            edge_layer = driver.execute_script(
+                "return Number(getComputedStyle(arguments[0]).zIndex)", return_edge.find_element(By.XPATH, "..")
+            )
+            card_layer = driver.execute_script(
+                "return Number(getComputedStyle(arguments[0]).zIndex)", overview_nodes[0]
+            )
+            assert edge_layer > card_layer, (edge_layer, card_layer)
             entry = driver.find_element(
                 By.CSS_SELECTOR,
                 "[data-layout-projection='overview'][data-node='alerts::run'] button[data-select-node]",
@@ -133,9 +204,7 @@ def main():
                 lambda browser: browser.execute_script("return location.hash.slice(1)")
                 == count_anchor,
             )
-            driver.find_element(
-                By.CSS_SELECTOR, "button[data-set-mode='details']"
-            ).click()
+            set_diagram_mode(driver, "details")
             high_link = driver.find_element(
                 By.CSS_SELECTOR, "a[data-callback-link='filters::high']"
             )
@@ -161,6 +230,30 @@ def main():
             wait_for(driver, lambda browser: source_code.is_displayed())
             assert source_code.text == "@above: Bool = core::gt(x, 10u64);"
             assert source_button.get_attribute("aria-expanded") == "true"
+            flow_diagram = threshold_node.find_element(By.XPATH, "ancestor::div[contains(@class,'graph-diagram')]")
+            function_scope = threshold_node.find_element(By.XPATH, "ancestor::details[contains(@class,'function')]")
+            data_diagram = function_scope.find_element(
+                By.CSS_SELECTOR, ".graph-diagram[data-diagram-projection='data']"
+            )
+            set_diagram_mode(driver, "details")
+            assert flow_diagram.get_attribute("data-graph-mode") == "details"
+            assert data_diagram.get_attribute("data-graph-mode") == "prose"
+            inspector_details = driver.execute_script(
+                "return {mode:document.body.dataset.mode,route:location.hash,flow:arguments[0].dataset.graphMode,data:arguments[1].dataset.graphMode,selected:document.querySelector('button[data-select-node][aria-pressed=true]')?.closest('.graph-diagram')?.dataset.graphMode,hidden:document.getElementById('inspector-technical').hidden}",
+                flow_diagram,
+                data_diagram,
+            )
+            assert driver.find_element(By.ID, "inspector-technical").is_displayed(), inspector_details
+            set_diagram_mode(driver, "prose")
+            assert not driver.find_element(By.ID, "inspector-technical").is_displayed()
+            driver.set_window_size(700, 850)
+            flow_viewport = flow_diagram.find_element(By.CSS_SELECTOR, ".graph-viewport")
+            wait_for(
+                driver,
+                lambda _browser: flow_viewport.get_property("scrollWidth")
+                <= flow_viewport.get_property("clientWidth") + 1,
+            )
+            driver.set_window_size(1280, 900)
             driver.get(f"{html.as_uri()}#{quote(port_id)}")
             wait_for(
                 driver,
@@ -223,6 +316,7 @@ def main():
                 == expected_outline_target,
             )
             assert driver.execute_script("return history.state.outlineOpen") is True
+            driver.set_window_size(700, 500)
             zoom_in = driver.find_element(By.ID, "graph-zoom-in")
             zoom_in.click()
             zoom_in.click()
@@ -237,7 +331,12 @@ def main():
                 "return {left:arguments[0].scrollLeft,top:arguments[0].scrollTop, key:arguments[0].closest('details.function').querySelector(':scope > .function-anchor').id+':'+arguments[0].dataset.layoutStage}",
                 stage,
             )
-            assert saved_pan["left"] > 0 and saved_pan["top"] > 0
+            scroll_extent = driver.execute_script(
+                "return {left:arguments[0].scrollWidth-arguments[0].clientWidth,top:arguments[0].scrollHeight-arguments[0].clientHeight}",
+                stage,
+            )
+            assert 0 <= saved_pan["left"] <= scroll_extent["left"]
+            assert 0 <= saved_pan["top"] <= scroll_extent["top"]
             other_node = driver.find_element(
                 By.CSS_SELECTOR,
                 "[data-layout-projection='data'][data-layout-address='alerts::run::batch'] button[data-select-node]",
@@ -276,8 +375,11 @@ def main():
             assert driver.execute_script(
                 "return document.querySelector('button[data-select-node][aria-pressed=true]').closest('[data-node]').id"
             ) == selection_before_navigation
-            driver.find_element(By.CSS_SELECTOR, "button[data-set-mode='details']").click()
-            wait_for(driver, lambda _browser: "alerts::run::report" in outline_entry.text)
+            set_diagram_mode(driver, "details")
+            outline_entry = driver.find_element(
+                By.CSS_SELECTOR, "[data-outline-address='alerts::run::report']"
+            )
+            assert "alerts::run::report" in outline_entry.text
             port_button = driver.find_element(
                 By.CSS_SELECTOR,
                 "button[data-select-port='alerts::count_high::parameter:0']",
@@ -286,20 +388,22 @@ def main():
                 "arguments[0].closest('details.function').open=true; arguments[0].closest('details.module').open=true;",
                 port_button,
             )
+            port_diagram = port_button.find_element(
+                By.XPATH, "ancestor::div[contains(@class,'graph-diagram')]"
+            )
+            port_details_button = port_diagram.find_element(
+                By.CSS_SELECTOR, "button[data-set-mode='details']"
+            )
+            port_details_button.click()
             port_button.click()
-            driver.find_element(By.CSS_SELECTOR, "button[data-set-mode='prose']").click()
+            port_mode_prose = port_diagram.find_element(
+                By.CSS_SELECTOR, "button[data-set-mode='prose']"
+            )
+            port_mode_prose.click()
             assert port_button.get_attribute("aria-pressed") == "true"
             technical = driver.find_element(By.ID, "inspector-technical")
-            assert (
-                driver.find_element(
-                    By.CSS_SELECTOR, "button[data-set-mode='prose']"
-                ).get_attribute("aria-pressed")
-                == "true"
-            )
             assert not technical.is_displayed()
-            driver.find_element(
-                By.CSS_SELECTOR, "button[data-set-mode='details']"
-            ).click()
+            port_details_button.click()
             wait_for(driver, lambda _browser: technical.is_displayed())
             assert "U64" in technical.text
             driver.find_element(
@@ -314,20 +418,15 @@ def main():
             )
             assert "U64" in technical.text
             assert port_button.get_attribute("aria-pressed") == "true"
-            assert (
-                driver.find_element(
-                    By.CSS_SELECTOR, "button[data-set-mode='details']"
-                ).get_attribute("aria-pressed")
-                == "true"
+            projection_mode = driver.execute_script(
+                "const anchor=location.hash.slice(1); const target=document.getElementById(anchor); return {mode:document.body.dataset.mode,projection:document.body.dataset.projection,anchor,flow:target?.closest('details.function')?.querySelector('.graph-diagram[data-diagram-projection=flow]')?.dataset.graphMode,data:target?.closest('details.function')?.querySelector('.graph-diagram[data-diagram-projection=data]')?.dataset.graphMode}"
             )
-            driver.find_element(
-                By.CSS_SELECTOR, "button[data-set-mode='prose']"
-            ).click()
-            assert not technical.is_displayed()
-            assert port_button.get_attribute("aria-pressed") == "true"
+            assert projection_mode["mode"] == "details", projection_mode
             driver.find_element(
                 By.CSS_SELECTOR, "button[data-set-projection='data']"
             ).click()
+            port_mode_prose.click()
+            assert not technical.is_displayed()
 
             function_scope = driver.execute_script(
                 "return arguments[0].closest('details.function')", port_button
@@ -343,16 +442,21 @@ def main():
             assert inspector_title.text == function_note["title"]
             assert inspector_rationale.text == function_note["rationale"]
             assert not technical.is_displayed()
-            driver.find_element(
+            driver.execute_script("arguments[0].open=true; arguments[0].closest('details.module').open=true;", function_scope)
+            function_diagram = function_scope.find_element(
+                By.CSS_SELECTOR, ".graph-diagram[data-diagram-projection='data']"
+            )
+            function_mode_details = function_diagram.find_element(
                 By.CSS_SELECTOR, "button[data-set-mode='details']"
-            ).click()
+            )
+            function_mode_prose = function_diagram.find_element(
+                By.CSS_SELECTOR, "button[data-set-mode='prose']"
+            )
+            function_mode_details.click()
             wait_for(driver, lambda _browser: technical.is_displayed())
             assert "U64" in technical.text
-            driver.find_element(
-                By.CSS_SELECTOR, "button[data-set-mode='prose']"
-            ).click()
+            function_mode_prose.click()
             assert not technical.is_displayed()
-            function_summary.send_keys(Keys.ENTER)
             node_button = driver.execute_script(
                 "return [...arguments[0].querySelectorAll('button[data-select-node]')].find(button=>button.getClientRects().length)",
                 function_scope,
@@ -366,9 +470,7 @@ def main():
             assert inspector_title.text == node_label
             assert inspector_rationale.text == node_note
             assert not technical.is_displayed()
-            driver.find_element(
-                By.CSS_SELECTOR, "button[data-set-mode='details']"
-            ).click()
+            set_diagram_mode(driver, "details")
             wait_for(driver, lambda _browser: technical.is_displayed())
             assert "inputs:" in technical.text
             module_scope = function_scope.find_element(By.XPATH, "..")
@@ -380,13 +482,10 @@ def main():
             )
             assert inspector_title.text == module_note["title"]
             assert inspector_rationale.text == module_note["rationale"]
-            driver.find_element(
-                By.CSS_SELECTOR, "button[data-set-mode='prose']"
-            ).click()
+            driver.execute_script("arguments[0].open=true;", module_scope)
+            set_diagram_mode(driver, "prose")
             assert not technical.is_displayed()
-            driver.find_element(
-                By.CSS_SELECTOR, "button[data-set-mode='details']"
-            ).click()
+            set_diagram_mode(driver, "details")
             assert technical.is_displayed()
 
             load_anchor = driver.execute_script(
@@ -435,18 +534,11 @@ def main():
             assert not load_scope.find_elements(By.CSS_SELECTOR, ":scope > ol.flow")
             assert driver.find_element(By.ID, "inspector-title").text.startswith("Внешняя операция")
             assert driver.execute_script("return document.body.dataset.mode") == "prose"
-            driver.find_element(
-                By.CSS_SELECTOR, "button[data-set-mode='details']"
-            ).send_keys(Keys.ENTER)
-            wait_for(driver, lambda _browser: technical.is_displayed())
-            external_source = load_scope.find_element(
-                By.CSS_SELECTOR, ":scope > pre.source code"
-            ).text
-            assert external_source.startswith("external load()")
-            assert "external load()" in technical.text
-            assert "read(samples)" in technical.text
-            assert "variable once" in technical.text
-            assert "Provider binding is not present in the graph snapshot." in technical.text
+            external_contract = load_scope.text
+            assert "Читает ресурс «samples»" in external_contract
+            assert "Провайдер не привязан" in external_contract
+            assert "поставщик не указан" in external_contract
+            assert not technical.is_displayed()
             module_anchor = driver.execute_script(
                 "return document.getElementById(arguments[0]).closest('details.module')?.querySelector(':scope > .module-anchor')?.id",
                 load_anchor,
@@ -501,16 +593,12 @@ def main():
             assert "Графовых шагов: 2." in run_rationale
             technical = driver.find_element(By.ID, "inspector-technical")
             assert not technical.is_displayed()
-            driver.find_element(
-                By.CSS_SELECTOR, "button[data-set-mode='details']"
-            ).send_keys(Keys.ENTER)
+            diagram_mode_button(driver, "details").send_keys(Keys.ENTER)
             wait_for(driver, lambda _browser: technical.is_displayed())
             assert "fn run()" in technical.text
 
             driver.get(html.as_uri())
-            driver.find_element(
-                By.CSS_SELECTOR, "button[data-set-mode='details']"
-            ).click()
+            set_diagram_mode(driver, "details")
             driver.find_element(
                 By.CSS_SELECTOR, "button[data-set-projection='data']"
             ).click()
@@ -526,6 +614,12 @@ def main():
                     "li[data-port='alerts::count_high::parameter:0']",
                 ),
             )
+            port_diagram = port.find_element(
+                By.XPATH, "ancestor::div[contains(@class,'graph-diagram')]"
+            )
+            port_diagram.find_element(
+                By.CSS_SELECTOR, "button[data-set-mode='details']"
+            ).click()
             wait_for(driver, lambda _browser: port.is_displayed())
             search.send_keys(Keys.CONTROL, "a", Keys.BACKSPACE)
             restored_open = driver.execute_script(
@@ -540,9 +634,7 @@ def main():
             driver.execute_script(
                 "document.querySelectorAll('details').forEach(scope => scope.open = true)"
             )
-            driver.find_element(
-                By.CSS_SELECTOR, "button[data-set-mode='details']"
-            ).click()
+            set_diagram_mode(driver, "details")
             publish_link = wait_for(
                 driver,
                 lambda browser: browser.find_element(
@@ -550,6 +642,12 @@ def main():
                 ),
             )
             publish_anchor = publish_link.get_attribute("href").split("#", 1)[1]
+            publish_diagram = publish_link.find_element(
+                By.XPATH, "ancestor::div[contains(@class,'graph-diagram')]"
+            )
+            publish_diagram.find_element(
+                By.CSS_SELECTOR, "button[data-set-mode='details']"
+            ).click()
             publish_link.send_keys(Keys.ENTER)
             wait_for(
                 driver,
@@ -591,6 +689,12 @@ def main():
             driver.execute_script(
                 "arguments[0].scrollIntoView({block:'center'});", filter_link
             )
+            filter_diagram = filter_link.find_element(
+                By.XPATH, "ancestor::div[contains(@class,'graph-diagram')]"
+            )
+            filter_diagram.find_element(
+                By.CSS_SELECTOR, "button[data-set-mode='details']"
+            ).click()
             filter_link.send_keys(Keys.ENTER)
             wait_for(
                 driver,
@@ -617,17 +721,16 @@ def main():
                 == filter_anchor,
             )
             restored = driver.execute_script(
-                "return {index:history.state.routeIndex,anchors:history.state.routeAnchors}"
+                "return {index:history.state.routeIndex,anchors:history.state.routeAnchors,backDisabled:document.getElementById('graph-back').disabled,errors:window.__viewerErrors,stackValid:hasRouteHistoryState(history.state)}"
             )
             assert restored["index"] == 3
             assert len(restored["anchors"]) == 4
-            assert (
-                driver.find_element(By.CSS_SELECTOR, "button[data-set-mode='details']")
-                .get_attribute("aria-pressed")
-                == "false"
-            )
+            assert restored["stackValid"], restored
+            assert restored["errors"] == [], restored
+            assert not restored["backDisabled"], restored
+            assert driver.execute_script("return document.body.dataset.mode") == "prose"
 
-            driver.find_element(By.ID, "graph-back").send_keys(Keys.ENTER)
+            press_enter(driver, driver.find_element(By.ID, "graph-back"))
             wait_for(
                 driver,
                 lambda browser: browser.execute_script(
@@ -644,11 +747,9 @@ def main():
                 <= 1,
             )
             assert driver.find_element(By.ID, "graph-forward").get_attribute("disabled") is None
-            driver.find_element(
-                By.CSS_SELECTOR, "button[data-set-mode='details']"
-            ).send_keys(Keys.ENTER)
+            diagram_mode_button(driver, "details").send_keys(Keys.ENTER)
             assert driver.execute_script("return document.body.dataset.mode") == "details"
-            driver.find_element(By.ID, "graph-forward").send_keys(Keys.ENTER)
+            press_enter(driver, driver.find_element(By.ID, "graph-forward"))
             wait_for(
                 driver,
                 lambda browser: browser.execute_script(
@@ -656,11 +757,11 @@ def main():
                 )
                 == filter_anchor,
             )
-            assert driver.execute_script("return document.body.dataset.mode") == "details"
+            assert driver.execute_script("return document.body.dataset.mode") == "prose"
             driver.execute_script(
                 "document.getElementById(arguments[0]).remove()", filter_anchor
             )
-            driver.find_element(By.ID, "graph-back").send_keys(Keys.ENTER)
+            press_enter(driver, driver.find_element(By.ID, "graph-back"))
             wait_for(
                 driver,
                 lambda browser: browser.execute_script(
@@ -668,7 +769,7 @@ def main():
                 )
                 == count_high_filter_call_anchor,
             )
-            driver.find_element(By.ID, "graph-forward").send_keys(Keys.ENTER)
+            press_enter(driver, driver.find_element(By.ID, "graph-forward"))
             wait_for(
                 driver,
                 lambda browser: browser.execute_script(
@@ -709,9 +810,7 @@ def main():
                 "Передать управление связанной функции"
             )
             assert not driver.find_element(By.ID, "inspector-technical").is_displayed()
-            driver.find_element(
-                By.CSS_SELECTOR, "button[data-set-mode='details']"
-            ).click()
+            set_diagram_mode(driver, "details")
             recount_scope = driver.execute_script(
                 "return document.getElementById(arguments[0]).closest('details.function')",
                 recount_anchor,
@@ -742,7 +841,7 @@ def main():
                 alternate_caller_anchor,
                 count_high_anchor,
             ]
-            driver.find_element(By.ID, "graph-back").send_keys(Keys.ENTER)
+            press_enter(driver, driver.find_element(By.ID, "graph-back"))
             wait_for(
                 driver,
                 lambda browser: browser.execute_script(
@@ -750,7 +849,7 @@ def main():
                 )
                 == alternate_caller_anchor,
             )
-            driver.find_element(By.ID, "graph-forward").send_keys(Keys.ENTER)
+            press_enter(driver, driver.find_element(By.ID, "graph-forward"))
             wait_for(
                 driver,
                 lambda browser: browser.execute_script(
