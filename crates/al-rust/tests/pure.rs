@@ -437,6 +437,61 @@ mod generated_acceptance {
 }
 "#;
 
+const SHARED_CALL_SOURCE: &str = r#"agentlang 0.1;
+module shared_call;
+fn size(xs: List<U64>) -> Nat !pure {
+    @length: Nat = core::len(xs);
+    return @length;
+}
+fn twice_size(xs: List<U64>) -> Nat !pure {
+    @first: Nat = size(xs);
+    @second: Nat = size(xs);
+    @total: Nat = core::add(@first, @second);
+    return @total;
+}
+"#;
+
+const SHARED_CALL_ACCEPTANCE: &str = r#"
+#[cfg(test)]
+mod generated_acceptance {
+    use super::{Nat, twice_size};
+
+    #[test]
+    fn function_arguments_can_be_read_by_multiple_callers() {
+        assert_eq!(twice_size(vec![]), Nat::from(0_usize));
+        assert_eq!(twice_size(vec![2, 4, 6]), Nat::from(6_usize));
+    }
+}
+"#;
+
+const SHARED_FOLD_SEED_SOURCE: &str = r#"agentlang 0.1;
+module shared_fold;
+fn add_nat(left: Nat, right: Nat) -> Nat !pure {
+    @sum: Nat = core::add(left, right);
+    return @sum;
+}
+fn fold_and_reuse_seed(xs: List<Nat>, seed: Nat) -> Nat !pure {
+    @sum: Nat = core::fold(xs, seed, &add_nat);
+    @total: Nat = core::add(@sum, seed);
+    return @total;
+}
+"#;
+
+const SHARED_FOLD_SEED_ACCEPTANCE: &str = r#"
+#[cfg(test)]
+mod generated_acceptance {
+    use super::{Nat, fold_and_reuse_seed};
+
+    #[test]
+    fn fold_seed_remains_available_to_later_consumers() {
+        assert_eq!(
+            fold_and_reuse_seed(vec![Nat::from(2_usize), Nat::from(4_usize)], Nat::from(10_usize)),
+            Nat::from(26_usize)
+        );
+    }
+}
+"#;
+
 fn write_generated_fixture(root: &Path, source_name: &str, source: &str, entry: &str) {
     let source_dir = root.join("src");
     fs::create_dir_all(&source_dir).expect("create generated fixture sources");
@@ -528,6 +583,32 @@ fn function_return_waits_for_every_graph_node_in_debug_and_release() {
     );
     append_generated_acceptance(temporary.path(), RETURN_BARRIER_ACCEPTANCE);
     run_generated_profiles(temporary.path(), "return barrier");
+}
+
+#[test]
+fn shared_function_inputs_remain_available_to_multiple_consumers_in_debug_and_release() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    write_generated_fixture(
+        temporary.path(),
+        "shared_call.al",
+        SHARED_CALL_SOURCE,
+        "shared_call::twice_size",
+    );
+    append_generated_acceptance(temporary.path(), SHARED_CALL_ACCEPTANCE);
+    run_generated_profiles(temporary.path(), "shared function inputs");
+}
+
+#[test]
+fn fold_seed_remains_available_to_later_consumers_in_debug_and_release() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    write_generated_fixture(
+        temporary.path(),
+        "shared_fold.al",
+        SHARED_FOLD_SEED_SOURCE,
+        "shared_fold::fold_and_reuse_seed",
+    );
+    append_generated_acceptance(temporary.path(), SHARED_FOLD_SEED_ACCEPTANCE);
+    run_generated_profiles(temporary.path(), "shared fold seed");
 }
 
 #[test]

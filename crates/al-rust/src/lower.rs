@@ -1473,7 +1473,7 @@ fn lower_call(
         }
         let fields = fields
             .iter()
-            .zip(lowered)
+            .zip(clone_arguments(&lowered))
             .map(|((name, _), argument)| format!("{}: {argument}", rust_ident(name)))
             .collect::<Vec<_>>()
             .join(", ");
@@ -1503,11 +1503,22 @@ fn lower_call(
         let name = context.function_names.get(&address).ok_or_else(|| {
             format!("reachable function {callee:?} was not scheduled for lowering")
         })?;
-        return Ok(format!("{}({})", name, lowered.join(", ")));
+        return Ok(format!(
+            "{}({})",
+            name,
+            clone_arguments(&lowered).join(", ")
+        ));
     }
     Err(format!(
         "call target {callee:?} is not in the supported compute subset"
     ))
+}
+
+fn clone_arguments(arguments: &[String]) -> Vec<String> {
+    arguments
+        .iter()
+        .map(|argument| format!("({argument}).clone()"))
+        .collect()
 }
 
 fn lower_core_call(callee: &str, arguments: &[String]) -> Result<String, String> {
@@ -1636,7 +1647,7 @@ fn map_expression(arguments: &[String]) -> Result<String, String> {
 fn fold_expression(arguments: &[String]) -> Result<String, String> {
     require_argument_count("core::fold", arguments, 3)?;
     Ok(format!(
-        "{{ let mut __agentlang_accumulator = {}; for __agentlang_element in (&({})).iter() {{ __agentlang_accumulator = {}(__agentlang_accumulator, __agentlang_element.clone()); }} __agentlang_accumulator }}",
+        "{{ let mut __agentlang_accumulator = ({}).clone(); for __agentlang_element in (&({})).iter() {{ __agentlang_accumulator = {}(__agentlang_accumulator, __agentlang_element.clone()); }} __agentlang_accumulator }}",
         arguments[1], arguments[0], arguments[2]
     ))
 }
@@ -1644,20 +1655,20 @@ fn fold_expression(arguments: &[String]) -> Result<String, String> {
 fn choose_expression(arguments: &[String]) -> Result<String, String> {
     require_argument_count("core::choose", arguments, 4)?;
     Ok(format!(
-        "if {} {{ {}({}) }} else {{ {}({}) }}",
+        "if {} {{ {}(({}).clone()) }} else {{ {}(({}).clone()) }}",
         arguments[0], arguments[2], arguments[1], arguments[3], arguments[1]
     ))
 }
 
 fn result_injection(callee: &str, variant: &str, arguments: &[String]) -> Result<String, String> {
     require_argument_count(callee, arguments, 1)?;
-    Ok(format!("{variant}({})", arguments[0]))
+    Ok(format!("{variant}(({}).clone())", arguments[0]))
 }
 
 fn case_result_expression(arguments: &[String]) -> Result<String, String> {
     require_argument_count("core::case_result", arguments, 3)?;
     Ok(format!(
-        "match {} {{ Ok(__agentlang_result_value) => {}(__agentlang_result_value), Err(__agentlang_error_value) => {}(__agentlang_error_value) }}",
+        "match ({}).clone() {{ Ok(__agentlang_result_value) => {}(__agentlang_result_value), Err(__agentlang_error_value) => {}(__agentlang_error_value) }}",
         arguments[0], arguments[1], arguments[2]
     ))
 }
@@ -1665,7 +1676,7 @@ fn case_result_expression(arguments: &[String]) -> Result<String, String> {
 fn iterate_while_expression(arguments: &[String]) -> Result<String, String> {
     require_argument_count("core::iterate_while", arguments, 3)?;
     Ok(format!(
-        "iterate_while({}, {}, {})",
+        "iterate_while({}, {}, ({}).clone())",
         arguments[0], arguments[1], arguments[2]
     ))
 }
@@ -1732,7 +1743,11 @@ fn lower_expression(
             let name = lowering.function_names.get(&address).ok_or_else(|| {
                 format!("reachable function {callee:?} was not scheduled for lowering")
             })?;
-            return Ok(format!("{}({})", name, arguments.join(", ")));
+            return Ok(format!(
+                "{}({})",
+                name,
+                clone_arguments(&arguments).join(", ")
+            ));
         }
         return Err(format!("unsupported expression call {callee}"));
     }
