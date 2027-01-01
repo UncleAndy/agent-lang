@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use al_rust::{BuildProfile, NativeProvider, ProviderBindings};
+use sha2::{Digest, Sha256};
 
 #[cfg(target_os = "linux")]
 mod embedded_view;
@@ -270,10 +271,31 @@ fn run_compile(args: Vec<String>) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
+    if let Err(error) = ensure_generated_lockfile(&output_dir) {
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "schema": 1,
+                    "ok": false,
+                    "stage": "dependency-lock",
+                    "entry": entry,
+                    "output": output_dir,
+                    "error": error,
+                }))
+                .unwrap()
+            );
+        } else {
+            eprintln!("cannot resolve generated Cargo lock: {error}");
+        }
+        return ExitCode::FAILURE;
+    }
+
     let mut cargo = Command::new("cargo");
     cargo
         .arg("build")
         .arg("--offline")
+        .arg("--locked")
         .arg("--message-format=json")
         .arg("--manifest-path")
         .arg(output_dir.join("Cargo.toml"))
@@ -371,6 +393,11 @@ fn run_compile(args: Vec<String>) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
+    if let Err(error) = record_build_provenance(&output_dir, generated.profile) {
+        eprintln!("cannot record generated build provenance: {error}");
+        return ExitCode::FAILURE;
+    }
+
     if json {
         println!(
             "{}",
@@ -399,6 +426,105 @@ fn run_compile(args: Vec<String>) -> ExitCode {
         eprint!("{}", String::from_utf8_lossy(&build.stderr));
     }
     ExitCode::SUCCESS
+}
+
+fn ensure_generated_lockfile(root: &Path) -> Result<(), String> {
+    let lock = root.join("Cargo.lock");
+    if lock.is_file() {
+        return Ok(());
+    }
+    let output = Command::new("cargo")
+        .args(["generate-lockfile", "--offline", "--manifest-path"])
+        .arg(root.join("Cargo.toml"))
+        .output()
+        .map_err(|error| error.to_string())?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).into_owned())
+    }
+}
+
+fn record_build_provenance(root: &Path, profile: BuildProfile) -> Result<(), String> {
+    let cargo = tool_version("cargo", &["--version", "--verbose"])?;
+    let rustc_program = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
+    let rustc = tool_version(&rustc_program, &["--version", "--verbose"])?;
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let provenance = serde_json::json!({
+        "schema": 1,
+        "implementation": {
+            "package": "al-cli",
+            "version": env!("CARGO_PKG_VERSION"),
+            "executable_sha256": file_sha256(&executable)?,
+        },
+        "toolchain": {
+            "cargo": cargo,
+            "rustc_program": rustc_program,
+            "rustc": rustc,
+            "cargo_build_target": std::env::var("CARGO_BUILD_TARGET").ok(),
+        },
+        "inputs": build_input_hashes(root)?,
+        "selection_artifact_sha256": file_sha256(&root.join("agentlang-native-providers.json"))?,
+        "build": { "command": build_args(profile), "target_dir": "target" },
+    });
+    update_build_lock(root, provenance)
+}
+
+fn tool_version(program: &str, args: &[&str]) -> Result<String, String> {
+    let output = Command::new(program)
+        .args(args)
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+fn file_sha256(path: &Path) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let digest = Sha256::digest(bytes);
+    let hex = digest
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    Ok(format!("sha256:{hex}"))
+}
+
+fn build_input_hashes(root: &Path) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let mut inputs = serde_json::Map::new();
+    for name in ["Cargo.toml", "Cargo.lock", "src/lib.rs"] {
+        inputs.insert(
+            name.to_string(),
+            serde_json::Value::String(file_sha256(&root.join(name))?),
+        );
+    }
+    Ok(inputs)
+}
+
+fn build_args(profile: BuildProfile) -> Vec<&'static str> {
+    let mut args = vec![
+        "build",
+        "--offline",
+        "--locked",
+        "--message-format=json",
+        "--manifest-path",
+        "Cargo.toml",
+    ];
+    if profile == BuildProfile::Release {
+        args.push("--release");
+    }
+    args
+}
+
+fn update_build_lock(root: &Path, provenance: serde_json::Value) -> Result<(), String> {
+    let path = root.join("agentlang-build-lock.json");
+    let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
+    let mut lock: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    lock["provenance"] = provenance;
+    let json = serde_json::to_vec_pretty(&lock).map_err(|error| error.to_string())?;
+    std::fs::write(path, json).map_err(|error| error.to_string())
 }
 
 fn run(command: String, args: Vec<String>) -> ExitCode {

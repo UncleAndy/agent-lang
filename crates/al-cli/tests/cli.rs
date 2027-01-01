@@ -1,3 +1,4 @@
+use sha2::Digest;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::{Child, Command, Output, Stdio};
@@ -236,6 +237,70 @@ fn compile_native_cli_profile(
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
+fn file_sha256(path: &std::path::Path) -> String {
+    let hash = sha2::Sha256::digest(std::fs::read(path).unwrap());
+    format!(
+        "sha256:{}",
+        hash.iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    )
+}
+
+fn assert_file_sha256(actual: &serde_json::Value, path: &std::path::Path) {
+    let expected = file_sha256(path);
+    assert_eq!(
+        actual.as_str(),
+        Some(expected.as_str()),
+        "file hash for {}",
+        path.display()
+    );
+}
+
+fn assert_build_provenance(
+    provenance: &serde_json::Value,
+    output_dir: &std::path::Path,
+    profile: &str,
+) {
+    assert_eq!(provenance["schema"], 1);
+    assert_eq!(provenance["implementation"]["package"], "al-cli");
+    assert!(
+        provenance["toolchain"]["cargo"]
+            .as_str()
+            .unwrap()
+            .contains("cargo")
+    );
+    assert!(
+        provenance["toolchain"]["rustc"]
+            .as_str()
+            .unwrap()
+            .contains("rustc")
+    );
+    for input in ["Cargo.toml", "Cargo.lock", "src/lib.rs"] {
+        assert_file_sha256(&provenance["inputs"][input], &output_dir.join(input));
+    }
+    assert_file_sha256(
+        &provenance["implementation"]["executable_sha256"],
+        std::path::Path::new(env!("CARGO_BIN_EXE_al")),
+    );
+    assert_file_sha256(
+        &provenance["selection_artifact_sha256"],
+        &output_dir.join("agentlang-native-providers.json"),
+    );
+    let command = provenance["build"]["command"].as_array().unwrap();
+    assert_eq!(command[0], "build");
+    assert_eq!(command[1], "--offline");
+    assert_eq!(command[2], "--locked");
+    assert_eq!(
+        command.last().unwrap(),
+        if profile == "release" {
+            "--release"
+        } else {
+            "Cargo.toml"
+        }
+    );
+}
+
 fn assert_native_cli_artifacts(
     output_dir: &std::path::Path,
     response: &serde_json::Value,
@@ -265,6 +330,7 @@ fn assert_native_cli_artifacts(
         lock["native_providers"][0]["provider_id"],
         "agentlang.rust.u64-maximum@1"
     );
+    assert_build_provenance(&lock["provenance"], output_dir, profile);
 }
 
 #[test]
@@ -285,6 +351,31 @@ fn compile_accepts_only_the_catalog_native_provider_and_records_its_selection() 
         "peak::larger=/tmp/provider.rs",
     ]);
     assert_eq!(unknown.status.code(), Some(2));
+}
+
+#[test]
+fn compile_rejects_stale_lock_without_rewriting_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let source =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1/examples/peak.al");
+    let output_dir = temp.path().join("generated");
+    std::fs::create_dir_all(&output_dir).unwrap();
+    let lock_path = output_dir.join("Cargo.lock");
+    let original_lock = "version = 4\n";
+    std::fs::write(&lock_path, original_lock).unwrap();
+
+    let output = al(&[
+        "compile",
+        source.to_str().unwrap(),
+        "peak::maximum",
+        "--output",
+        output_dir.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(!output.status.success());
+    assert_eq!(std::fs::read_to_string(lock_path).unwrap(), original_lock);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["ok"], false);
 }
 
 fn compile_json_at_default_path(root: &std::path::Path, entry: &str) -> serde_json::Value {
