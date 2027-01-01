@@ -293,6 +293,26 @@ fn native_unsigned_maximum_rejects_a_different_logical_contract() {
 }
 
 #[test]
+fn native_unsigned_maximum_rejects_an_additional_resource_grant() {
+    let temporary = tempfile::tempdir().expect("create temporary provider grant project");
+    let source = temporary.path().join("peak.al");
+    let published = include_str!("../../../docs/v0.1/examples/peak.al");
+    let external = "external larger(a: U64, b: U64) -> U64 !pure stable idempotent";
+    let effectful_external =
+        "external larger(a: U64, b: U64) -> U64 !{read(samples)} stable idempotent";
+    assert_eq!(published.matches(external).count(), 1);
+    let source_text = published.replace(external, effectful_external).replace(
+        "fn maximum(xs: List<U64>) -> U64 !pure",
+        "fn maximum(xs: List<U64>) -> U64 !{read(samples)}",
+    );
+    fs::write(&source, source_text).expect("write source requiring an additional resource grant");
+
+    let error = compile_native_peak_at(&source, "peak::maximum", BuildProfile::Debug)
+        .expect_err("reject the pure catalog provider for an effectful external");
+    assert_provider_error(error, "agentlang.math.unsigned-maximum/1");
+}
+
+#[test]
 fn native_provider_binding_outside_selected_entry_closure_is_rejected() {
     let temporary = tempfile::tempdir().expect("create temporary unreachable binding project");
     let source = write_published_peak(temporary.path());

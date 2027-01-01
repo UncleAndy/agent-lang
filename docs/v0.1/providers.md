@@ -62,7 +62,7 @@ The development backend currently approves one catalog-backed native provider:
 |---|---|---|---|
 | `agentlang.rust.u64-maximum@1` | `agentlang.rust-builtins/1` | `agentlang.math.unsigned-maximum/1` | `::std::cmp::max` |
 
-The binding is accepted only for a pure, effect-free, stable, idempotent external with signature `(a: U64, b: U64) -> U64` and the three `larger` postconditions above. Other signatures or contract clauses fail at `provider-resolution`; an application-supplied path or arbitrary Rust symbol is not a provider choice. The published `.al` remains unchanged when selecting either this provider or `peak::local_larger`:
+The binding is accepted only for a pure, effect-free, stable, idempotent external with signature `(a: U64, b: U64) -> U64` and the three `larger` postconditions above. Other signatures or contract clauses fail at `provider-resolution`; an application-supplied path or arbitrary Rust symbol is not a provider choice. A negative test adds `read(samples)` to the external declaration and confirms that the pure catalog provider is rejected rather than inheriting an extra resource grant. The published `.al` remains unchanged when selecting either this provider or `peak::local_larger`:
 
 ```bash
 al compile docs/v0.1/examples/peak.al peak::maximum \\
