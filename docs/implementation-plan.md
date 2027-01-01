@@ -187,6 +187,8 @@ why = "После удаления пробелов сообщение може�
 
 **Dependency scheduling coverage:** A generated debug/release fixture declares a consumer before its producer and verifies the computed result, exercising topological scheduling rather than source declaration order.
 
+**Shared collection-read coverage:** Generated debug/release tests feed one mapped list to two filters, another map and a fold, then verify each result for empty and populated inputs. The Rust lowering borrows list inputs and clones each item into the selected callback, preserving a graph value for all consumers.
+
 ### Task 8: Link external operations without coupling the source to Rust
 
 - [ ] Generate the native entry point, marshalling, provider wiring and runtime initialization entirely in the backend. Accept native dependencies only from the approved, versioned provider catalog, never from an application path. Record the provenance of every executable input. Review each provider for domain independence: it must work unchanged for an unrelated application. Reject a guestbook-specific Rust adapter even if it is packaged separately.

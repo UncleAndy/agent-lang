@@ -363,6 +363,60 @@ mod generated_acceptance {
 }
 "#;
 
+const SHARED_READ_SOURCE: &str = r#"agentlang 0.1;
+module shared_read;
+record Summary { even_count: Nat, odd_count: Nat, mapped_count: Nat, total: U64 }
+fn identity(value: U64) -> U64 !pure { return value; }
+fn add(acc: U64, item: U64) -> U64 !pure {
+    @sum: U64 = core::add(acc, item);
+    return @sum;
+}
+fn is_even(value: U64) -> Bool !pure {
+    @remainder: U64 = core::rem(value, 2u64);
+    @matches: Bool = core::eq(@remainder, 0u64);
+    return @matches;
+}
+fn is_odd(value: U64) -> Bool !pure {
+    @even: Bool = is_even(value);
+    @odd: Bool = core::not(@even);
+    return @odd;
+}
+fn count_partition(xs: List<U64>) -> Summary !pure {
+    @mapped: List<U64> = core::map(xs, &identity);
+    @evens: List<U64> = core::filter(@mapped, &is_even);
+    @odds: List<U64> = core::filter(@mapped, &is_odd);
+    @remapped: List<U64> = core::map(@mapped, &identity);
+    @sum: U64 = core::fold(@mapped, 0u64, &add);
+    @even_count: Nat = core::len(@evens);
+    @odd_count: Nat = core::len(@odds);
+    @remapped_count: Nat = core::len(@remapped);
+    @summary: Summary = Summary(@even_count, @odd_count, @remapped_count, @sum);
+    return @summary;
+}
+"#;
+
+const SHARED_READ_ACCEPTANCE: &str = r#"
+#[cfg(test)]
+mod generated_acceptance {
+    use super::{Nat, count_partition};
+
+    #[test]
+    fn list_value_is_available_to_multiple_consumers() {
+        let empty = count_partition(vec![]);
+        assert_eq!(empty.even_count, Nat::from(0_usize));
+        assert_eq!(empty.odd_count, Nat::from(0_usize));
+        assert_eq!(empty.mapped_count, Nat::from(0_usize));
+        assert_eq!(empty.total, 0);
+
+        let partition = count_partition(vec![1, 2, 3, 4, 5]);
+        assert_eq!(partition.even_count, Nat::from(2_usize));
+        assert_eq!(partition.odd_count, Nat::from(3_usize));
+        assert_eq!(partition.mapped_count, Nat::from(5_usize));
+        assert_eq!(partition.total, 15);
+    }
+}
+"#;
+
 fn write_generated_fixture(root: &Path, source_name: &str, source: &str, entry: &str) {
     let source_dir = root.join("src");
     fs::create_dir_all(&source_dir).expect("create generated fixture sources");
@@ -428,6 +482,19 @@ fn backend_schedules_nodes_by_dependencies_not_declaration_order() {
     );
     append_generated_acceptance(temporary.path(), SCHEDULE_ACCEPTANCE);
     run_generated_profiles(temporary.path(), "scheduling");
+}
+
+#[test]
+fn shared_list_reads_remain_available_to_multiple_consumers_in_debug_and_release() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    write_generated_fixture(
+        temporary.path(),
+        "shared_read.al",
+        SHARED_READ_SOURCE,
+        "shared_read::count_partition",
+    );
+    append_generated_acceptance(temporary.path(), SHARED_READ_ACCEPTANCE);
+    run_generated_profiles(temporary.path(), "shared reads");
 }
 
 #[test]

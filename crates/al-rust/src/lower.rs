@@ -1620,7 +1620,7 @@ fn len_expression(arguments: &[String]) -> Result<String, String> {
 fn filter_expression(arguments: &[String]) -> Result<String, String> {
     require_argument_count("core::filter", arguments, 2)?;
     Ok(format!(
-        "{{ let mut __agentlang_selected = Vec::new(); for __agentlang_element in {} {{ if {}(__agentlang_element.clone()) {{ __agentlang_selected.push(__agentlang_element); }} }} __agentlang_selected }}",
+        "{{ let mut __agentlang_selected = Vec::new(); for __agentlang_element in (&({})).iter() {{ if {}(__agentlang_element.clone()) {{ __agentlang_selected.push(__agentlang_element.clone()); }} }} __agentlang_selected }}",
         arguments[0], arguments[1]
     ))
 }
@@ -1628,7 +1628,7 @@ fn filter_expression(arguments: &[String]) -> Result<String, String> {
 fn map_expression(arguments: &[String]) -> Result<String, String> {
     require_argument_count("core::map", arguments, 2)?;
     Ok(format!(
-        "{{ let mut __agentlang_mapped = Vec::new(); for __agentlang_element in {} {{ __agentlang_mapped.push({}(__agentlang_element)); }} __agentlang_mapped }}",
+        "{{ let mut __agentlang_mapped = Vec::new(); for __agentlang_element in (&({})).iter() {{ __agentlang_mapped.push({}(__agentlang_element.clone())); }} __agentlang_mapped }}",
         arguments[0], arguments[1]
     ))
 }
@@ -1636,7 +1636,7 @@ fn map_expression(arguments: &[String]) -> Result<String, String> {
 fn fold_expression(arguments: &[String]) -> Result<String, String> {
     require_argument_count("core::fold", arguments, 3)?;
     Ok(format!(
-        "{{ let mut __agentlang_accumulator = {}; for __agentlang_element in {} {{ __agentlang_accumulator = {}(__agentlang_accumulator, __agentlang_element); }} __agentlang_accumulator }}",
+        "{{ let mut __agentlang_accumulator = {}; for __agentlang_element in (&({})).iter() {{ __agentlang_accumulator = {}(__agentlang_accumulator, __agentlang_element.clone()); }} __agentlang_accumulator }}",
         arguments[1], arguments[0], arguments[2]
     ))
 }
