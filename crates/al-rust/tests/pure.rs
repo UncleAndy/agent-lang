@@ -1033,6 +1033,74 @@ mod generated_acceptance {{
 }
 
 #[test]
+fn cross_module_record_entry_arguments_emit_nested_nat_runtime_in_debug_and_release() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source_dir = temporary.path().join("src");
+    fs::create_dir(&source_dir).expect("create AgentLang source directory");
+    fs::write(
+        temporary.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.1\"\nsources = [\"src\"]\n",
+    )
+    .expect("write project manifest");
+    fs::write(
+        source_dir.join("types.al"),
+        "agentlang 0.1;\nmodule types;\nrecord Box { value: Nat }\n",
+    )
+    .expect("write record module");
+    fs::write(
+        source_dir.join("app.al"),
+        "agentlang 0.1;\nmodule app;\nfn same(value: types::Box) -> Bool !pure {\n    @same: Bool = core::eq(value.value, value.value);\n    return @same;\n}\n",
+    )
+    .expect("write entry module");
+
+    let generated = compile_project(temporary.path(), "app::same")
+        .expect("lower a record argument whose field needs Nat runtime support");
+    generated
+        .write_to(temporary.path())
+        .expect("write generated Cargo project");
+    let lib_path = temporary.path().join("src/lib.rs");
+    let mut lib = OpenOptions::new()
+        .append(true)
+        .open(&lib_path)
+        .expect("open generated library for acceptance test");
+    writeln!(
+        lib,
+        r#"
+#[cfg(test)]
+mod generated_acceptance {{
+    use super::{{same, __agentlang_records_7479706573, Nat}};
+
+    #[test]
+    fn nested_nat_field_is_available_to_the_entry() {{
+        assert!(same(__agentlang_records_7479706573::Box {{ value: Nat::from(1_usize) }}));
+    }}
+}}
+"#
+    )
+    .expect("append generated nested-Nat acceptance test");
+
+    for profile in ["debug", "release"] {
+        let mut command = Command::new("cargo");
+        command
+            .arg("test")
+            .arg("--offline")
+            .arg("--manifest-path")
+            .arg(temporary.path().join("Cargo.toml"))
+            .env("CARGO_TARGET_DIR", temporary.path().join(profile));
+        if profile == "release" {
+            command.arg("--release");
+        }
+        let output = command.output().expect("run generated Cargo project");
+        assert!(
+            output.status.success(),
+            "generated cross-module nested-Nat {profile} project failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
 fn iterate_while_return_call_emits_runtime_support_in_debug_and_release() {
     let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
     let source = temporary.path().join("countdown.al");

@@ -366,7 +366,8 @@ fn emit_project(
         .collect::<std::collections::BTreeMap<_, _>>();
 
     let mut generated = GeneratedOutput::default();
-    let nat_needed = needs_nat(project, reachable);
+    let generated_type_modules = generated_type_modules(project, reachable);
+    let nat_needed = needs_nat(project, reachable, &generated_type_modules);
     if nat_needed {
         emit_nat(&mut generated.source);
     }
@@ -384,46 +385,7 @@ fn emit_project(
     if rem_needed {
         emit_rem_support(nat_needed, &mut generated.source);
     }
-    let mut reachable_modules = reachable
-        .iter()
-        .map(|address| address.module_path.clone())
-        .collect::<BTreeSet<_>>();
-    for address in reachable {
-        let module = project.modules.get(&address.module_path).ok_or_else(|| {
-            BackendError::EntryNotFound(format!("{}::{}", address.module_path, address.function))
-        })?;
-        let signature = find_signature(module, address)?;
-        for type_name in signature
-            .arg_types
-            .iter()
-            .chain(std::iter::once(&signature.returns))
-        {
-            collect_referenced_type_modules(project, type_name, &mut reachable_modules);
-        }
-        let body = find_body(module, address)?;
-        for node in body.nodes.iter().chain(&body.return_calls) {
-            collect_referenced_type_modules(project, &node.result_type, &mut reachable_modules);
-        }
-    }
-    let mut processed_modules = BTreeSet::new();
-    loop {
-        let pending = reachable_modules
-            .difference(&processed_modules)
-            .cloned()
-            .collect::<Vec<_>>();
-        if pending.is_empty() {
-            break;
-        }
-        for module_name in pending {
-            processed_modules.insert(module_name.clone());
-            if let Some(module) = project.modules.get(&module_name) {
-                for (_, field_type) in module.records.values().flatten() {
-                    collect_referenced_type_modules(project, field_type, &mut reachable_modules);
-                }
-            }
-        }
-    }
-    for module_name in reachable_modules {
+    for module_name in generated_type_modules {
         let module = project
             .modules
             .get(&module_name)
@@ -465,7 +427,72 @@ fn emit_project(
     Ok((generated.source, generated.source_map))
 }
 
-fn needs_nat(project: &Project, reachable: &BTreeSet<FunctionAddress>) -> bool {
+fn generated_type_modules(
+    project: &Project,
+    reachable: &BTreeSet<FunctionAddress>,
+) -> BTreeSet<String> {
+    let mut modules = reachable
+        .iter()
+        .map(|address| address.module_path.clone())
+        .collect::<BTreeSet<_>>();
+    for address in reachable {
+        let Some(module) = project.modules.get(&address.module_path) else {
+            continue;
+        };
+        if let Some(signature) = module
+            .functions
+            .iter()
+            .find(|signature| signature.name == address.function)
+        {
+            for type_name in signature
+                .arg_types
+                .iter()
+                .chain(std::iter::once(&signature.returns))
+            {
+                collect_referenced_type_modules(project, type_name, &mut modules);
+            }
+        }
+        if let Some(body) = module
+            .bodies
+            .iter()
+            .find(|body| body.function == address.function)
+        {
+            for node in body
+                .nodes
+                .iter()
+                .chain(&body.return_calls)
+                .chain(body.return_call.iter())
+            {
+                collect_referenced_type_modules(project, &node.result_type, &mut modules);
+            }
+        }
+    }
+    let mut processed_modules = BTreeSet::new();
+    loop {
+        let pending = modules
+            .difference(&processed_modules)
+            .cloned()
+            .collect::<Vec<_>>();
+        if pending.is_empty() {
+            break;
+        }
+        for module_name in pending {
+            processed_modules.insert(module_name.clone());
+            if let Some(module) = project.modules.get(&module_name) {
+                for (_, field_type) in module.records.values().flatten() {
+                    collect_referenced_type_modules(project, field_type, &mut modules);
+                }
+            }
+        }
+    }
+    modules
+}
+
+fn needs_nat(
+    project: &Project,
+    reachable: &BTreeSet<FunctionAddress>,
+    generated_type_modules: &BTreeSet<String>,
+) -> bool {
     reachable.iter().any(|address| {
         project
             .modules
@@ -484,17 +511,14 @@ fn needs_nat(project: &Project, reachable: &BTreeSet<FunctionAddress>) -> bool {
                     })
             })
             .unwrap_or(false)
-    }) || reachable.iter().any(|address| {
-        project
-            .modules
-            .get(&address.module_path)
-            .is_some_and(|module| {
-                module
-                    .records
-                    .values()
-                    .flatten()
-                    .any(|(_, type_name)| type_name.contains("Nat"))
-            })
+    }) || generated_type_modules.iter().any(|module_name| {
+        project.modules.get(module_name).is_some_and(|module| {
+            module
+                .records
+                .values()
+                .flatten()
+                .any(|(_, type_name)| type_name.contains("Nat"))
+        })
     })
 }
 
@@ -1858,6 +1882,9 @@ fn rust_type_in_project(
             rust_type_in_project(project, module, success_type, entry_module_name)?,
             rust_type_in_project(project, module, error_type, entry_module_name)?
         ));
+    }
+    if type_name == "Nat" && module.name != entry_module_name {
+        return Ok("crate::Nat".into());
     }
     let qualified_nominal = type_name
         .rsplit_once("::")
