@@ -10,7 +10,7 @@ use al_rust::{
     compile_project_with_graph_providers, compile_project_with_native_providers,
 };
 
-const PEAK_BOUNDARY_TEST: &str = r#"
+const PEAK_BOUNDARY_TEST: &str = r###"
 #[cfg(test)]
 mod provider_acceptance {
     use super::maximum;
@@ -23,8 +23,53 @@ mod provider_acceptance {
         assert_eq!(maximum(vec![9, 3, 9]), 9);
         assert_eq!(maximum(vec![0, u64::MAX]), u64::MAX);
     }
+
+    #[test]
+    fn versioned_host_abi_round_trips_u64_as_canonical_decimal_json() {
+        let input = br#"{"args":[["0","18446744073709551615"]]}"#;
+        let mut output = [0_u8; 32];
+        let mut output_len = 0;
+        let status = unsafe {
+            crate::__agentlang_host_abi_v1::agentlang_entrypoint_v1(
+                input.as_ptr(), input.len(), output.as_mut_ptr(), output.len(), &mut output_len,
+            )
+        };
+        assert_eq!(status, 0);
+        assert_eq!(output_len, 22);
+        assert_eq!(&output[..output_len], br#""18446744073709551615""#);
+    }
+
+    #[test]
+    fn versioned_host_abi_reports_required_capacity_without_partial_output() {
+        let input = br#"{"args":[["18446744073709551615"]]}"#;
+        let mut output = [0xA5_u8; 4];
+        let mut output_len = 0;
+        let status = unsafe {
+            crate::__agentlang_host_abi_v1::agentlang_entrypoint_v1(
+                input.as_ptr(), input.len(), output.as_mut_ptr(), 4, &mut output_len,
+            )
+        };
+        assert_eq!(status, 2);
+        assert_eq!(output_len, 22);
+        assert_eq!(output, [0xA5; 4]);
+    }
+
+    #[test]
+    fn versioned_host_abi_rejects_malformed_and_noncanonical_inputs() {
+        let mut output = [0_u8; 32];
+        let mut output_len = 0;
+        for input in [br#"not-json"#.as_slice(), br#"{"args":[["01"]]}"#.as_slice(), br#"{"args":[]}"#.as_slice()] {
+            let status = unsafe {
+                crate::__agentlang_host_abi_v1::agentlang_entrypoint_v1(
+                    input.as_ptr(), input.len(), output.as_mut_ptr(), output.len(), &mut output_len,
+                )
+            };
+            assert_eq!(status, 1);
+            assert_eq!(output_len, 0);
+        }
+    }
 }
-"#;
+"###;
 
 fn address(module_path: &str, function: &str) -> FunctionAddress {
     FunctionAddress {
@@ -187,6 +232,11 @@ fn run_provider_case(
     generated
         .write_to(&project_dir)
         .expect("write generated Cargo project");
+    let header = fs::read_to_string(project_dir.join("agentlang-abi-v1.h"))
+        .expect("read generated C ABI header");
+    assert!(header.contains("agentlang_entrypoint_v1"));
+    assert!(header.contains("AGENTLANG_ABI_V1_OUTPUT_TOO_SMALL 2"));
+    assert!(generated.cargo_toml.contains("\"cdylib\""));
     assert_provider_metadata(&project_dir, provider);
     append_peak_boundary_test(&project_dir);
     run_generated_tests(&project_dir, profile);

@@ -69,7 +69,23 @@ al compile docs/v0.1/examples/peak.al peak::maximum \\
   --native-provider peak::larger=agentlang.rust.u64-maximum@1
 ```
 
-Generated projects include `agentlang-native-providers.json` with the external declaration, provider ID, catalog revision and logical contract revision, plus `agentlang-build-lock.json` with the selected entry, debug/release profile, project revision, resolved graph/native providers and a SHA-256 semantic build key. The semantic key covers the generated Rust, Cargo manifest, selected entry/profile, project revision and provider selections. It excludes `.hum` notes and the path-bearing diagnostic source map. After a successful CLI build, the lock also records SHA-256 identities for the `al` executable, generated `Cargo.toml`, generated `Cargo.lock`, generated Rust and native selection metadata, plus absolute Cargo/rustc executable paths, their SHA-256 identities and full version output, and the normalized offline build command; tests verify those hashes against the emitted files. A missing generated `Cargo.lock` is resolved offline and the build uses `--locked`, rejecting a stale existing lock without rewriting it. The CLI invokes those recorded toolchain paths instead of trusting the runtime `PATH`. Provider source/artifact completeness, host ABI marshalling and runtime initialization remain open, so this is still not a complete reproducibility lock.
+Generated projects include `agentlang-native-providers.json` with the external declaration, provider ID, catalog revision and logical contract revision, plus `agentlang-build-lock.json` with the selected entry, debug/release profile, project revision, resolved graph/native providers and a SHA-256 semantic build key. The semantic key covers the generated Rust, Cargo manifest, C ABI header, selected entry/profile, project revision and provider selections. It excludes `.hum` notes and the path-bearing diagnostic source map. After a successful CLI build, the lock also records SHA-256 identities for the `al` executable, generated `Cargo.toml`, generated `Cargo.lock`, generated Rust and native selection metadata, plus absolute Cargo/rustc executable paths, their SHA-256 identities and full version output, and the normalized offline build command; tests verify those hashes against the emitted files. A missing generated `Cargo.lock` is resolved offline and the build uses `--locked`, rejecting a stale existing lock without rewriting it. The CLI invokes those recorded toolchain paths instead of trusting the runtime `PATH`. Provider source/artifact completeness and stateful runtime lifecycle remain open, so this is still not a complete reproducibility lock. The generated host ABI v1 and its C header are documented below; ABI header bytes are included in post-build provenance hashes.
+
+### Generated host ABI v1
+
+Each generated Rust project now includes `agentlang-abi-v1.h` and builds both an `rlib` and a `cdylib`. The exported C symbol is:
+
+```c
+int32_t agentlang_entrypoint_v1(
+    const uint8_t *input_ptr, size_t input_len,
+    uint8_t *output_ptr, size_t output_capacity, size_t *output_len);
+```
+
+Input is one UTF-8 JSON object with exactly one key, `args`, whose array length and elements match the selected entry signature. The response is a JSON encoding of the entry return value. `U64` and unbounded `Nat` use canonical decimal JSON strings (`0` is the only zero spelling); `Bool` uses a JSON boolean; `Unit` uses `null`; lists use arrays; `Result<T,E>` uses a one-key `Ok` or `Err` object; enums use `{"tag":"Variant"}`; and records use objects with exactly their declared field names. Unknown keys, missing fields, invalid tags, wrong shapes and non-canonical numbers are rejected.
+
+Status `0` means success, `1` invalid input or pointer arguments, `2` insufficient output capacity, and `3` an unwind-caught panic or response-encoding failure; a build configured with panic-abort cannot return a panic status. On status `2`, `*output_len` contains the required byte count and the output buffer is left untouched. Other failures leave `*output_len` at zero. The caller owns both buffers; the library does not retain them. The input and output byte ranges must be valid, writable/readable as declared, and non-overlapping with `output_len`; input and output ranges must also be disjoint. The ABI is synchronous and has no separate initialization/shutdown call for this pure generated slice. Stateful provider runtime lifecycle is not implemented.
+
+The C header declares the symbol and status constants. The generated Rust tests exercise the ABI in debug and release; an additional C11 client was compiled, linked and executed against the generated shared library. The header is included in build provenance, but this does not establish bit-for-bit shared-library reproducibility.
 
 ## 4. Mixed ecosystems in one build
 

@@ -228,6 +228,7 @@ impl GeneratedProject {
         })?;
         write_file(&root.join("Cargo.toml"), &self.cargo_toml)?;
         write_file(&source_dir.join("lib.rs"), &self.lib_rs)?;
+        write_file(&root.join("agentlang-abi-v1.h"), host_abi_header())?;
         let map = self.source_map_json();
         write_file(&root.join("agentlang-source-map.json"), &map)?;
         let native_providers = self.native_provider_json();
@@ -274,6 +275,7 @@ impl GeneratedProject {
         key.append("profile", self.profile.as_str());
         key.append("manifest", &self.cargo_toml);
         key.append("generated_rust", &self.lib_rs);
+        key.append("host_abi_header", host_abi_header());
         append_provider_bindings(&mut key, &self.provider_bindings);
         key.finish()
     }
@@ -1196,6 +1198,25 @@ fn emit_project(
             &mut generated,
         )?;
     }
+    let entry_module = project.modules.get(&entry.module_path).ok_or_else(|| {
+        BackendError::EntryNotFound(format!("{}::{}", entry.module_path, entry.function))
+    })?;
+    let entry_signature = find_signature(entry_module, entry)?;
+    let entry_name = function_names.get(entry).ok_or_else(|| {
+        BackendError::EntryNotFound(format!("{}::{}", entry.module_path, entry.function))
+    })?;
+    emit_host_abi(
+        HostAbiContext {
+            project,
+            entry_module,
+            signature: entry_signature,
+            entry_name,
+            entry,
+            reachable_types: &reachable_types,
+            nat_needed,
+        },
+        &mut generated.source,
+    )?;
     Ok((generated.source, generated.source_map))
 }
 
@@ -1498,6 +1519,412 @@ fn record_rust_name(module: &Module, record_name: &str, entry_module_name: &str)
     } else {
         format!("crate::{}::{record_name}", record_module_name(module))
     }
+}
+
+struct HostAbiContext<'a> {
+    project: &'a Project,
+    entry_module: &'a Module,
+    signature: &'a Signature,
+    entry_name: &'a str,
+    entry: &'a FunctionAddress,
+    reachable_types: &'a BTreeSet<TypeAddress>,
+    nat_needed: bool,
+}
+
+fn emit_host_abi(context: HostAbiContext<'_>, output: &mut String) -> Result<(), BackendError> {
+    let HostAbiContext {
+        project,
+        entry,
+        reachable_types,
+        nat_needed,
+        ..
+    } = context;
+    let module_name = host_abi_module_name(project, entry, reachable_types);
+    output.push_str(&format!(
+        "pub mod {module_name} {{\nuse serde_json::Value;\n"
+    ));
+    emit_host_wire_support(output);
+    if nat_needed {
+        emit_host_nat_wire(output);
+    }
+    emit_host_nominal_wires(&context, output)?;
+    emit_host_entrypoint(&context, output)?;
+    output.push_str("}\n\n");
+    Ok(())
+}
+
+fn host_abi_module_name(
+    project: &Project,
+    entry: &FunctionAddress,
+    reachable_types: &BTreeSet<TypeAddress>,
+) -> String {
+    let mut candidate = "__agentlang_host_abi_v1".to_owned();
+    let mut suffix = 0_usize;
+    loop {
+        let function_collision = project
+            .modules
+            .get(&entry.module_path)
+            .is_some_and(|module| {
+                module
+                    .functions
+                    .iter()
+                    .any(|signature| rust_ident(&signature.name) == candidate)
+            });
+        let type_collision = reachable_types.iter().any(|address| {
+            address.module_path == entry.module_path && rust_ident(&address.type_name) == candidate
+        });
+        if !function_collision && !type_collision {
+            return candidate;
+        }
+        suffix += 1;
+        candidate = format!("__agentlang_host_abi_v1_{suffix}");
+    }
+}
+
+fn emit_host_wire_support(output: &mut String) {
+    output.push_str(
+        r#"trait __AgentLangWire: Sized {
+    fn decode_json(value: &Value) -> std::result::Result<Self, String>;
+    fn encode_json(&self) -> Value;
+}
+
+impl __AgentLangWire for u64 {
+    fn decode_json(value: &Value) -> std::result::Result<Self, String> {
+        let text = value.as_str().ok_or_else(|| "expected a decimal-string U64".to_owned())?;
+        let parsed = text.parse::<u64>().map_err(|_| "U64 is out of range".to_owned())?;
+        if parsed.to_string() != text { return Err("U64 is not canonical decimal".to_owned()); }
+        Ok(parsed)
+    }
+    fn encode_json(&self) -> Value { Value::String(self.to_string()) }
+}
+
+impl __AgentLangWire for bool {
+    fn decode_json(value: &Value) -> std::result::Result<Self, String> {
+        value.as_bool().ok_or_else(|| "expected a JSON boolean".to_owned())
+    }
+    fn encode_json(&self) -> Value { Value::Bool(*self) }
+}
+
+impl __AgentLangWire for () {
+    fn decode_json(value: &Value) -> std::result::Result<Self, String> {
+        if value.is_null() { Ok(()) } else { Err("expected JSON null".to_owned()) }
+    }
+    fn encode_json(&self) -> Value { Value::Null }
+}
+
+impl<T: __AgentLangWire> __AgentLangWire for Vec<T> {
+    fn decode_json(value: &Value) -> std::result::Result<Self, String> {
+        value.as_array().ok_or_else(|| "expected a JSON array".to_owned())?
+            .iter().map(T::decode_json).collect()
+    }
+    fn encode_json(&self) -> Value {
+        Value::Array(self.iter().map(|item| item.encode_json()).collect())
+    }
+}
+
+impl<T: __AgentLangWire, E: __AgentLangWire> __AgentLangWire for std::result::Result<T, E> {
+    fn decode_json(value: &Value) -> std::result::Result<Self, String> {
+        let object = value.as_object().ok_or_else(|| "expected a one-key Result object".to_owned())?;
+        if object.len() != 1 { return Err("expected exactly one Result tag".to_owned()); }
+        if let Some(payload) = object.get("Ok") { return T::decode_json(payload).map(Ok); }
+        if let Some(payload) = object.get("Err") { return E::decode_json(payload).map(Err); }
+        Err("unknown Result tag".to_owned())
+    }
+    fn encode_json(&self) -> Value {
+        let mut object = serde_json::Map::new();
+        match self {
+            Ok(payload) => { object.insert("Ok".to_owned(), payload.encode_json()); }
+            Err(payload) => { object.insert("Err".to_owned(), payload.encode_json()); }
+        }
+        Value::Object(object)
+    }
+}
+
+"#,
+    );
+}
+
+fn emit_host_nat_wire(output: &mut String) {
+    output.push_str(
+        r#"impl __AgentLangWire for super::Nat {
+    fn decode_json(value: &Value) -> std::result::Result<Self, String> {
+        let text = value.as_str().ok_or_else(|| "expected a decimal-string Nat".to_owned())?;
+        if text.is_empty() || (text.len() > 1 && text.starts_with('0')) || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err("Nat is not canonical decimal".to_owned());
+        }
+        let mut limbs = vec![0_u32];
+        for byte in text.bytes() {
+            let mut carry = u64::from(byte - b'0');
+            for limb in &mut limbs {
+                let product = u64::from(*limb) * 10 + carry;
+                *limb = product as u32;
+                carry = product >> u32::BITS;
+            }
+            if carry != 0 { limbs.push(carry as u32); }
+        }
+        Ok(Self { limbs })
+    }
+    fn encode_json(&self) -> Value {
+        let mut limbs = self.limbs.clone();
+        while limbs.len() > 1 && limbs.last() == Some(&0) { limbs.pop(); }
+        let mut digits = Vec::new();
+        while limbs.iter().any(|limb| *limb != 0) {
+            let mut remainder = 0_u64;
+            for limb in limbs.iter_mut().rev() {
+                let current = (remainder << u32::BITS) | u64::from(*limb);
+                *limb = (current / 10) as u32;
+                remainder = current % 10;
+            }
+            digits.push(char::from(b'0' + remainder as u8));
+            while limbs.len() > 1 && limbs.last() == Some(&0) { limbs.pop(); }
+        }
+        if digits.is_empty() { digits.push('0'); }
+        digits.reverse();
+        Value::String(digits.into_iter().collect())
+    }
+}
+
+"#,
+    );
+}
+
+fn emit_host_nominal_wires(
+    context: &HostAbiContext<'_>,
+    output: &mut String,
+) -> Result<(), BackendError> {
+    for address in context.reachable_types {
+        let Some(module) = context.project.modules.get(&address.module_path) else {
+            continue;
+        };
+        if module.records.contains_key(&address.type_name) {
+            emit_host_record_wire(context, address, output)?;
+        } else if module.enums.contains_key(&address.type_name) {
+            emit_host_enum_wire(context, address, output)?;
+        }
+    }
+    Ok(())
+}
+
+fn emit_host_record_wire(
+    context: &HostAbiContext<'_>,
+    address: &TypeAddress,
+    output: &mut String,
+) -> Result<(), BackendError> {
+    let Some(module) = context.project.modules.get(&address.module_path) else {
+        return Ok(());
+    };
+    let Some(fields) = module.records.get(&address.type_name) else {
+        return Ok(());
+    };
+    let record_name = &address.type_name;
+    let record_type = host_wire_type(
+        context.project,
+        module,
+        record_name,
+        &context.entry_module.name,
+    )
+    .map_err(|reason| host_wire_error(module, record_name, reason))?;
+    output.push_str(&format!(
+        "impl __AgentLangWire for {record_type} {{\n    fn decode_json(value: &Value) -> std::result::Result<Self, String> {{\n        let object = value.as_object().ok_or_else(|| \"expected record object\".to_owned())?;\n        if object.len() != {} {{ return Err(\"record fields do not match the declared shape\".to_owned()); }}\n        Ok(Self {{\n",
+        fields.len()
+    ));
+    for (field_name, field_type) in fields {
+        let rust_field = rust_ident(field_name);
+        let json_field = serde_json::to_string(field_name).expect("field name JSON encoding");
+        let mapped_type = host_wire_type(
+            context.project,
+            module,
+            field_type,
+            &context.entry_module.name,
+        )
+        .map_err(|reason| host_wire_error(module, record_name, reason))?;
+        output.push_str(&format!(
+            "            {rust_field}: <{mapped_type} as __AgentLangWire>::decode_json(object.get({json_field}).ok_or_else(|| \"missing record field\".to_owned())?)?,\n"
+        ));
+    }
+    output.push_str("        })\n    }\n    fn encode_json(&self) -> Value {\n        let mut object = serde_json::Map::new();\n");
+    for (field_name, _) in fields {
+        let rust_field = rust_ident(field_name);
+        let json_field = serde_json::to_string(field_name).expect("field name JSON encoding");
+        output.push_str(&format!(
+            "        object.insert({json_field}.to_owned(), self.{rust_field}.encode_json());\n"
+        ));
+    }
+    output.push_str("        Value::Object(object)\n    }\n}\n\n");
+    Ok(())
+}
+
+fn emit_host_enum_wire(
+    context: &HostAbiContext<'_>,
+    address: &TypeAddress,
+    output: &mut String,
+) -> Result<(), BackendError> {
+    let Some(module) = context.project.modules.get(&address.module_path) else {
+        return Ok(());
+    };
+    let Some(tags) = module.enums.get(&address.type_name) else {
+        return Ok(());
+    };
+    let enum_name = &address.type_name;
+    let enum_type = host_wire_type(
+        context.project,
+        module,
+        enum_name,
+        &context.entry_module.name,
+    )
+    .map_err(|reason| host_wire_error(module, enum_name, reason))?;
+    output.push_str(&format!(
+        "impl __AgentLangWire for {enum_type} {{\n    fn decode_json(value: &Value) -> std::result::Result<Self, String> {{\n        let object = value.as_object().ok_or_else(|| \"expected enum object\".to_owned())?;\n        if object.len() != 1 {{ return Err(\"expected one enum tag\".to_owned()); }}\n        let tag = object.get(\"tag\").and_then(Value::as_str).ok_or_else(|| \"missing enum tag\".to_owned())?;\n        match tag {{\n"
+    ));
+    for tag in tags {
+        let json_tag = serde_json::to_string(tag).expect("enum tag JSON encoding");
+        output.push_str(&format!(
+            "            {json_tag} => Ok(Self::{}),\n",
+            rust_ident(tag)
+        ));
+    }
+    output.push_str("            _ => Err(\"unknown enum tag\".to_owned()),\n        }\n    }\n    fn encode_json(&self) -> Value {\n        let tag = match self {\n");
+    for tag in tags {
+        let json_tag = serde_json::to_string(tag).expect("enum tag JSON encoding");
+        output.push_str(&format!(
+            "            Self::{} => {json_tag},\n",
+            rust_ident(tag)
+        ));
+    }
+    output.push_str("        };\n        let mut object = serde_json::Map::new();\n        object.insert(\"tag\".to_owned(), Value::String(tag.to_owned()));\n        Value::Object(object)\n    }\n}\n\n");
+    Ok(())
+}
+
+fn host_wire_type(
+    project: &Project,
+    module: &Module,
+    type_name: &str,
+    entry_module_name: &str,
+) -> Result<String, String> {
+    if let Some(element_type) = type_name
+        .strip_prefix("List<")
+        .and_then(|item| item.strip_suffix('>'))
+    {
+        return Ok(format!(
+            "Vec<{}>",
+            host_wire_type(project, module, element_type, entry_module_name)?
+        ));
+    }
+    if let Some((ok_type, err_type)) = result_type_arguments(type_name) {
+        return Ok(format!(
+            "std::result::Result<{}, {}>",
+            host_wire_type(project, module, ok_type, entry_module_name)?,
+            host_wire_type(project, module, err_type, entry_module_name)?
+        ));
+    }
+    match type_name {
+        "U64" => return Ok("u64".into()),
+        "Bool" => return Ok("bool".into()),
+        "Unit" => return Ok("()".into()),
+        "Nat" => return Ok("super::Nat".into()),
+        _ => {}
+    }
+    let mapped = rust_type_in_project(project, module, type_name, entry_module_name)?;
+    if mapped.starts_with("crate::") {
+        Ok(mapped)
+    } else {
+        Ok(format!("super::{mapped}"))
+    }
+}
+
+fn host_wire_error(module: &Module, target: &str, reason: String) -> BackendError {
+    unsupported_signature(
+        module,
+        target,
+        &format!("host ABI marshalling is unsupported: {reason}"),
+    )
+}
+
+fn emit_host_entrypoint(
+    context: &HostAbiContext<'_>,
+    output: &mut String,
+) -> Result<(), BackendError> {
+    let signature = context.signature;
+    let arguments = (0..signature.arg_types.len())
+        .map(|index| format!("__agentlang_arg_{index}"))
+        .collect::<Vec<_>>();
+    let return_type = host_wire_type(
+        context.project,
+        context.entry_module,
+        &signature.returns,
+        &context.entry.module_path,
+    )
+    .map_err(|reason| host_wire_error(context.entry_module, &signature.name, reason))?;
+    output.push_str(&format!(
+        "    fn __agentlang_host_call_v1(input: &[u8]) -> std::result::Result<Vec<u8>, i32> {{\n        let request = serde_json::from_slice::<Value>(input).map_err(|_| 1_i32)?;\n        let request = request.as_object().ok_or(1_i32)?;\n        if request.len() != 1 {{ return Err(1); }}\n        let arguments = request.get(\"args\").and_then(Value::as_array).ok_or(1_i32)?;\n        if arguments.len() != {} {{ return Err(1); }}\n",
+        signature.arg_types.len()
+    ));
+    for (index, type_name) in signature.arg_types.iter().enumerate() {
+        let mapped = host_wire_type(
+            context.project,
+            context.entry_module,
+            type_name,
+            &context.entry.module_path,
+        )
+        .map_err(|reason| host_wire_error(context.entry_module, &signature.name, reason))?;
+        output.push_str(&format!(
+            "        let __agentlang_arg_{index} = <{mapped} as __AgentLangWire>::decode_json(&arguments[{index}]).map_err(|_| 1_i32)?;\n"
+        ));
+    }
+    output.push_str(&format!(
+        "        let __agentlang_result: {return_type} = super::{}({});\n        serde_json::to_vec(&__agentlang_result.encode_json()).map_err(|_| 3_i32)\n    }}\n\n",
+        context.entry_name,
+        arguments.join(", ")
+    ));
+    output.push_str(
+        r#"    /// Calls the selected AgentLang entry through the version 1 JSON C ABI.
+    ///
+    /// # Safety
+    /// `input_ptr` must reference `input_len` readable bytes when the length is nonzero;
+    /// `output_ptr` must reference `output_capacity` writable bytes when the capacity is nonzero;
+    /// `output_len` must be writable and must not overlap either buffer. Input and output
+    /// ranges must not overlap. `input_len` must be at most `isize::MAX`. Buffers are not retained.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn agentlang_entrypoint_v1(
+        input_ptr: *const u8,
+        input_len: usize,
+        output_ptr: *mut u8,
+        output_capacity: usize,
+        output_len: *mut usize,
+    ) -> i32 {
+        if output_len.is_null() { return 1; }
+        unsafe { *output_len = 0; }
+        if input_len > isize::MAX as usize
+            || (input_len > 0 && input_ptr.is_null())
+            || (output_capacity > 0 && output_ptr.is_null())
+        {
+            return 1;
+        }
+        let input = if input_len == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(input_ptr, input_len) }
+        };
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| __agentlang_host_call_v1(input))) {
+            Ok(Ok(payload)) => {
+                unsafe { *output_len = payload.len(); }
+                if payload.len() > output_capacity { return 2; }
+                if !payload.is_empty() {
+                    unsafe { std::ptr::copy_nonoverlapping(payload.as_ptr(), output_ptr, payload.len()); }
+                }
+                0
+            }
+            Ok(Err(status)) => status,
+            Err(_) => 3,
+        }
+    }
+"#,
+    );
+    Ok(())
+}
+
+fn host_abi_header() -> &'static str {
+    "#ifndef AGENTLANG_ABI_V1_H\n#define AGENTLANG_ABI_V1_H\n#include <stddef.h>\n#include <stdint.h>\n/* Input and output ranges must be valid and disjoint; output_len must be valid and disjoint from both. */\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n#define AGENTLANG_ABI_V1_OK 0\n#define AGENTLANG_ABI_V1_INVALID_INPUT 1\n#define AGENTLANG_ABI_V1_OUTPUT_TOO_SMALL 2\n#define AGENTLANG_ABI_V1_PANIC 3\nint32_t agentlang_entrypoint_v1(const uint8_t *input_ptr, size_t input_len, uint8_t *output_ptr, size_t output_capacity, size_t *output_len);\n#ifdef __cplusplus\n}\n#endif\n#endif\n"
 }
 
 fn emit_enums(
@@ -3019,5 +3446,5 @@ fn unsupported_span(
 }
 
 fn generated_manifest() -> String {
-    "[package]\nname = \"agentlang-generated\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\npath = \"src/lib.rs\"\n".into()
+    "[package]\nname = \"agentlang-generated\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\npath = \"src/lib.rs\"\ncrate-type = [\"rlib\", \"cdylib\"]\n\n[dependencies]\nserde_json = \"1\"\n".into()
 }

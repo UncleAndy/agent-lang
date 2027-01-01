@@ -68,6 +68,23 @@ mod generated_acceptance {{
         let counts = Counters {{ total: Nat::from(5_usize) }};
         assert_eq!(identity(counts).total, Nat::from(5_usize));
     }}
+
+    #[test]
+    fn host_abi_round_trips_record_fields_with_unbounded_nat_strings() {{
+        let input = b"{{\"args\":[{{\"total\":\"340282366920938463463374607431768211456\"}}]}}";
+        let mut output = [0_u8; 128];
+        let mut output_len = 0;
+        let status = unsafe {{
+            crate::__agentlang_host_abi_v1::agentlang_entrypoint_v1(
+                input.as_ptr(), input.len(), output.as_mut_ptr(), output.len(), &mut output_len,
+            )
+        }};
+        assert_eq!(status, 0);
+        assert_eq!(
+            &output[..output_len],
+            b"{{\"total\":\"340282366920938463463374607431768211456\"}}"
+        );
+    }}
 }}
 "#
     )
@@ -2634,8 +2651,132 @@ mod generated_acceptance {
             Nat { limbs: vec![0, 0, 0, 0, 1] }
         );
     }
+
+    fn invoke_host(input: &[u8]) -> (i32, usize, [u8; 128]) {
+        let mut output = [0_u8; 128];
+        let mut output_len = 0;
+        let status = unsafe {
+            crate::__agentlang_host_abi_v1::agentlang_entrypoint_v1(
+                input.as_ptr(), input.len(), output.as_mut_ptr(), output.len(), &mut output_len,
+            )
+        };
+        (status, output_len, output)
+    }
+
+    #[test]
+    fn host_abi_maps_nested_result_enum_list_and_nat_values() {
+        let (status, length, output) = invoke_host(b"{\"args\":[{\"Ok\":[\"3\",\"5\",\"8\"]}]}");
+        assert_eq!(status, 0);
+        assert_eq!(&output[..length], b"\"3\"");
+
+        let (status, length, output) = invoke_host(b"{\"args\":[{\"Err\":{\"tag\":\"Missing\"}}]}");
+        assert_eq!(status, 0);
+        assert_eq!(
+            &output[..length],
+            b"\"340282366920938463463374607431768211456\""
+        );
+    }
 }
 "#;
+
+const HOST_ABI_PANIC_SOURCE: &str = r#"agentlang 0.1;
+module panic_boundary;
+fn fail(value: U64) -> U64 !pure {
+    @remainder: U64 = core::rem(value, 0u64);
+    return @remainder;
+}
+"#;
+
+const HOST_ABI_PANIC_ACCEPTANCE: &str = r###"
+#[cfg(test)]
+mod generated_acceptance {
+    #[test]
+    fn host_abi_converts_entry_panics_to_status_three() {
+        let input = br#"{"args":["1"]}"#;
+        let mut output = [0_u8; 32];
+        let mut output_len = 99;
+        let status = unsafe {
+            crate::__agentlang_host_abi_v1::agentlang_entrypoint_v1(
+                input.as_ptr(), input.len(), output.as_mut_ptr(), output.len(), &mut output_len,
+            )
+        };
+        assert_eq!(status, 3);
+        assert_eq!(output_len, 0);
+    }
+}
+"###;
+
+#[test]
+fn host_abi_catches_entry_panics_in_debug_and_release() {
+    let temporary = tempfile::tempdir().expect("create temporary host ABI panic project");
+    write_generated_fixture(
+        temporary.path(),
+        "panic.al",
+        HOST_ABI_PANIC_SOURCE,
+        "panic_boundary::fail",
+    );
+    append_generated_acceptance(temporary.path(), HOST_ABI_PANIC_ACCEPTANCE);
+    run_generated_profiles(temporary.path(), "host ABI panic boundary");
+}
+
+const HOST_ABI_WIRE_TYPES_SOURCE: &str = r#"agentlang 0.1;
+module wire;
+enum State { Ready, Failed }
+record Packet { count: Nat, active: Bool, values: List<U64>, state: State }
+fn echo_result(input: Result<Packet, State>) -> Result<Packet, State> !pure {
+    return input;
+}
+"#;
+
+const HOST_ABI_WIRE_TYPES_ACCEPTANCE: &str = r###"
+#[cfg(test)]
+mod generated_acceptance {
+    #[test]
+    fn host_abi_round_trips_all_supported_wire_shapes() {
+        let input = br#"{"args":[{"Ok":{"count":"340282366920938463463374607431768211456","active":true,"values":["0","18446744073709551615"],"state":{"tag":"Ready"}}}]}"#;
+        let mut output = [0_u8; 512];
+        let mut output_len = 0;
+        let status = unsafe {
+            crate::__agentlang_host_abi_v1::agentlang_entrypoint_v1(
+                input.as_ptr(), input.len(), output.as_mut_ptr(), output.len(), &mut output_len,
+            )
+        };
+        assert_eq!(status, 0);
+        let returned: serde_json::Value = serde_json::from_slice(&output[..output_len]).unwrap();
+        assert_eq!(returned, serde_json::json!({
+            "Ok": {
+                "count": "340282366920938463463374607431768211456",
+                "active": true,
+                "values": ["0", "18446744073709551615"],
+                "state": {"tag": "Ready"}
+            }
+        }));
+
+        let input = br#"{"args":[{"Err":{"tag":"Failed"}}]}"#;
+        let status = unsafe {
+            crate::__agentlang_host_abi_v1::agentlang_entrypoint_v1(
+                input.as_ptr(), input.len(), output.as_mut_ptr(), output.len(), &mut output_len,
+            )
+        };
+        assert_eq!(status, 0);
+        let returned: serde_json::Value = serde_json::from_slice(&output[..output_len]).unwrap();
+        assert_eq!(returned, serde_json::json!({"Err": {"tag": "Failed"}}));
+    }
+}
+"###;
+
+#[test]
+fn host_abi_round_trips_nested_nominal_and_scalar_types_in_debug_and_release() {
+    let temporary = tempfile::tempdir().expect("create temporary host ABI project");
+    write_generated_fixture(
+        temporary.path(),
+        "wire.al",
+        HOST_ABI_WIRE_TYPES_SOURCE,
+        "wire::echo_result",
+    );
+    append_generated_acceptance(temporary.path(), HOST_ABI_WIRE_TYPES_ACCEPTANCE);
+    run_generated_profiles(temporary.path(), "host ABI wire types");
+}
 
 #[test]
 fn nested_foreign_enum_entry_argument_executes_in_debug_and_release() {

@@ -292,7 +292,12 @@ fn assert_build_provenance(
                 .unwrap(),
         ),
     );
-    for input in ["Cargo.toml", "Cargo.lock", "src/lib.rs"] {
+    for input in [
+        "Cargo.toml",
+        "Cargo.lock",
+        "src/lib.rs",
+        "agentlang-abi-v1.h",
+    ] {
         assert_file_sha256(&provenance["inputs"][input], &output_dir.join(input));
     }
     assert_file_sha256(
@@ -324,6 +329,9 @@ fn assert_native_cli_artifacts(
 ) {
     assert_eq!(response["ok"], true);
     assert_eq!(response["profile"], profile);
+    let abi_header = std::fs::read_to_string(output_dir.join("agentlang-abi-v1.h")).unwrap();
+    assert!(abi_header.contains("agentlang_entrypoint_v1"));
+    assert!(abi_header.contains("AGENTLANG_ABI_V1_PANIC 3"));
     assert!(
         std::fs::read_to_string(output_dir.join("src/lib.rs"))
             .unwrap()

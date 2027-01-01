@@ -514,7 +514,12 @@ fn file_sha256(path: &Path) -> Result<String, String> {
 
 fn build_input_hashes(root: &Path) -> Result<serde_json::Map<String, serde_json::Value>, String> {
     let mut inputs = serde_json::Map::new();
-    for name in ["Cargo.toml", "Cargo.lock", "src/lib.rs"] {
+    for name in [
+        "Cargo.toml",
+        "Cargo.lock",
+        "src/lib.rs",
+        "agentlang-abi-v1.h",
+    ] {
         inputs.insert(
             name.to_string(),
             serde_json::Value::String(file_sha256(&root.join(name))?),
