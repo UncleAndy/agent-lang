@@ -1536,6 +1536,7 @@ fn lower_core_call(callee: &str, arguments: &[String]) -> Result<String, String>
         "core::checked_mul" => checked_result_binary(callee, arguments, "checked_mul"),
         "core::fold" => fold_expression(arguments),
         "core::filter" => filter_expression(arguments),
+        "core::map" => map_expression(arguments),
         "core::len" => len_expression(arguments),
         "core::choose" => choose_expression(arguments),
         "core::ok" => result_injection(callee, "Ok", arguments),
@@ -1613,6 +1614,14 @@ fn filter_expression(arguments: &[String]) -> Result<String, String> {
     require_argument_count("core::filter", arguments, 2)?;
     Ok(format!(
         "{{ let mut __agentlang_selected = Vec::new(); for __agentlang_element in {} {{ if {}(__agentlang_element.clone()) {{ __agentlang_selected.push(__agentlang_element); }} }} __agentlang_selected }}",
+        arguments[0], arguments[1]
+    ))
+}
+
+fn map_expression(arguments: &[String]) -> Result<String, String> {
+    require_argument_count("core::map", arguments, 2)?;
+    Ok(format!(
+        "{{ let mut __agentlang_mapped = Vec::new(); for __agentlang_element in {} {{ __agentlang_mapped.push({}(__agentlang_element)); }} __agentlang_mapped }}",
         arguments[0], arguments[1]
     ))
 }

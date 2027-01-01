@@ -1101,6 +1101,163 @@ mod generated_acceptance {{
 }
 
 #[test]
+fn cross_module_record_fields_include_transitive_record_module_in_debug_and_release() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source_dir = temporary.path().join("src");
+    fs::create_dir(&source_dir).expect("create AgentLang source directory");
+    fs::write(
+        temporary.path().join("AgentLang.toml"),
+        r#"[project]
+language = "0.1"
+sources = ["src"]
+"#,
+    )
+    .expect("write project manifest");
+    fs::write(
+        source_dir.join("leaf.al"),
+        r#"agentlang 0.1;
+module leaf;
+record Counter { amount: U64 }
+"#,
+    )
+    .expect("write transitive record module");
+    fs::write(
+        source_dir.join("container.al"),
+        r#"agentlang 0.1;
+module container;
+record Box { counter: leaf::Counter }
+"#,
+    )
+    .expect("write container record module");
+    fs::write(
+        source_dir.join("app.al"),
+        r#"agentlang 0.1;
+module app;
+fn extract(value: container::Box) -> U64 !pure {
+    return value.counter.amount;
+}
+"#,
+    )
+    .expect("write entry module");
+
+    let generated = compile_project(temporary.path(), "app::extract")
+        .expect("lower a record with a transitively referenced record field");
+    generated
+        .write_to(temporary.path())
+        .expect("write generated Cargo project");
+    let lib_path = temporary.path().join("src/lib.rs");
+    let mut lib = OpenOptions::new()
+        .append(true)
+        .open(&lib_path)
+        .expect("open generated library for acceptance test");
+    writeln!(
+        lib,
+        r#"
+#[cfg(test)]
+mod generated_acceptance {{
+    use super::{{extract, __agentlang_records_636f6e7461696e6572, __agentlang_records_6c656166}};
+
+    #[test]
+    fn nested_cross_module_records_are_executable() {{
+        let nested = __agentlang_records_6c656166::Counter {{ amount: 42 }};
+        let outer = __agentlang_records_636f6e7461696e6572::Box {{ counter: nested }};
+        assert_eq!(extract(outer), 42);
+    }}
+}}
+"#
+    )
+    .expect("append nested record acceptance test");
+
+    for profile in ["debug", "release"] {
+        let mut command = Command::new("cargo");
+        command
+            .arg("test")
+            .arg("--offline")
+            .arg("--manifest-path")
+            .arg(temporary.path().join("Cargo.toml"))
+            .env("CARGO_TARGET_DIR", temporary.path().join(profile));
+        if profile == "release" {
+            command.arg("--release");
+        }
+        let output = command.output().expect("run generated Cargo project");
+        assert!(
+            output.status.success(),
+            "generated nested-record {profile} project failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn map_preserves_empty_order_and_duplicate_elements_in_debug_and_release() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source = temporary.path().join("mapping.al");
+    fs::write(
+        &source,
+        r#"agentlang 0.1;
+module mapping;
+fn double(item: U64) -> U64 !pure {
+    @doubled: U64 = core::mul(item, 2u64);
+    return @doubled;
+}
+fn map_values(items: List<U64>) -> List<U64> !pure {
+    @mapped: List<U64> = core::map(items, &double);
+    return @mapped;
+}
+"#,
+    )
+    .expect("write map source");
+
+    let generated =
+        compile_project(&source, "mapping::map_values").expect("lower ordered list map");
+    generated
+        .write_to(temporary.path())
+        .expect("write generated Cargo project");
+    let lib_path = temporary.path().join("src/lib.rs");
+    let mut lib = OpenOptions::new()
+        .append(true)
+        .open(&lib_path)
+        .expect("open generated library for acceptance test");
+    writeln!(
+        lib,
+        r#"
+#[cfg(test)]
+mod generated_acceptance {{
+    use super::map_values;
+
+    #[test]
+    fn map_preserves_empty_order_and_duplicate_elements() {{
+        assert_eq!(map_values(vec![]), Vec::<u64>::new());
+        assert_eq!(map_values(vec![4, 1, 4]), vec![8, 2, 8]);
+    }}
+}}
+"#
+    )
+    .expect("append map acceptance test");
+
+    for profile in ["debug", "release"] {
+        let mut command = Command::new("cargo");
+        command
+            .arg("test")
+            .arg("--offline")
+            .arg("--manifest-path")
+            .arg(temporary.path().join("Cargo.toml"))
+            .env("CARGO_TARGET_DIR", temporary.path().join(profile));
+        if profile == "release" {
+            command.arg("--release");
+        }
+        let output = command.output().expect("run generated Cargo project");
+        assert!(
+            output.status.success(),
+            "generated map {profile} project failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
 fn iterate_while_return_call_emits_runtime_support_in_debug_and_release() {
     let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
     let source = temporary.path().join("countdown.al");
