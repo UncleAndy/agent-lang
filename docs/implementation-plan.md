@@ -183,6 +183,8 @@ why = "После удаления пробелов сообщение може�
 
 **CLI generated-project path behavior:** The default output directory maps each `MODULE::FUNCTION` component to its own path segment beneath `target/agentlang/`. This avoids collisions caused by flattening `::` to `__`; `default_compile_paths_do_not_collide_for_distinct_entries` covers entries `a::b__c` and `a__b::c`. An explicit `--output` path is unchanged.
 
+**Callback selection coverage:** Generated debug/release tests verify that `core::choose` invokes the selected callback only: its alternate callback fails on a zero-divisor remainder, and is observed to fail only when that branch is selected.
+
 ### Task 8: Link external operations without coupling the source to Rust
 
 - [ ] Generate the native entry point, marshalling, provider wiring and runtime initialization entirely in the backend. Accept native dependencies only from the approved, versioned provider catalog, never from an application path. Record the provenance of every executable input. Review each provider for domain independence: it must work unchanged for an unrelated application. Reject a guestbook-specific Rust adapter even if it is packaged separately.

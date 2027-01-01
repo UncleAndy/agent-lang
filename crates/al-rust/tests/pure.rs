@@ -317,6 +317,86 @@ mod generated_acceptance {{
 }
 
 #[test]
+fn choose_executes_only_the_selected_callback_in_debug_and_release() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source_dir = temporary.path().join("src");
+    fs::create_dir_all(&source_dir).expect("create AgentLang source directory");
+    fs::write(
+        temporary.path().join("AgentLang.toml"),
+        r#"[project]
+language = "0.1"
+sources = ["src"]
+"#,
+    )
+    .expect("write project manifest");
+    fs::write(
+        source_dir.join("choose.al"),
+        r#"agentlang 0.1;
+module choose;
+fn identity(value: U64) -> U64 !pure {
+    return value;
+}
+fn fail(value: U64) -> U64 !pure {
+    @remainder: U64 = core::rem(value, 0u64);
+    return @remainder;
+}
+fn run(condition: Bool, value: U64) -> U64 !pure {
+    @selected: U64 = core::choose(condition, value, &identity, &fail);
+    return @selected;
+}
+"#,
+    )
+    .expect("write choose source");
+    let generated =
+        compile_project(temporary.path(), "choose::run").expect("lower selected callback graph");
+    generated
+        .write_to(temporary.path())
+        .expect("write generated Cargo project");
+
+    let lib_path = temporary.path().join("src/lib.rs");
+    let mut lib = OpenOptions::new()
+        .append(true)
+        .open(&lib_path)
+        .expect("open generated library for choose acceptance test");
+    writeln!(
+        lib,
+        r#"
+#[cfg(test)]
+mod generated_acceptance {{
+    use super::run;
+
+    #[test]
+    fn unselected_failing_callback_is_not_invoked() {{
+        assert_eq!(run(true, 17), 17);
+        assert!(std::panic::catch_unwind(|| run(false, 17)).is_err());
+    }}
+}}
+"#
+    )
+    .expect("append choose acceptance test");
+
+    for profile in ["debug", "release"] {
+        let mut command = Command::new("cargo");
+        command
+            .arg("test")
+            .arg("--offline")
+            .arg("--manifest-path")
+            .arg(temporary.path().join("Cargo.toml"))
+            .env("CARGO_TARGET_DIR", temporary.path().join(profile));
+        if profile == "release" {
+            command.arg("--release");
+        }
+        let output = command.output().expect("run generated Cargo project");
+        assert!(
+            output.status.success(),
+            "generated choose {profile} project failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
 fn euclid_gcd_generates_and_executes_as_a_separate_rust_project() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1/examples/euclid.al");
     let generated = compile_project(&source, "euclid::gcd").expect("lower checked euclid graph");
