@@ -185,6 +185,8 @@ why = "После удаления пробелов сообщение може�
 
 **Resolved build-profile coverage:** The CLI resolves `--release` to the backend's `BuildProfile` before lowering. `GeneratedProject` retains that profile, and the CLI uses the returned profile for Cargo's release flag and its JSON/text result; tests cover explicit debug and release selection.
 
+**Maximum fold boundary coverage:** A generated `maximum::maximum` fixture uses an AgentLang-local `larger` callback with `core::fold` and `core::choose`. Debug/release execution covers empty input, equal maxima and `u64::MAX`. This validates the pure algorithm path; it does not verify the external provider binding declared by the published `peak::maximum`, which remains outside the confirmed slice.
+
 **Callback selection coverage:** Generated debug/release tests verify that `core::choose` invokes the selected callback only: its alternate callback fails on a zero-divisor remainder, and is observed to fail only when that branch is selected.
 
 **Dependency scheduling coverage:** A generated debug/release fixture declares a consumer before its producer and verifies the computed result, exercising topological scheduling rather than source declaration order.

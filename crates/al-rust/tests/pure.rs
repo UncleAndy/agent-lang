@@ -348,6 +348,37 @@ mod generated_acceptance {
 }
 "#;
 
+const MAXIMUM_SOURCE: &str = r#"agentlang 0.1;
+module maximum;
+record Pair { left: U64, right: U64 }
+fn left(pair: Pair) -> U64 !pure { return pair.left; }
+fn right(pair: Pair) -> U64 !pure { return pair.right; }
+fn larger(a: U64, b: U64) -> U64 !pure {
+    @pair: Pair = Pair(a, b);
+    @left_wins: Bool = core::ge(a, b);
+    @winner: U64 = core::choose(@left_wins, @pair, &left, &right);
+    return @winner;
+}
+fn maximum(xs: List<U64>) -> U64 !pure {
+    @peak: U64 = core::fold(xs, 0u64, &larger);
+    return @peak;
+}
+"#;
+
+const MAXIMUM_ACCEPTANCE: &str = r#"
+#[cfg(test)]
+mod generated_acceptance {
+    use super::maximum;
+
+    #[test]
+    fn maximum_fold_covers_empty_equal_and_u64_boundary_inputs() {
+        assert_eq!(maximum(vec![]), 0);
+        assert_eq!(maximum(vec![3, 8, 8, 2]), 8);
+        assert_eq!(maximum(vec![u64::MAX, 1, u64::MAX]), u64::MAX);
+    }
+}
+"#;
+
 const SCHEDULE_SOURCE: &str = r#"agentlang 0.1;
 module schedule;
 fn run(seed: U64) -> U64 !pure {
@@ -587,6 +618,19 @@ fn choose_executes_only_the_selected_callback_in_debug_and_release() {
     write_generated_fixture(temporary.path(), "choose.al", CHOOSE_SOURCE, "choose::run");
     append_generated_acceptance(temporary.path(), CHOOSE_ACCEPTANCE);
     run_generated_profiles(temporary.path(), "choose");
+}
+
+#[test]
+fn maximum_agentlang_fold_covers_acceptance_edges_in_debug_and_release() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    write_generated_fixture(
+        temporary.path(),
+        "maximum.al",
+        MAXIMUM_SOURCE,
+        "maximum::maximum",
+    );
+    append_generated_acceptance(temporary.path(), MAXIMUM_ACCEPTANCE);
+    run_generated_profiles(temporary.path(), "maximum fold");
 }
 
 #[test]
