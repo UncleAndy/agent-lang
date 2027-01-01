@@ -1694,6 +1694,9 @@ record Box { counter: leaf::Counter }
 
 const FOREIGN_RECORD_CONSUMER_SERVICE: &str = r#"agentlang 0.1;
 module service;
+fn relay(value: types::Box) -> types::Box !pure {
+    return value;
+}
 fn get_amount(value: types::Box) -> U64 !pure {
     return value.counter.amount;
 }
@@ -1704,7 +1707,8 @@ module app;
 enum State { Ready, Failed }
 record Summary { amount: U64, state: State }
 fn extract(value: types::Box) -> Summary !pure {
-    @amount: U64 = service::get_amount(value);
+    @relayed: types::Box = service::relay(value);
+    @amount: U64 = service::get_amount(@relayed);
     @state: State = State::Ready();
     @summary: Summary = Summary(@amount, @state);
     return @summary;
