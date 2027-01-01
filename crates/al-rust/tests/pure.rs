@@ -2069,6 +2069,53 @@ mod generated_acceptance {{
     }
 }
 
+const FOREIGN_ENUM_ENTRY_TYPES_SOURCE: &str = r#"agentlang 0.1;
+module types;
+enum Status { Ready, Failed }
+fn is_ready(enum_status: Status) -> Bool !pure {
+    @ready: Status = Status::Ready();
+    @matches: Bool = core::eq(enum_status, @ready);
+    return @matches;
+}
+"#;
+
+const FOREIGN_ENUM_ENTRY_APP: &str = r#"agentlang 0.1;
+module app;
+fn classify(status: types::Status) -> Bool !pure {
+    @ready: Bool = types::is_ready(status);
+    return @ready;
+}
+"#;
+
+const FOREIGN_ENUM_ENTRY_ACCEPTANCE: &str = r#"
+#[cfg(test)]
+mod generated_acceptance {
+    use super::{__agentlang_types_7479706573, classify};
+
+    #[test]
+    fn foreign_enum_entry_arguments_keep_their_module_identity() {
+        assert!(classify(__agentlang_types_7479706573::Status::Ready));
+        assert!(!classify(__agentlang_types_7479706573::Status::Failed));
+    }
+}
+"#;
+
+#[test]
+fn foreign_enum_entry_arguments_execute_in_debug_and_release() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    fs::create_dir_all(temporary.path().join("src")).expect("create AgentLang source directory");
+    fs::write(temporary.path().join("src/app.al"), FOREIGN_ENUM_ENTRY_APP)
+        .expect("write entry module");
+    write_generated_fixture(
+        temporary.path(),
+        "types.al",
+        FOREIGN_ENUM_ENTRY_TYPES_SOURCE,
+        "app::classify",
+    );
+    append_generated_acceptance(temporary.path(), FOREIGN_ENUM_ENTRY_ACCEPTANCE);
+    run_generated_profiles(temporary.path(), "foreign enum entry argument");
+}
+
 #[test]
 fn cross_module_enum_values_execute_in_debug_and_release() {
     let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
