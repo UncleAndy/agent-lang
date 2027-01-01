@@ -1779,39 +1779,11 @@ fn lower_call(
     if callee.starts_with("core::") {
         return lower_core_call(callee, &lowered);
     }
-    if let Some(fields) = module.records.get(callee) {
-        if fields.len() != lowered.len() {
-            return Err(format!(
-                "record constructor {callee} has the wrong argument count"
-            ));
-        }
-        let fields = fields
-            .iter()
-            .zip(clone_arguments(&lowered))
-            .map(|((name, _), argument)| format!("{}: {argument}", rust_ident(name)))
-            .collect::<Vec<_>>()
-            .join(", ");
-        return Ok(format!(
-            "{} {{ {fields} }}",
-            record_rust_name(module, callee, context.entry_module_name)
-        ));
+    if let Some(constructor) = lower_record_constructor(context, module, callee, &lowered)? {
+        return Ok(constructor);
     }
-    if let Some((enum_name, tag)) = callee.rsplit_once("::")
-        && let Some(tags) = module.enums.get(enum_name)
-    {
-        if !lowered.is_empty() {
-            return Err(format!(
-                "enum constructor {callee} does not accept payload values"
-            ));
-        }
-        if !tags.contains(tag) {
-            return Err(format!("unknown enum tag {callee}"));
-        }
-        return Ok(format!(
-            "{}::{}",
-            enum_rust_name(module, enum_name, context.entry_module_name),
-            rust_ident(tag)
-        ));
+    if let Some(constructor) = lower_enum_constructor(context, module, callee, &lowered)? {
+        return Ok(constructor);
     }
     if let Some(address) = resolve_function(context.project, module, callee) {
         let name = context.function_names.get(&address).ok_or_else(|| {
@@ -1826,6 +1798,109 @@ fn lower_call(
     Err(format!(
         "call target {callee:?} is not in the supported compute subset"
     ))
+}
+
+fn nominal_declaration<'a>(
+    project: &'a Project,
+    current_module: &'a Module,
+    type_path: &'a str,
+) -> Option<(&'a Module, &'a str)> {
+    if let Some((module_name, type_name)) = type_path.rsplit_once("::") {
+        project
+            .modules
+            .get(module_name)
+            .map(|type_module| (type_module, type_name))
+    } else {
+        Some((current_module, type_path))
+    }
+}
+
+type RecordDeclaration<'a> = (&'a Module, &'a str, &'a [(String, String)]);
+
+fn project_record<'a>(
+    project: &'a Project,
+    module: &'a Module,
+    type_path: &'a str,
+) -> Option<RecordDeclaration<'a>> {
+    let (type_module, type_name) = nominal_declaration(project, module, type_path)?;
+    type_module
+        .records
+        .get(type_name)
+        .map(|fields| (type_module, type_name, fields.as_slice()))
+}
+
+fn project_enum<'a>(
+    project: &'a Project,
+    module: &'a Module,
+    type_path: &'a str,
+) -> Option<(&'a Module, &'a str, &'a BTreeSet<String>)> {
+    let (type_module, type_name) = nominal_declaration(project, module, type_path)?;
+    type_module
+        .enums
+        .get(type_name)
+        .map(|tags| (type_module, type_name, tags))
+}
+
+fn lower_record_constructor(
+    context: &LoweringContext<'_>,
+    module: &Module,
+    callee: &str,
+    arguments: &[String],
+) -> Result<Option<String>, String> {
+    let Some((type_module, type_name, fields)) = project_record(context.project, module, callee)
+    else {
+        return Ok(None);
+    };
+    if fields.len() != arguments.len() {
+        return Err(format!(
+            "record constructor {callee} has the wrong argument count"
+        ));
+    }
+    let fields = fields
+        .iter()
+        .zip(clone_arguments(arguments))
+        .map(|((name, _), argument)| format!("{}: {argument}", rust_ident(name)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Ok(Some(format!(
+        "{} {{ {fields} }}",
+        record_rust_name(type_module, type_name, context.entry_module_name)
+    )))
+}
+
+fn lower_enum_constructor(
+    context: &LoweringContext<'_>,
+    module: &Module,
+    callee: &str,
+    arguments: &[String],
+) -> Result<Option<String>, String> {
+    let Some((enum_path, tag)) = callee.rsplit_once("::") else {
+        return Ok(None);
+    };
+    let Some((type_module, enum_name, tags)) = project_enum(context.project, module, enum_path)
+    else {
+        return Ok(None);
+    };
+    if !arguments.is_empty() {
+        return Err(format!(
+            "enum constructor {callee} does not accept payload values"
+        ));
+    }
+    if !tags.contains(tag) {
+        return Err(format!("unknown enum tag {callee}"));
+    }
+    Ok(Some(format!(
+        "{}::{}",
+        enum_rust_name(type_module, enum_name, context.entry_module_name),
+        rust_ident(tag)
+    )))
+}
+
+fn is_project_nominal_constructor(project: &Project, module: &Module, callee: &str) -> bool {
+    project_record(project, module, callee).is_some()
+        || callee
+            .rsplit_once("::")
+            .is_some_and(|(enum_path, _)| project_enum(project, module, enum_path).is_some())
 }
 
 fn clone_arguments(arguments: &[String]) -> Vec<String> {
@@ -2042,7 +2117,7 @@ fn lower_expression(
         if callee.starts_with("core::") {
             return lower_core_call(callee, &arguments);
         }
-        if module.records.contains_key(callee) {
+        if is_project_nominal_constructor(lowering.project, module, callee) {
             return lower_call(
                 lowering,
                 module,

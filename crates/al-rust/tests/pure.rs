@@ -1808,16 +1808,22 @@ enum Fault { Missing }
 
 const FOREIGN_RESULT_SERVICE_SOURCE: &str = r#"agentlang 0.1;
 module service;
-fn preserve(value: types::Box) -> Result<types::Box, types::Fault> !pure {
-    @answer: Result<types::Box, types::Fault> = core::ok(value);
+fn add_amount(total: U64, value: types::Box) -> U64 !pure {
+    @next: U64 = core::add(total, value.amount);
+    return @next;
+}
+fn preserve(values: List<types::Box>) -> Result<types::Box, types::Fault> !pure {
+    @amount: U64 = core::fold(values, 0u64, &add_amount);
+    @boxed: types::Box = types::Box(@amount);
+    @answer: Result<types::Box, types::Fault> = core::ok(@boxed);
     return @answer;
 }
 "#;
 
 const FOREIGN_RESULT_APP_SOURCE: &str = r#"agentlang 0.1;
 module app;
-fn pass(value: types::Box) -> Result<types::Box, types::Fault> !pure {
-    return service::preserve(value);
+fn pass(values: List<types::Box>) -> Result<types::Box, types::Fault> !pure {
+    return service::preserve(values);
 }
 "#;
 
@@ -1826,8 +1832,11 @@ const FOREIGN_RESULT_EXTERNAL_CONSUMER: &str = r#"use agentlang_generated::{
 };
 
 fn main() {
-    let payload = __agentlang_records_7479706573::Box { amount: 42 };
-    match pass(payload) {
+    let payloads = vec![
+        __agentlang_records_7479706573::Box { amount: 19 },
+        __agentlang_records_7479706573::Box { amount: 23 },
+    ];
+    match pass(payloads) {
         Ok(boxed) => assert_eq!(boxed.amount, 42),
         Err(__agentlang_types_7479706573::Fault::Missing) => {
             panic!("unexpected generated domain error")
