@@ -1710,6 +1710,106 @@ mod generated_acceptance {{
 }
 
 #[test]
+fn cross_module_record_with_enum_and_result_fields_executes_in_debug_and_release() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source_dir = temporary.path().join("src");
+    fs::create_dir(&source_dir).expect("create AgentLang source directory");
+    fs::write(
+        temporary.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.1\"\nsources = [\"src\"]\n",
+    )
+    .expect("write project manifest");
+    fs::write(
+        source_dir.join("types.al"),
+        r#"agentlang 0.1;
+module types;
+enum Phase { Ready, Failed }
+record Envelope { phase: Phase, outcome: Result<U64, U64> }
+fn wrap(value: U64) -> Envelope !pure {
+    @phase: Phase = Phase::Ready();
+    @outcome: Result<U64, U64> = core::ok(value);
+    @envelope: Envelope = Envelope(@phase, @outcome);
+    return @envelope;
+}
+fn is_ready(value: Phase) -> Bool !pure {
+    @ready: Phase = Phase::Ready();
+    @matches: Bool = core::eq(value, @ready);
+    return @matches;
+}
+"#,
+    )
+    .expect("write dependency record module");
+    fs::write(
+        source_dir.join("app.al"),
+        r#"agentlang 0.1;
+module app;
+fn accept(value: U64) -> U64 !pure {
+    return value;
+}
+fn reject(error: U64) -> U64 !pure {
+    @fallback: U64 = core::add(error, 1u64);
+    return @fallback;
+}
+fn validate(value: U64) -> Bool !pure {
+    @envelope: types::Envelope = types::wrap(value);
+    @phase_matches: Bool = types::is_ready(@envelope.phase);
+    @payload: U64 = core::case_result(@envelope.outcome, &accept, &reject);
+    @payload_matches: Bool = core::eq(@payload, value);
+    @valid: Bool = core::and(@phase_matches, @payload_matches);
+    return @valid;
+}
+"#,
+    )
+    .expect("write entry module");
+
+    let generated = compile_debug(temporary.path(), "app::validate")
+        .expect("lower cross-module record with enum and Result fields");
+    generated
+        .write_to(temporary.path())
+        .expect("write generated Cargo project");
+    let lib_path = temporary.path().join("src/lib.rs");
+    let mut lib = OpenOptions::new()
+        .append(true)
+        .open(&lib_path)
+        .expect("open generated library for acceptance test");
+    writeln!(
+        lib,
+        r#"
+#[cfg(test)]
+mod generated_acceptance {{
+    use super::validate;
+
+    #[test]
+    fn cross_module_mixed_nominal_fields_remain_typed() {{
+        assert!(validate(42));
+    }}
+}}
+"#
+    )
+    .expect("append mixed-field record acceptance test");
+
+    for profile in ["debug", "release"] {
+        let mut command = Command::new("cargo");
+        command
+            .arg("test")
+            .arg("--offline")
+            .arg("--manifest-path")
+            .arg(temporary.path().join("Cargo.toml"))
+            .env("CARGO_TARGET_DIR", temporary.path().join(profile));
+        if profile == "release" {
+            command.arg("--release");
+        }
+        let output = command.output().expect("run generated Cargo project");
+        assert!(
+            output.status.success(),
+            "generated mixed-field record {profile} project failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
 fn map_preserves_empty_order_and_duplicate_elements_in_debug_and_release() {
     let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
     let source = temporary.path().join("mapping.al");

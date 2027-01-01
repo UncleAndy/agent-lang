@@ -998,7 +998,7 @@ fn enum_rust_name(module: &Module, enum_name: &str, entry_module_name: &str) -> 
     if module.name == entry_module_name {
         enum_name
     } else {
-        format!("{}::{enum_name}", enum_module_name(module))
+        format!("crate::{}::{enum_name}", enum_module_name(module))
     }
 }
 

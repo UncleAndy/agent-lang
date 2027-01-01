@@ -1573,16 +1573,7 @@ fn projected_value_type(
                 ))
             })?;
         let next_origin = record_module.to_owned();
-        ty = if !field_type.contains("::")
-            && record_module != module.name
-            && modules
-                .get(record_module)
-                .is_some_and(|source| source.records.contains_key(&field_type))
-        {
-            format!("{record_module}::{field_type}")
-        } else {
-            field_type
-        };
+        ty = canonical_type(modules, record_module, &field_type);
         origin = next_origin;
     }
     Ok(Some(ty))
