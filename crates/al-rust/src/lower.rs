@@ -4,14 +4,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use al_core::{
-    ContractKind, ExecutionDomain, FunctionAddress, FunctionBody, GraphNode, Module, Project,
-    ProjectSnapshot, RegionAddress, Signature, SourceSpan, load_project, project_snapshot,
+    ContractKind, DeclarationAddress, ExecutionDomain, ExecutionRegion, FunctionAddress,
+    FunctionBody, GraphNode, Module, Project, ProjectSnapshot, RegionAddress, Signature,
+    SourceSpan, TransferPoint, TypeAddress, load_project, project_snapshot,
 };
 
 #[derive(Debug)]
 pub enum BackendError {
     Graph(al_core::Error),
     EntryNotFound(String),
+    InvalidRequest(String),
     ProviderNotBound {
         target: String,
         source_path: PathBuf,
@@ -33,6 +35,7 @@ impl BackendError {
     pub const fn stage(&self) -> &'static str {
         match self {
             Self::Graph(_) => "graph",
+            Self::InvalidRequest(_) => "backend-input",
             Self::ProviderNotBound { .. } => "provider-resolution",
             Self::Unsupported { .. } | Self::EntryNotFound(_) => "lowering",
             Self::Io { .. } => "backend-io",
@@ -45,6 +48,7 @@ impl fmt::Display for BackendError {
         match self {
             Self::Graph(error) => write!(formatter, "graph check failed: {error}"),
             Self::EntryNotFound(entry) => write!(formatter, "entry {entry:?} was not found"),
+            Self::InvalidRequest(reason) => write!(formatter, "invalid backend request: {reason}"),
             Self::ProviderNotBound {
                 target,
                 source_path,
@@ -83,9 +87,10 @@ impl std::error::Error for BackendError {
         match self {
             Self::Graph(error) => Some(error),
             Self::Io { source, .. } => Some(source),
-            Self::EntryNotFound(_) | Self::ProviderNotBound { .. } | Self::Unsupported { .. } => {
-                None
-            }
+            Self::EntryNotFound(_)
+            | Self::InvalidRequest(_)
+            | Self::ProviderNotBound { .. }
+            | Self::Unsupported { .. } => None,
         }
     }
 }
@@ -119,6 +124,20 @@ impl BuildProfile {
             Self::Release => "release",
         }
     }
+}
+
+/// Inputs resolved by the graph layer for one Rust lowering request.
+///
+/// `project` must come from `al_core::load_project`; `snapshot` must be its graph snapshot.
+#[derive(Debug, Clone)]
+pub struct BackendRequest<'a> {
+    pub project: &'a Project,
+    pub snapshot: &'a ProjectSnapshot,
+    pub checked_region: ExecutionRegion,
+    pub typed_bridge_contracts: Vec<TransferPoint>,
+    pub selected_entry: FunctionAddress,
+    pub reachable_declarations: BTreeSet<DeclarationAddress>,
+    pub profile: BuildProfile,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -223,17 +242,144 @@ pub fn compile_project(
 ) -> Result<GeneratedProject, BackendError> {
     let project = load_project(path)?;
     let snapshot = project_snapshot(&project)?;
-    let entry_address = entry_address(entry)?;
-    let reachable = reachable_functions(&project, &entry_address)?;
-    ensure_compute_regions(&snapshot, &reachable)?;
-    ensure_supported_cross_module_types(&project, &entry_address, &reachable)?;
-    let (lib_rs, source_map) = emit_project(&project, &reachable, &entry_address)?;
+    let selected_entry = entry_address(entry)?;
+    let request = backend_request_for_entry(&project, &snapshot, selected_entry, profile)?;
+    lower_checked_region(request)
+}
+
+fn backend_request_for_entry<'a>(
+    project: &'a Project,
+    snapshot: &'a ProjectSnapshot,
+    selected_entry: FunctionAddress,
+    profile: BuildProfile,
+) -> Result<BackendRequest<'a>, BackendError> {
+    let reachable = reachable_functions(project, &selected_entry)?;
+    let region_address = RegionAddress {
+        function: selected_entry.clone(),
+    };
+    let checked_region = snapshot
+        .execution
+        .regions
+        .get(&region_address)
+        .cloned()
+        .ok_or_else(|| BackendError::EntryNotFound(format_function(&selected_entry)))?;
+    Ok(BackendRequest {
+        project,
+        snapshot,
+        checked_region,
+        typed_bridge_contracts: reachable_bridge_contracts(snapshot, &reachable),
+        reachable_declarations: reachable_declarations(project, &reachable),
+        selected_entry,
+        profile,
+    })
+}
+
+/// Lowers one checked compute region and its verified reachable declaration closure.
+pub fn lower_checked_region(request: BackendRequest<'_>) -> Result<GeneratedProject, BackendError> {
+    let reachable = validate_request(&request)?;
+    ensure_compute_regions(request.snapshot, &reachable)?;
+    ensure_supported_cross_module_types(request.project, &request.selected_entry, &reachable)?;
+    let (lib_rs, source_map) = emit_project(request.project, &reachable, &request.selected_entry)?;
     Ok(GeneratedProject {
         cargo_toml: generated_manifest(),
         lib_rs,
         source_map,
-        profile,
+        profile: request.profile,
     })
+}
+
+fn validate_request(
+    request: &BackendRequest<'_>,
+) -> Result<BTreeSet<FunctionAddress>, BackendError> {
+    let current_snapshot = project_snapshot(request.project)?;
+    if current_snapshot != *request.snapshot {
+        return Err(BackendError::InvalidRequest(
+            "snapshot does not describe the supplied checked project".into(),
+        ));
+    }
+    validate_region_input(request)?;
+    validate_reachable_inputs(request)
+}
+
+fn validate_region_input(request: &BackendRequest<'_>) -> Result<(), BackendError> {
+    let expected_address = RegionAddress {
+        function: request.selected_entry.clone(),
+    };
+    if request.checked_region.address != expected_address
+        || request.snapshot.execution.regions.get(&expected_address)
+            != Some(&request.checked_region)
+    {
+        return Err(BackendError::InvalidRequest(
+            "checked region does not match the selected entry and snapshot".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_reachable_inputs(
+    request: &BackendRequest<'_>,
+) -> Result<BTreeSet<FunctionAddress>, BackendError> {
+    let reachable = reachable_functions(request.project, &request.selected_entry)?;
+    let declarations = reachable_declarations(request.project, &reachable);
+    if declarations != request.reachable_declarations {
+        return Err(BackendError::InvalidRequest(
+            "reachable declarations do not match the selected entry closure".into(),
+        ));
+    }
+    if reachable_bridge_contracts(request.snapshot, &reachable) != request.typed_bridge_contracts {
+        return Err(BackendError::InvalidRequest(
+            "typed bridge contracts do not match the checked execution plan".into(),
+        ));
+    }
+    Ok(reachable)
+}
+
+fn reachable_declarations(
+    project: &Project,
+    reachable: &BTreeSet<FunctionAddress>,
+) -> BTreeSet<DeclarationAddress> {
+    let mut declarations = reachable
+        .iter()
+        .cloned()
+        .map(DeclarationAddress::Function)
+        .collect::<BTreeSet<_>>();
+    for module_name in generated_type_modules(project, reachable) {
+        let Some(module) = project.modules.get(&module_name) else {
+            continue;
+        };
+        declarations.extend(
+            module
+                .records
+                .keys()
+                .chain(module.enums.keys())
+                .map(|type_name| {
+                    DeclarationAddress::Type(TypeAddress {
+                        module_path: module_name.clone(),
+                        type_name: type_name.clone(),
+                    })
+                }),
+        );
+    }
+    declarations
+}
+
+fn reachable_bridge_contracts(
+    snapshot: &ProjectSnapshot,
+    reachable: &BTreeSet<FunctionAddress>,
+) -> Vec<TransferPoint> {
+    snapshot
+        .execution
+        .transfer_points
+        .iter()
+        .filter(|bridge| {
+            reachable.contains(&bridge.from.function) || reachable.contains(&bridge.to.function)
+        })
+        .cloned()
+        .collect()
+}
+
+fn format_function(address: &FunctionAddress) -> String {
+    format!("{}::{}", address.module_path, address.function)
 }
 
 fn entry_address(entry: &str) -> Result<FunctionAddress, BackendError> {

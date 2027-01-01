@@ -185,6 +185,8 @@ why = "После удаления пробелов сообщение може�
 
 **Resolved build-profile coverage:** The CLI resolves `--release` to the backend's `BuildProfile` before lowering. `GeneratedProject` retains that profile, and the CLI uses the returned profile for Cargo's release flag and its JSON/text result; tests cover explicit debug and release selection.
 
+**Checked-region backend boundary coverage:** `BackendRequest` carries the loaded project and matching snapshot, selected execution region, snapshot-derived typed bridge contracts, selected entry, reachable declaration closure and resolved profile into `lower_checked_region`. The boundary rejects a mismatched snapshot/region, incomplete reachable declarations and bridge contracts not present in the checked execution plan. Generated compute requests pass in both profile modes; carrying bridge contracts does not claim cross-domain lowering, which remains unimplemented.
+
 **Maximum fold boundary coverage:** A generated `maximum::maximum` fixture uses an AgentLang-local `larger` callback with `core::fold` and `core::choose`. Debug/release execution covers empty input, equal maxima and `u64::MAX`. This validates the pure algorithm path; it does not verify the external provider binding declared by the published `peak::maximum`, which remains outside the confirmed slice.
 
 **Backend failure-stage coverage:** An unbound external function now reports a distinct `provider-resolution` stage and points to its `.al` declaration. Project parse/semantic failures report `graph`, unsupported lowering and missing entries report `lowering`, and Cargo compiler diagnostics retain their `rustc` stage and generated-source mapping. A returned AgentLang `Result::Err` remains a domain value, not a build diagnostic.

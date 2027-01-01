@@ -2690,6 +2690,212 @@ mod generated_acceptance {{
 }
 
 #[test]
+fn backend_request_lowers_checked_region_with_explicit_inputs() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source = temporary.path().join("request.al");
+    fs::write(
+        &source,
+        "agentlang 0.1;\nmodule request;\nfn run() -> U64 !pure { return 7u64; }\n",
+    )
+    .expect("write AgentLang source");
+    let project = al_core::load_project(&source).expect("load checked project");
+    let snapshot = al_core::project_snapshot(&project).expect("snapshot checked project");
+    let entry = al_core::FunctionAddress {
+        module_path: "request".into(),
+        function: "run".into(),
+    };
+    let region_address = al_core::RegionAddress {
+        function: entry.clone(),
+    };
+    let region = snapshot
+        .execution
+        .regions
+        .get(&region_address)
+        .expect("checked compute region");
+    let reachable =
+        std::collections::BTreeSet::from([al_core::DeclarationAddress::Function(entry.clone())]);
+    let generated = al_rust::lower_checked_region(al_rust::BackendRequest {
+        project: &project,
+        snapshot: &snapshot,
+        checked_region: region.clone(),
+        typed_bridge_contracts: Vec::new(),
+        selected_entry: entry.clone(),
+        reachable_declarations: reachable,
+        profile: BuildProfile::Release,
+    })
+    .expect("lower explicit checked-region request");
+    assert_eq!(generated.profile, BuildProfile::Release);
+    assert!(generated.lib_rs.contains("pub fn run() -> u64"));
+}
+
+#[test]
+fn backend_request_rejects_snapshot_not_matching_project() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source = temporary.path().join("request.al");
+    fs::write(
+        &source,
+        "agentlang 0.1;\nmodule request;\nfn run() -> U64 !pure { return 7u64; }\n",
+    )
+    .expect("write AgentLang source");
+    let project = al_core::load_project(&source).expect("load checked project");
+    let snapshot = al_core::project_snapshot(&project).expect("snapshot checked project");
+    let entry = al_core::FunctionAddress {
+        module_path: "request".into(),
+        function: "run".into(),
+    };
+    let region_address = al_core::RegionAddress {
+        function: entry.clone(),
+    };
+    let region = snapshot
+        .execution
+        .regions
+        .get(&region_address)
+        .expect("checked compute region")
+        .clone();
+    let mut mismatched_snapshot = snapshot;
+    mismatched_snapshot.execution.regions.clear();
+    let reachable =
+        std::collections::BTreeSet::from([al_core::DeclarationAddress::Function(entry.clone())]);
+    let error = al_rust::lower_checked_region(al_rust::BackendRequest {
+        project: &project,
+        snapshot: &mismatched_snapshot,
+        checked_region: region,
+        typed_bridge_contracts: Vec::new(),
+        selected_entry: entry,
+        reachable_declarations: reachable,
+        profile: BuildProfile::Debug,
+    })
+    .expect_err("reject a snapshot that no longer describes the project");
+    assert_eq!(error.stage(), "backend-input");
+}
+
+#[test]
+fn backend_request_rejects_region_not_bound_to_entry() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source = temporary.path().join("request.al");
+    fs::write(
+        &source,
+        "agentlang 0.1;\nmodule request;\nfn run() -> U64 !pure { return 7u64; }\n",
+    )
+    .expect("write AgentLang source");
+    let project = al_core::load_project(&source).expect("load checked project");
+    let snapshot = al_core::project_snapshot(&project).expect("snapshot checked project");
+    let entry = al_core::FunctionAddress {
+        module_path: "request".into(),
+        function: "run".into(),
+    };
+    let region_address = al_core::RegionAddress {
+        function: entry.clone(),
+    };
+    let mut region = snapshot
+        .execution
+        .regions
+        .get(&region_address)
+        .expect("checked compute region")
+        .clone();
+    region.address.function.function = "other".into();
+    let reachable =
+        std::collections::BTreeSet::from([al_core::DeclarationAddress::Function(entry.clone())]);
+    let error = al_rust::lower_checked_region(al_rust::BackendRequest {
+        project: &project,
+        snapshot: &snapshot,
+        checked_region: region,
+        typed_bridge_contracts: Vec::new(),
+        selected_entry: entry,
+        reachable_declarations: reachable,
+        profile: BuildProfile::Debug,
+    })
+    .expect_err("reject region from a different entry");
+    assert_eq!(error.stage(), "backend-input");
+}
+
+#[test]
+fn backend_request_rejects_bridge_contract_absent_from_snapshot() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source = temporary.path().join("request.al");
+    fs::write(
+        &source,
+        "agentlang 0.1;\nmodule request;\nfn run() -> U64 !pure { return 7u64; }\n",
+    )
+    .expect("write AgentLang source");
+    let project = al_core::load_project(&source).expect("load checked project");
+    let snapshot = al_core::project_snapshot(&project).expect("snapshot checked project");
+    let entry = al_core::FunctionAddress {
+        module_path: "request".into(),
+        function: "run".into(),
+    };
+    let region_address = al_core::RegionAddress {
+        function: entry.clone(),
+    };
+    let region = snapshot
+        .execution
+        .regions
+        .get(&region_address)
+        .expect("checked compute region")
+        .clone();
+    let reachable =
+        std::collections::BTreeSet::from([al_core::DeclarationAddress::Function(entry.clone())]);
+    let bridge = al_core::TransferPoint {
+        source: al_core::NodeAddress {
+            function: entry.clone(),
+            node_id: "invented".into(),
+        },
+        from: region_address.clone(),
+        to: region_address,
+        value_type: "U64".into(),
+        kind: al_core::TransferKind::ScalarResult,
+    };
+    let error = al_rust::lower_checked_region(al_rust::BackendRequest {
+        project: &project,
+        snapshot: &snapshot,
+        checked_region: region,
+        typed_bridge_contracts: vec![bridge],
+        selected_entry: entry,
+        reachable_declarations: reachable,
+        profile: BuildProfile::Debug,
+    })
+    .expect_err("reject bridge contract not present in the checked graph");
+    assert_eq!(error.stage(), "backend-input");
+}
+
+#[test]
+fn backend_request_rejects_incomplete_reachable_declaration_closure() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source = temporary.path().join("request.al");
+    fs::write(
+        &source,
+        "agentlang 0.1;\nmodule request;\nfn run() -> U64 !pure { return 7u64; }\n",
+    )
+    .expect("write AgentLang source");
+    let project = al_core::load_project(&source).expect("load checked project");
+    let snapshot = al_core::project_snapshot(&project).expect("snapshot checked project");
+    let entry = al_core::FunctionAddress {
+        module_path: "request".into(),
+        function: "run".into(),
+    };
+    let region_address = al_core::RegionAddress {
+        function: entry.clone(),
+    };
+    let region = snapshot
+        .execution
+        .regions
+        .get(&region_address)
+        .expect("checked compute region")
+        .clone();
+    let error = al_rust::lower_checked_region(al_rust::BackendRequest {
+        project: &project,
+        snapshot: &snapshot,
+        checked_region: region,
+        typed_bridge_contracts: Vec::new(),
+        selected_entry: entry,
+        reachable_declarations: std::collections::BTreeSet::new(),
+        profile: BuildProfile::Debug,
+    })
+    .expect_err("reject incomplete reachable declaration closure");
+    assert_eq!(error.stage(), "backend-input");
+}
+
+#[test]
 fn compile_project_preserves_the_resolved_build_profile() {
     let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
     let source = temporary.path().join("profile.al");
