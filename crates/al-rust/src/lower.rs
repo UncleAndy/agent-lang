@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -240,11 +240,26 @@ pub fn compile_project(
     entry: &str,
     profile: BuildProfile,
 ) -> Result<GeneratedProject, BackendError> {
+    compile_project_with_graph_providers(path, entry, profile, &BTreeMap::new())
+}
+
+pub fn compile_project_with_graph_providers(
+    path: &Path,
+    entry: &str,
+    profile: BuildProfile,
+    graph_provider_bindings: &BTreeMap<FunctionAddress, FunctionAddress>,
+) -> Result<GeneratedProject, BackendError> {
     let project = load_project(path)?;
     let snapshot = project_snapshot(&project)?;
     let selected_entry = entry_address(entry)?;
-    let request = backend_request_for_entry(&project, &snapshot, selected_entry, profile)?;
-    lower_checked_region(request)
+    let request = backend_request_for_entry(
+        &project,
+        &snapshot,
+        selected_entry,
+        profile,
+        graph_provider_bindings,
+    )?;
+    lower_checked_region_with_graph_providers(request, graph_provider_bindings)
 }
 
 fn backend_request_for_entry<'a>(
@@ -252,8 +267,9 @@ fn backend_request_for_entry<'a>(
     snapshot: &'a ProjectSnapshot,
     selected_entry: FunctionAddress,
     profile: BuildProfile,
+    graph_provider_bindings: &BTreeMap<FunctionAddress, FunctionAddress>,
 ) -> Result<BackendRequest<'a>, BackendError> {
-    let reachable = reachable_functions(project, &selected_entry)?;
+    let reachable = reachable_functions(project, &selected_entry, graph_provider_bindings)?;
     let region_address = RegionAddress {
         function: selected_entry.clone(),
     };
@@ -276,10 +292,24 @@ fn backend_request_for_entry<'a>(
 
 /// Lowers one checked compute region and its verified reachable declaration closure.
 pub fn lower_checked_region(request: BackendRequest<'_>) -> Result<GeneratedProject, BackendError> {
-    let reachable = validate_request(&request)?;
+    lower_checked_region_with_graph_providers(request, &BTreeMap::new())
+}
+
+fn lower_checked_region_with_graph_providers(
+    request: BackendRequest<'_>,
+    graph_provider_bindings: &BTreeMap<FunctionAddress, FunctionAddress>,
+) -> Result<GeneratedProject, BackendError> {
+    validate_graph_provider_bindings(request.project, graph_provider_bindings)?;
+    let reachable = validate_request(&request, graph_provider_bindings)?;
+    ensure_no_linked_recursion(request.project, &reachable, graph_provider_bindings)?;
     ensure_compute_regions(request.snapshot, &reachable)?;
     ensure_supported_cross_module_types(request.project, &request.selected_entry, &reachable)?;
-    let (lib_rs, source_map) = emit_project(request.project, &reachable, &request.selected_entry)?;
+    let (lib_rs, source_map) = emit_project(
+        request.project,
+        &reachable,
+        &request.selected_entry,
+        graph_provider_bindings,
+    )?;
     Ok(GeneratedProject {
         cargo_toml: generated_manifest(),
         lib_rs,
@@ -290,6 +320,7 @@ pub fn lower_checked_region(request: BackendRequest<'_>) -> Result<GeneratedProj
 
 fn validate_request(
     request: &BackendRequest<'_>,
+    graph_provider_bindings: &BTreeMap<FunctionAddress, FunctionAddress>,
 ) -> Result<BTreeSet<FunctionAddress>, BackendError> {
     let current_snapshot = project_snapshot(request.project)?;
     if current_snapshot != *request.snapshot {
@@ -298,7 +329,7 @@ fn validate_request(
         ));
     }
     validate_region_input(request)?;
-    validate_reachable_inputs(request)
+    validate_reachable_inputs(request, graph_provider_bindings)
 }
 
 fn validate_region_input(request: &BackendRequest<'_>) -> Result<(), BackendError> {
@@ -318,8 +349,13 @@ fn validate_region_input(request: &BackendRequest<'_>) -> Result<(), BackendErro
 
 fn validate_reachable_inputs(
     request: &BackendRequest<'_>,
+    graph_provider_bindings: &BTreeMap<FunctionAddress, FunctionAddress>,
 ) -> Result<BTreeSet<FunctionAddress>, BackendError> {
-    let reachable = reachable_functions(request.project, &request.selected_entry)?;
+    let reachable = reachable_functions(
+        request.project,
+        &request.selected_entry,
+        graph_provider_bindings,
+    )?;
     let declarations = reachable_declarations(request.project, &reachable);
     if declarations != request.reachable_declarations {
         return Err(BackendError::InvalidRequest(
@@ -380,16 +416,175 @@ fn entry_address(entry: &str) -> Result<FunctionAddress, BackendError> {
     })
 }
 
+fn validate_graph_provider_bindings(
+    project: &Project,
+    bindings: &BTreeMap<FunctionAddress, FunctionAddress>,
+) -> Result<(), BackendError> {
+    for (external, provider) in bindings {
+        validate_graph_provider_binding(project, external, provider)?;
+    }
+    Ok(())
+}
+
+fn validate_graph_provider_binding(
+    project: &Project,
+    external: &FunctionAddress,
+    provider: &FunctionAddress,
+) -> Result<(), BackendError> {
+    let (external_module, external_signature) = find_external_signature(project, external)?;
+    let (provider_module, provider_signature) = find_graph_provider(project, provider)?;
+    if !same_provider_signature(external_signature, provider_signature)
+        || !same_provider_contracts(external_module, provider_module, external, provider)
+    {
+        return Err(BackendError::InvalidRequest(format!(
+            "graph provider {} does not match external {}",
+            format_function(provider),
+            format_function(external)
+        )));
+    }
+    Ok(())
+}
+
+fn find_external_signature<'a>(
+    project: &'a Project,
+    address: &FunctionAddress,
+) -> Result<(&'a Module, &'a Signature), BackendError> {
+    project
+        .modules
+        .get(&address.module_path)
+        .and_then(|module| {
+            module
+                .external
+                .iter()
+                .find(|signature| signature.name == address.function)
+                .map(|signature| (module, signature))
+        })
+        .ok_or_else(|| {
+            BackendError::InvalidRequest(format!(
+                "{} is not an external declaration",
+                format_function(address)
+            ))
+        })
+}
+
+fn find_graph_provider<'a>(
+    project: &'a Project,
+    address: &FunctionAddress,
+) -> Result<(&'a Module, &'a Signature), BackendError> {
+    project
+        .modules
+        .get(&address.module_path)
+        .and_then(|module| {
+            module
+                .functions
+                .iter()
+                .find(|signature| signature.name == address.function)
+                .map(|signature| (module, signature))
+        })
+        .ok_or_else(|| {
+            BackendError::InvalidRequest(format!(
+                "{} is not an AgentLang function",
+                format_function(address)
+            ))
+        })
+}
+
+fn same_provider_signature(external: &Signature, provider: &Signature) -> bool {
+    external.arg_types == provider.arg_types
+        && external.returns == provider.returns
+        && external.pure == provider.pure
+        && external.effects == provider.effects
+}
+
+fn same_provider_contracts(
+    external_module: &Module,
+    provider_module: &Module,
+    external: &FunctionAddress,
+    provider: &FunctionAddress,
+) -> bool {
+    let obligations = |module: &Module, owner: &str| {
+        module
+            .contracts
+            .iter()
+            .filter(|clause| clause.owner == owner)
+            .map(|clause| (clause.kind.clone(), clause.expression.trim().to_owned()))
+            .collect::<BTreeSet<_>>()
+    };
+    obligations(external_module, &external.function)
+        == obligations(provider_module, &provider.function)
+}
+
+fn ensure_no_linked_recursion(
+    project: &Project,
+    reachable: &BTreeSet<FunctionAddress>,
+    bindings: &BTreeMap<FunctionAddress, FunctionAddress>,
+) -> Result<(), BackendError> {
+    let call_graph = reachable_call_graph(project, reachable, bindings)?;
+    let mut visiting = BTreeSet::new();
+    let mut visited = BTreeSet::new();
+    if call_graph
+        .keys()
+        .any(|address| call_graph_has_cycle(address, &call_graph, &mut visiting, &mut visited))
+    {
+        return Err(BackendError::InvalidRequest(
+            "graph provider bindings introduce linked recursion".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn reachable_call_graph(
+    project: &Project,
+    reachable: &BTreeSet<FunctionAddress>,
+    bindings: &BTreeMap<FunctionAddress, FunctionAddress>,
+) -> Result<BTreeMap<FunctionAddress, BTreeSet<FunctionAddress>>, BackendError> {
+    let mut call_graph = BTreeMap::new();
+    for address in reachable {
+        let module = project
+            .modules
+            .get(&address.module_path)
+            .ok_or_else(|| BackendError::EntryNotFound(format_function(address)))?;
+        let body = find_body(module, address)?;
+        let targets = body_targets(project, module, body)
+            .into_iter()
+            .map(|target| bindings.get(&target).cloned().unwrap_or(target))
+            .filter(|target| reachable.contains(target))
+            .collect();
+        call_graph.insert(address.clone(), targets);
+    }
+    Ok(call_graph)
+}
+
+fn call_graph_has_cycle(
+    address: &FunctionAddress,
+    call_graph: &BTreeMap<FunctionAddress, BTreeSet<FunctionAddress>>,
+    visiting: &mut BTreeSet<FunctionAddress>,
+    visited: &mut BTreeSet<FunctionAddress>,
+) -> bool {
+    if visited.contains(address) {
+        return false;
+    }
+    if !visiting.insert(address.clone()) {
+        return true;
+    }
+    let cycle = call_graph.get(address).is_some_and(|targets| {
+        targets
+            .iter()
+            .any(|target| call_graph_has_cycle(target, call_graph, visiting, visited))
+    });
+    visiting.remove(address);
+    visited.insert(address.clone());
+    cycle
+}
+
 fn reachable_functions(
     project: &Project,
     entry: &FunctionAddress,
+    graph_provider_bindings: &BTreeMap<FunctionAddress, FunctionAddress>,
 ) -> Result<BTreeSet<FunctionAddress>, BackendError> {
     let mut pending = vec![entry.clone()];
     let mut reachable = BTreeSet::new();
     while let Some(address) = pending.pop() {
-        if !reachable.insert(address.clone()) {
-            continue;
-        }
         let module = project.modules.get(&address.module_path).ok_or_else(|| {
             BackendError::EntryNotFound(format!("{}::{}", address.module_path, address.function))
         })?;
@@ -398,22 +593,12 @@ fn reachable_functions(
             .iter()
             .find(|item| item.name == address.function)
         else {
-            if let Some(signature) = module
-                .external
-                .iter()
-                .find(|item| item.name == address.function)
-            {
-                return Err(BackendError::ProviderNotBound {
-                    target: format!("{}::{}", address.module_path, address.function),
-                    source_path: module.path.clone(),
-                    source_span: signature.source_span.clone(),
-                });
-            }
-            return Err(BackendError::EntryNotFound(format!(
-                "{}::{}",
-                address.module_path, address.function
-            )));
+            enqueue_graph_provider(module, &address, graph_provider_bindings, &mut pending)?;
+            continue;
         };
+        if !reachable.insert(address.clone()) {
+            continue;
+        }
         let body = module
             .bodies
             .iter()
@@ -424,11 +609,31 @@ fn reachable_functions(
                     address.module_path, address.function
                 ))
             })?;
-        for target in body_targets(project, module, body) {
-            pending.push(target);
-        }
+        pending.extend(body_targets(project, module, body));
     }
     Ok(reachable)
+}
+
+fn enqueue_graph_provider(
+    module: &Module,
+    external: &FunctionAddress,
+    bindings: &BTreeMap<FunctionAddress, FunctionAddress>,
+    pending: &mut Vec<FunctionAddress>,
+) -> Result<(), BackendError> {
+    let signature = module
+        .external
+        .iter()
+        .find(|item| item.name == external.function)
+        .ok_or_else(|| BackendError::EntryNotFound(format_function(external)))?;
+    let provider = bindings
+        .get(external)
+        .ok_or_else(|| BackendError::ProviderNotBound {
+            target: format_function(external),
+            source_path: module.path.clone(),
+            source_span: signature.source_span.clone(),
+        })?;
+    pending.push(provider.clone());
+    Ok(())
 }
 
 fn body_targets(project: &Project, module: &Module, body: &FunctionBody) -> Vec<FunctionAddress> {
@@ -531,6 +736,7 @@ fn emit_project(
     project: &Project,
     reachable: &BTreeSet<FunctionAddress>,
     entry: &FunctionAddress,
+    graph_provider_bindings: &BTreeMap<FunctionAddress, FunctionAddress>,
 ) -> Result<(String, Vec<SourceMapEntry>), BackendError> {
     let module_count = reachable
         .iter()
@@ -538,7 +744,7 @@ fn emit_project(
         .collect::<BTreeSet<_>>()
         .len();
     let mut allocated_names = BTreeSet::from([rust_ident(&entry.function)]);
-    let function_names = reachable
+    let mut function_names = reachable
         .iter()
         .enumerate()
         .map(|(index, address)| {
@@ -557,6 +763,11 @@ fn emit_project(
             (address.clone(), name)
         })
         .collect::<std::collections::BTreeMap<_, _>>();
+    for (external, provider) in graph_provider_bindings {
+        if let Some(generated_name) = function_names.get(provider).cloned() {
+            function_names.insert(external.clone(), generated_name);
+        }
+    }
 
     let mut generated = GeneratedOutput::default();
     let reachable_types = reachable_type_addresses(project, reachable);

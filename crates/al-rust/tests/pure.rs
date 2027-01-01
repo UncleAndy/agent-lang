@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
@@ -790,6 +791,193 @@ fn case_result_executes_only_the_selected_callback_in_debug_and_release() {
     );
     append_generated_acceptance(temporary.path(), CASE_RESULT_SELECTION_ACCEPTANCE);
     run_generated_profiles(temporary.path(), "case_result callback selection");
+}
+
+#[test]
+fn published_peak_maximum_runs_with_its_agentlang_provider_in_both_profiles() {
+    for (profile_name, profile) in [
+        ("debug", BuildProfile::Debug),
+        ("release", BuildProfile::Release),
+    ] {
+        let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+        let source = temporary.path().join("peak.al");
+        fs::write(&source, include_str!("../../../docs/v0.1/examples/peak.al"))
+            .expect("write published peak example");
+        let bindings = BTreeMap::from([(
+            al_core::FunctionAddress {
+                module_path: "peak".into(),
+                function: "larger".into(),
+            },
+            al_core::FunctionAddress {
+                module_path: "peak".into(),
+                function: "local_larger".into(),
+            },
+        )]);
+        let generated = al_rust::compile_project_with_graph_providers(
+            &source,
+            "peak::maximum",
+            profile,
+            &bindings,
+        )
+        .expect("compile peak with explicit AgentLang provider");
+        assert_eq!(generated.profile, profile);
+        let generated_root = temporary.path().join(profile_name);
+        generated
+            .write_to(&generated_root)
+            .expect("write provider-bound generated Cargo project");
+        append_generated_acceptance(
+            &generated_root,
+            r#"
+#[cfg(test)]
+mod provider_acceptance {
+    use super::maximum;
+
+    #[test]
+    fn provider_obeys_maximum_boundaries() {
+        assert_eq!(maximum(vec![]), 0);
+        assert_eq!(maximum(vec![7, 7, 3]), 7);
+        assert_eq!(maximum(vec![1, u64::MAX, 5]), u64::MAX);
+    }
+}
+"#,
+        );
+        let mut command = Command::new("cargo");
+        command
+            .arg("test")
+            .arg("--offline")
+            .arg("--manifest-path")
+            .arg(generated_root.join("Cargo.toml"))
+            .env("CARGO_TARGET_DIR", temporary.path().join("target"));
+        if profile == BuildProfile::Release {
+            command.arg("--release");
+        }
+        let output = command
+            .output()
+            .expect("run provider-bound generated project");
+        assert!(
+            output.status.success(),
+            "provider-bound {profile_name} project failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn graph_provider_binding_rejects_signature_mismatch() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source = temporary.path().join("peak.al");
+    fs::write(&source, include_str!("../../../docs/v0.1/examples/peak.al"))
+        .expect("write published peak example");
+    let bindings = BTreeMap::from([(
+        al_core::FunctionAddress {
+            module_path: "peak".into(),
+            function: "larger".into(),
+        },
+        al_core::FunctionAddress {
+            module_path: "peak".into(),
+            function: "maximum".into(),
+        },
+    )]);
+    let error = al_rust::compile_project_with_graph_providers(
+        &source,
+        "peak::maximum",
+        BuildProfile::Debug,
+        &bindings,
+    )
+    .expect_err("reject a provider with a different signature");
+    assert!(
+        error.to_string().contains("does not match external"),
+        "unexpected provider error: {error}"
+    );
+}
+
+#[test]
+fn graph_provider_binding_rejects_contract_mismatch() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source = temporary.path().join("linked.al");
+    fs::write(
+        &source,
+        r#"agentlang 0.1;
+module linked;
+external relay(value: U64) -> U64 !pure stable idempotent {
+    ensures core::eq(result, value);
+}
+fn provider(value: U64) -> U64 !pure {
+    return value;
+}
+fn run(value: U64) -> U64 !pure {
+    return relay(value);
+}
+"#,
+    )
+    .expect("write project with provider contract mismatch");
+    let bindings = BTreeMap::from([(
+        al_core::FunctionAddress {
+            module_path: "linked".into(),
+            function: "relay".into(),
+        },
+        al_core::FunctionAddress {
+            module_path: "linked".into(),
+            function: "provider".into(),
+        },
+    )]);
+    let error = al_rust::compile_project_with_graph_providers(
+        &source,
+        "linked::run",
+        BuildProfile::Debug,
+        &bindings,
+    )
+    .expect_err("reject a provider that omits the external contract");
+    assert!(
+        error.to_string().contains("does not match external"),
+        "unexpected provider error: {error}"
+    );
+}
+
+#[test]
+fn graph_provider_linking_rejects_indirect_recursion() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source = temporary.path().join("linked.al");
+    fs::write(
+        &source,
+        r#"agentlang 0.1;
+module linked;
+external relay(value: U64) -> U64 !pure stable idempotent {
+    ensures core::eq(result, value);
+}
+fn provider(value: U64) -> U64 !pure
+    ensures core::eq(result, value);
+{
+    return relay(value);
+}
+fn run(value: U64) -> U64 !pure {
+    return relay(value);
+}
+"#,
+    )
+    .expect("write linked-provider source");
+    let bindings = BTreeMap::from([(
+        al_core::FunctionAddress {
+            module_path: "linked".into(),
+            function: "relay".into(),
+        },
+        al_core::FunctionAddress {
+            module_path: "linked".into(),
+            function: "provider".into(),
+        },
+    )]);
+    let error = al_rust::compile_project_with_graph_providers(
+        &source,
+        "linked::run",
+        BuildProfile::Debug,
+        &bindings,
+    )
+    .expect_err("reject a provider whose linked call graph is recursive");
+    assert!(
+        error.to_string().contains("linked recursion"),
+        "unexpected provider error: {error}"
+    );
 }
 
 #[test]
