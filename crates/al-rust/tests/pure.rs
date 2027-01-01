@@ -1766,6 +1766,145 @@ mod generated_acceptance {{
 }
 
 #[test]
+fn boolean_binary_operations_evaluate_both_operands_strictly_in_debug_and_release() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source = temporary.path().join("strict_logic.al");
+    fs::write(
+        &source,
+        r#"agentlang 0.1;
+module strict_logic;
+fn and_case() -> Bool !pure {
+    return core::and(false, core::eq(core::rem(1u64, 0u64), 0u64));
+}
+fn or_case() -> Bool !pure {
+    return core::or(true, core::eq(core::rem(1u64, 0u64), 0u64));
+}
+fn implies_case() -> Bool !pure {
+    return core::implies(true, core::eq(core::rem(1u64, 0u64), 0u64));
+}
+"#,
+    )
+    .expect("write strict boolean fixture");
+
+    for (entry, function) in [
+        ("strict_logic::and_case", "and_case"),
+        ("strict_logic::or_case", "or_case"),
+        ("strict_logic::implies_case", "implies_case"),
+    ] {
+        let project = temporary.path().join(function);
+        let generated = compile_project(&source, entry)
+            .unwrap_or_else(|error| panic!("lower strict boolean operation {function}: {error}"));
+        generated
+            .write_to(&project)
+            .expect("write generated Cargo project");
+        let lib_path = project.join("src/lib.rs");
+        let mut lib = OpenOptions::new()
+            .append(true)
+            .open(&lib_path)
+            .expect("open generated library for strictness acceptance test");
+        writeln!(
+            lib,
+            r#"
+#[cfg(test)]
+mod generated_acceptance {{
+    use super::{{{function}}};
+
+    #[test]
+    fn boolean_operator_evaluates_the_second_operand() {{
+        assert!(std::panic::catch_unwind({function}).is_err());
+    }}
+}}
+"#
+        )
+        .expect("append strict boolean acceptance test");
+
+        for profile in ["debug", "release"] {
+            let mut command = Command::new("cargo");
+            command
+                .arg("test")
+                .arg("--offline")
+                .arg("--manifest-path")
+                .arg(project.join("Cargo.toml"))
+                .env("CARGO_TARGET_DIR", project.join(profile));
+            if profile == "release" {
+                command.arg("--release");
+            }
+            let output = command.output().expect("run generated Cargo project");
+            assert!(
+                output.status.success(),
+                "generated strict-boolean {function} {profile} project failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+}
+
+#[test]
+fn strict_boolean_lowering_does_not_shadow_source_node_names() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source = temporary.path().join("strict_logic.al");
+    fs::write(
+        &source,
+        r#"agentlang 0.1;
+module strict_logic;
+fn shadowed_name() -> Bool !pure {
+    @__agentlang_left_operand: Bool = core::eq(1u64, 2u64);
+    return core::and(true, @__agentlang_left_operand);
+}
+"#,
+    )
+    .expect("write strict boolean name fixture");
+
+    let project = temporary.path().join("generated");
+    let generated = compile_project(&source, "strict_logic::shadowed_name")
+        .expect("lower strict boolean operation with colliding node name");
+    generated
+        .write_to(&project)
+        .expect("write generated Cargo project");
+    let lib_path = project.join("src/lib.rs");
+    let mut lib = OpenOptions::new()
+        .append(true)
+        .open(&lib_path)
+        .expect("open generated library for name-collision acceptance test");
+    writeln!(
+        lib,
+        r#"
+#[cfg(test)]
+mod generated_acceptance {{
+    use super::shadowed_name;
+
+    #[test]
+    fn source_node_with_temporary_name_keeps_its_value() {{
+        assert!(!shadowed_name());
+    }}
+}}
+"#
+    )
+    .expect("append generated name-collision acceptance test");
+
+    for profile in ["debug", "release"] {
+        let mut command = Command::new("cargo");
+        command
+            .arg("test")
+            .arg("--offline")
+            .arg("--manifest-path")
+            .arg(project.join("Cargo.toml"))
+            .env("CARGO_TARGET_DIR", project.join(profile));
+        if profile == "release" {
+            command.arg("--release");
+        }
+        let output = command.output().expect("run generated Cargo project");
+        assert!(
+            output.status.success(),
+            "generated strict-boolean name-collision {profile} project failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
 fn checked_arithmetic_returns_result_on_boundary_cases_in_debug_and_release() {
     let temporary = tempfile::tempdir().expect("create temporary test root");
     let cases = [

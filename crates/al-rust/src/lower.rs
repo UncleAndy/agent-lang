@@ -1581,11 +1581,18 @@ fn remainder_expression(arguments: &[String]) -> Result<String, String> {
 
 fn binary_expression(callee: &str, arguments: &[String], operator: &str) -> Result<String, String> {
     require_argument_count(callee, arguments, 2)?;
-    if callee == "core::implies" {
-        Ok(format!("!({}) || ({})", arguments[0], arguments[1]))
-    } else {
-        Ok(format!("({}) {operator} ({})", arguments[0], arguments[1]))
-    }
+    let left = "__agentlang_left_operand";
+    let right = "__agentlang_right_operand";
+    let expression = match callee {
+        "core::and" => format!("{left} && {right}"),
+        "core::or" => format!("{left} || {right}"),
+        "core::implies" => format!("!{left} || {right}"),
+        _ => return Ok(format!("({}) {operator} ({})", arguments[0], arguments[1])),
+    };
+    Ok(format!(
+        "{{ let ({left}, {right}) = ({}, {}); {expression} }}",
+        arguments[0], arguments[1]
+    ))
 }
 
 fn unary_expression(callee: &str, arguments: &[String], operator: &str) -> Result<String, String> {
