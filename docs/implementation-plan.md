@@ -195,7 +195,7 @@ why = "После удаления пробелов сообщение може�
 
 **Compute-only boundary coverage:** A valid v0.2 relational region is rejected by Rust lowering with a diagnostic at its `.al` function declaration; relational plans remain outside generated Rust.
 
-**Backend failure-stage coverage:** An unbound external function now reports a distinct `provider-resolution` stage and points to its `.al` declaration. Project parse/semantic failures report `graph`, unsupported lowering and missing entries report `lowering`, and Cargo compiler diagnostics retain their `rustc` stage and generated-source mapping. A returned AgentLang `Result::Err` remains a domain value, not a build diagnostic.
+**Backend failure-stage coverage:** Unbound and incompatible provider bindings report a distinct `provider-resolution` stage; unbound declarations point to their `.al` source location. Project parse/semantic failures report `graph`, unsupported lowering and missing entries report `lowering`, and Cargo compiler diagnostics retain their `rustc` stage and generated-source mapping. A returned AgentLang `Result::Err` remains a domain value, not a build diagnostic.
 
 **Callback selection coverage:** Generated debug/release tests verify that `core::choose` invokes the selected callback only: its alternate callback fails on a zero-divisor remainder, and is observed to fail only when that branch is selected.
 

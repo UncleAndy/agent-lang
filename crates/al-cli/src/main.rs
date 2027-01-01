@@ -93,8 +93,8 @@ fn compile_error_report(entry: &str, error: &al_rust::BackendError) -> serde_jso
     report
 }
 
-fn parse_function_address(value: &str) -> Option<al_core::FunctionAddress> {
-    let (module_path, function) = value.rsplit_once("::")?;
+fn parse_function_address(qualified_name: &str) -> Option<al_core::FunctionAddress> {
+    let (module_path, function) = qualified_name.rsplit_once("::")?;
     if function.is_empty() || module_path.split("::").any(str::is_empty) {
         return None;
     }
@@ -105,9 +105,9 @@ fn parse_function_address(value: &str) -> Option<al_core::FunctionAddress> {
 }
 
 fn parse_graph_provider_binding(
-    value: &str,
+    binding_text: &str,
 ) -> Option<(al_core::FunctionAddress, al_core::FunctionAddress)> {
-    let (external, provider) = value.split_once('=')?;
+    let (external, provider) = binding_text.split_once('=')?;
     if provider.contains('=') {
         return None;
     }
@@ -136,11 +136,11 @@ fn run_compile(args: Vec<String>) -> ExitCode {
                 output_dir = Some(PathBuf::from(value));
             }
             "--graph-provider" => {
-                let Some(value) = arguments.next() else {
+                let Some(binding_text) = arguments.next() else {
                     eprintln!("--graph-provider requires EXTERNAL=FUNCTION");
                     return ExitCode::from(2);
                 };
-                let Some((external, provider)) = parse_graph_provider_binding(&value) else {
+                let Some((external, provider)) = parse_graph_provider_binding(&binding_text) else {
                     eprintln!("--graph-provider requires MODULE::FUNCTION=MODULE::FUNCTION");
                     return ExitCode::from(2);
                 };

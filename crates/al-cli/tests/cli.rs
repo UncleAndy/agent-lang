@@ -191,6 +191,17 @@ fn compile_accepts_explicit_agentlang_graph_provider_bindings() {
             .unwrap()
             .contains("duplicate")
     );
+    let incompatible = al(&[
+        "compile",
+        source.to_str().unwrap(),
+        "peak::maximum",
+        "--graph-provider",
+        "peak::larger=peak::maximum",
+        "--json",
+    ]);
+    assert_eq!(incompatible.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&incompatible.stdout).unwrap();
+    assert_eq!(report["stage"], "provider-resolution");
 }
 
 fn compile_json_at_default_path(root: &std::path::Path, entry: &str) -> serde_json::Value {

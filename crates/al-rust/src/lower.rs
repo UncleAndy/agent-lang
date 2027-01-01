@@ -19,6 +19,7 @@ pub enum BackendError {
         source_path: PathBuf,
         source_span: SourceSpan,
     },
+    ProviderResolution(String),
     Unsupported {
         target: String,
         reason: String,
@@ -36,7 +37,7 @@ impl BackendError {
         match self {
             Self::Graph(_) => "graph",
             Self::InvalidRequest(_) => "backend-input",
-            Self::ProviderNotBound { .. } => "provider-resolution",
+            Self::ProviderNotBound { .. } | Self::ProviderResolution(_) => "provider-resolution",
             Self::Unsupported { .. } | Self::EntryNotFound(_) => "lowering",
             Self::Io { .. } => "backend-io",
         }
@@ -60,6 +61,9 @@ impl fmt::Display for BackendError {
                 source_span.line_start,
                 source_span.column_start,
             ),
+            Self::ProviderResolution(reason) => {
+                write!(formatter, "provider resolution failed: {reason}")
+            }
             Self::Unsupported {
                 target,
                 reason,
@@ -90,6 +94,7 @@ impl std::error::Error for BackendError {
             Self::EntryNotFound(_)
             | Self::InvalidRequest(_)
             | Self::ProviderNotBound { .. }
+            | Self::ProviderResolution(_)
             | Self::Unsupported { .. } => None,
         }
     }
@@ -436,7 +441,7 @@ fn validate_graph_provider_binding(
     if !same_provider_signature(external_signature, provider_signature)
         || !same_provider_contracts(external_module, provider_module, external, provider)
     {
-        return Err(BackendError::InvalidRequest(format!(
+        return Err(BackendError::ProviderResolution(format!(
             "graph provider {} does not match external {}",
             format_function(provider),
             format_function(external)
@@ -460,7 +465,7 @@ fn find_external_signature<'a>(
                 .map(|signature| (module, signature))
         })
         .ok_or_else(|| {
-            BackendError::InvalidRequest(format!(
+            BackendError::ProviderResolution(format!(
                 "{} is not an external declaration",
                 format_function(address)
             ))
@@ -482,7 +487,7 @@ fn find_graph_provider<'a>(
                 .map(|signature| (module, signature))
         })
         .ok_or_else(|| {
-            BackendError::InvalidRequest(format!(
+            BackendError::ProviderResolution(format!(
                 "{} is not an AgentLang function",
                 format_function(address)
             ))
