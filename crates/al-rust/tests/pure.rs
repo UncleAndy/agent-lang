@@ -1800,6 +1800,58 @@ fn dependency_signature_accepts_a_foreign_nominal_record_in_debug_and_release() 
     run_external_consumer_profiles(root, "foreign record entry API");
 }
 
+const FOREIGN_RESULT_TYPES_SOURCE: &str = r#"agentlang 0.1;
+module types;
+record Box { amount: U64 }
+enum Fault { Missing }
+"#;
+
+const FOREIGN_RESULT_SERVICE_SOURCE: &str = r#"agentlang 0.1;
+module service;
+fn preserve(value: types::Box) -> Result<types::Box, types::Fault> !pure {
+    @answer: Result<types::Box, types::Fault> = core::ok(value);
+    return @answer;
+}
+"#;
+
+const FOREIGN_RESULT_APP_SOURCE: &str = r#"agentlang 0.1;
+module app;
+fn pass(value: types::Box) -> Result<types::Box, types::Fault> !pure {
+    return service::preserve(value);
+}
+"#;
+
+const FOREIGN_RESULT_EXTERNAL_CONSUMER: &str = r#"use agentlang_generated::{
+    pass, __agentlang_records_7479706573, __agentlang_types_7479706573,
+};
+
+fn main() {
+    let payload = __agentlang_records_7479706573::Box { amount: 42 };
+    match pass(payload) {
+        Ok(boxed) => assert_eq!(boxed.amount, 42),
+        Err(__agentlang_types_7479706573::Fault::Missing) => {
+            panic!("unexpected generated domain error")
+        }
+    }
+}
+"#;
+
+#[test]
+fn dependency_results_preserve_foreign_nominal_types_in_debug_and_release() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let root = temporary.path();
+    let source_dir = root.join("src");
+    fs::create_dir_all(&source_dir).expect("create AgentLang source directory");
+    fs::write(source_dir.join("service.al"), FOREIGN_RESULT_SERVICE_SOURCE)
+        .expect("write Result dependency module");
+    fs::write(source_dir.join("app.al"), FOREIGN_RESULT_APP_SOURCE)
+        .expect("write selected entry module");
+    write_generated_fixture(root, "types.al", FOREIGN_RESULT_TYPES_SOURCE, "app::pass");
+    run_generated_profiles(root, "foreign nominal Result payload");
+    write_external_consumer(root, FOREIGN_RESULT_EXTERNAL_CONSUMER);
+    run_external_consumer_profiles(root, "foreign nominal Result API");
+}
+
 #[test]
 fn cross_module_record_fields_include_transitive_record_module_in_debug_and_release() {
     let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
