@@ -502,6 +502,33 @@ mod generated_acceptance {
 }
 "#;
 
+const SHARED_RECORD_FIELD_SOURCE: &str = r#"agentlang 0.1;
+module shared_record;
+record Packet { amount: Nat }
+fn identity(value: Nat) -> Nat !pure {
+    return value;
+}
+fn double_amount(amount: Nat) -> Nat !pure {
+    @packet: Packet = Packet(amount);
+    @first: Nat = identity(@packet.amount);
+    @second: Nat = identity(@packet.amount);
+    @total: Nat = core::add(@first, @second);
+    return @total;
+}
+"#;
+
+const SHARED_RECORD_FIELD_ACCEPTANCE: &str = r#"
+#[cfg(test)]
+mod generated_acceptance {
+    use super::{Nat, double_amount};
+
+    #[test]
+    fn record_field_can_be_read_more_than_once() {
+        assert_eq!(double_amount(Nat::from(21_usize)), Nat::from(42_usize));
+    }
+}
+"#;
+
 fn write_generated_fixture(root: &Path, source_name: &str, source: &str, entry: &str) {
     let source_dir = root.join("src");
     fs::create_dir_all(&source_dir).expect("create generated fixture sources");
@@ -619,6 +646,19 @@ fn fold_seed_remains_available_to_later_consumers_in_debug_and_release() {
     );
     append_generated_acceptance(temporary.path(), SHARED_FOLD_SEED_ACCEPTANCE);
     run_generated_profiles(temporary.path(), "shared fold seed");
+}
+
+#[test]
+fn record_fields_remain_available_to_multiple_consumers_in_debug_and_release() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    write_generated_fixture(
+        temporary.path(),
+        "shared_record.al",
+        SHARED_RECORD_FIELD_SOURCE,
+        "shared_record::double_amount",
+    );
+    append_generated_acceptance(temporary.path(), SHARED_RECORD_FIELD_ACCEPTANCE);
+    run_generated_profiles(temporary.path(), "shared record field");
 }
 
 #[test]
