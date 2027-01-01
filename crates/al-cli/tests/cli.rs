@@ -175,6 +175,72 @@ fn default_compile_paths_do_not_collide_for_distinct_entries() {
 }
 
 #[test]
+fn compile_reports_unbound_provider_as_a_located_provider_error() {
+    let source =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1/examples/peak.al");
+    let output = al(&[
+        "compile",
+        source.to_str().unwrap(),
+        "peak::maximum",
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(response["ok"], false);
+    assert_eq!(response["stage"], "provider-resolution");
+    assert_eq!(
+        response["source"]["path"],
+        source.canonicalize().unwrap().display().to_string()
+    );
+    assert_eq!(response["source"]["line"], 6);
+    assert!(response["error"].as_str().unwrap().contains("peak::larger"));
+}
+
+#[test]
+fn compile_reports_graph_errors_separately_from_provider_errors() {
+    let temporary = tempfile::tempdir().unwrap();
+    let source = temporary.path().join("invalid.al");
+    std::fs::write(&source, "this is not AgentLang\n").unwrap();
+    let output = al(&[
+        "compile",
+        source.to_str().unwrap(),
+        "invalid::missing",
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(response["ok"], false);
+    assert_eq!(response["stage"], "graph");
+}
+
+#[test]
+fn compile_reports_unsupported_region_with_a_source_location() {
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/v0.2/examples/domains.al");
+    let output = al(&[
+        "compile",
+        source.to_str().unwrap(),
+        "domains::query",
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(response["ok"], false);
+    assert_eq!(response["stage"], "lowering");
+    assert_eq!(
+        response["source"]["path"],
+        source.canonicalize().unwrap().display().to_string()
+    );
+    assert_eq!(response["source"]["line"], 8);
+    assert!(
+        response["error"]
+            .as_str()
+            .unwrap()
+            .contains("compute regions only")
+    );
+}
+
+#[test]
 fn compile_maps_rustc_failure_to_agentlang_source_location() {
     let temp = tempfile::tempdir().unwrap();
     std::fs::create_dir(temp.path().join("src")).unwrap();

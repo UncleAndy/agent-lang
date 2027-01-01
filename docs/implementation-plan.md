@@ -187,6 +187,8 @@ why = "После удаления пробелов сообщение може�
 
 **Maximum fold boundary coverage:** A generated `maximum::maximum` fixture uses an AgentLang-local `larger` callback with `core::fold` and `core::choose`. Debug/release execution covers empty input, equal maxima and `u64::MAX`. This validates the pure algorithm path; it does not verify the external provider binding declared by the published `peak::maximum`, which remains outside the confirmed slice.
 
+**Backend failure-stage coverage:** An unbound external function now reports a distinct `provider-resolution` stage and points to its `.al` declaration. Project parse/semantic failures report `graph`, unsupported lowering and missing entries report `lowering`, and Cargo compiler diagnostics retain their `rustc` stage and generated-source mapping. A returned AgentLang `Result::Err` remains a domain value, not a build diagnostic.
+
 **Callback selection coverage:** Generated debug/release tests verify that `core::choose` invokes the selected callback only: its alternate callback fails on a zero-divisor remainder, and is observed to fail only when that branch is selected.
 
 **Dependency scheduling coverage:** A generated debug/release fixture declares a consumer before its producer and verifies the computed result, exercising topological scheduling rather than source declaration order.

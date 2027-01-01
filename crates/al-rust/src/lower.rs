@@ -12,10 +12,16 @@ use al_core::{
 pub enum BackendError {
     Graph(al_core::Error),
     EntryNotFound(String),
+    ProviderNotBound {
+        target: String,
+        source_path: PathBuf,
+        source_span: SourceSpan,
+    },
     Unsupported {
         target: String,
         reason: String,
-        span: Option<SourceSpan>,
+        source_path: Option<PathBuf>,
+        span: Option<Box<SourceSpan>>,
     },
     Io {
         path: PathBuf,
@@ -23,18 +29,46 @@ pub enum BackendError {
     },
 }
 
+impl BackendError {
+    pub const fn stage(&self) -> &'static str {
+        match self {
+            Self::Graph(_) => "graph",
+            Self::ProviderNotBound { .. } => "provider-resolution",
+            Self::Unsupported { .. } | Self::EntryNotFound(_) => "lowering",
+            Self::Io { .. } => "backend-io",
+        }
+    }
+}
+
 impl fmt::Display for BackendError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Graph(error) => write!(formatter, "graph check failed: {error}"),
             Self::EntryNotFound(entry) => write!(formatter, "entry {entry:?} was not found"),
+            Self::ProviderNotBound {
+                target,
+                source_path,
+                source_span,
+            } => write!(
+                formatter,
+                "provider for {target} is not bound at {}:{}:{}",
+                source_path.display(),
+                source_span.line_start,
+                source_span.column_start,
+            ),
             Self::Unsupported {
                 target,
                 reason,
+                source_path,
                 span,
             } => {
                 write!(formatter, "cannot lower {target}: {reason}")?;
-                if let Some(span) = span {
+                if let Some(path) = source_path {
+                    write!(formatter, " at {}", path.display())?;
+                    if let Some(span) = span {
+                        write!(formatter, ":{}:{}", span.line_start, span.column_start)?;
+                    }
+                } else if let Some(span) = span {
                     write!(formatter, " at {}:{}", span.line_start, span.column_start)?;
                 }
                 Ok(())
@@ -49,7 +83,9 @@ impl std::error::Error for BackendError {
         match self {
             Self::Graph(error) => Some(error),
             Self::Io { source, .. } => Some(source),
-            Self::EntryNotFound(_) | Self::Unsupported { .. } => None,
+            Self::EntryNotFound(_) | Self::ProviderNotBound { .. } | Self::Unsupported { .. } => {
+                None
+            }
         }
     }
 }
@@ -228,16 +264,16 @@ fn reachable_functions(
             .iter()
             .find(|item| item.name == address.function)
         else {
-            if module
+            if let Some(signature) = module
                 .external
                 .iter()
-                .any(|item| item.name == address.function)
+                .find(|item| item.name == address.function)
             {
-                return Err(unsupported_signature(
-                    module,
-                    &address.function,
-                    "external providers are not linked yet",
-                ));
+                return Err(BackendError::ProviderNotBound {
+                    target: format!("{}::{}", address.module_path, address.function),
+                    source_path: module.path.clone(),
+                    source_span: signature.source_span.clone(),
+                });
             }
             return Err(BackendError::EntryNotFound(format!(
                 "{}::{}",
@@ -345,10 +381,12 @@ fn ensure_compute_regions(
             return Err(BackendError::Unsupported {
                 target: format!("{}::{}", address.module_path, address.function),
                 reason: "the Rust backend lowers compute regions only".into(),
+                source_path: snapshot.module_index.get(&address.module_path).cloned(),
                 span: snapshot
                     .declarations
                     .get(&al_core::DeclarationAddress::Function(address.clone()))
-                    .cloned(),
+                    .cloned()
+                    .map(Box::new),
             });
         }
     }
@@ -570,7 +608,8 @@ fn emit_records(
                 .map_err(|reason| BackendError::Unsupported {
                     target: format!("{}::{name}", module.name),
                     reason,
-                    span: module.type_spans.get(name).cloned(),
+                    source_path: Some(module.path.clone()),
+                    span: module.type_spans.get(name).cloned().map(Box::new),
                 })?;
             output.push_str(&format!(
                 "{indent}    {field_visibility}{}: {mapped},\n",
@@ -2064,7 +2103,8 @@ fn unsupported_span(
     BackendError::Unsupported {
         target: format!("{}::{function}", module.name),
         reason: reason.to_owned(),
-        span,
+        source_path: Some(module.path.clone()),
+        span: span.map(Box::new),
     }
 }
 

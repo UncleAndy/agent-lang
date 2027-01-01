@@ -48,6 +48,50 @@ fn main() -> ExitCode {
     }
 }
 
+fn source_location_report(
+    source_path: &Path,
+    source_span: &al_core::SourceSpan,
+    declaration: &str,
+) -> serde_json::Value {
+    serde_json::json!({
+        "path": source_path.display().to_string(),
+        "line": source_span.line_start,
+        "column": source_span.column_start,
+        "declaration": declaration,
+    })
+}
+
+fn backend_error_source(error: &al_rust::BackendError) -> Option<serde_json::Value> {
+    match error {
+        al_rust::BackendError::ProviderNotBound {
+            target,
+            source_path,
+            source_span,
+        } => Some(source_location_report(source_path, source_span, target)),
+        al_rust::BackendError::Unsupported {
+            target,
+            source_path: Some(source_path),
+            span: Some(source_span),
+            ..
+        } => Some(source_location_report(source_path, source_span, target)),
+        _ => None,
+    }
+}
+
+fn compile_error_report(entry: &str, error: &al_rust::BackendError) -> serde_json::Value {
+    let mut report = serde_json::json!({
+        "schema": 1,
+        "ok": false,
+        "stage": error.stage(),
+        "entry": entry,
+        "error": error.to_string(),
+    });
+    if let Some(source) = backend_error_source(error) {
+        report["source"] = source;
+    }
+    report
+}
+
 fn run_compile(args: Vec<String>) -> ExitCode {
     let mut positional = Vec::new();
     let mut output_dir = None;
@@ -85,14 +129,7 @@ fn run_compile(args: Vec<String>) -> ExitCode {
             if json {
                 println!(
                     "{}",
-                    serde_json::to_string_pretty(&serde_json::json!({
-                        "schema": 1,
-                        "ok": false,
-                        "stage": "lowering",
-                        "entry": entry,
-                        "error": error.to_string(),
-                    }))
-                    .unwrap()
+                    serde_json::to_string_pretty(&compile_error_report(entry, &error)).unwrap()
                 );
             } else {
                 eprintln!("Rust lowering failed: {error}");
