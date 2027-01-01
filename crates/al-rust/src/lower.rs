@@ -878,10 +878,10 @@ fn emit_records(
     }
     let is_entry_module = module.name == entry_module_name;
     if !is_entry_module {
-        output.push_str(&format!("mod {} {{\n", record_module_name(module)));
+        output.push_str(&format!("pub mod {} {{\n", record_module_name(module)));
     }
     let indent = if is_entry_module { "" } else { "    " };
-    let visibility = if is_entry_module { "" } else { "pub(super) " };
+    let visibility = "pub ";
     let field_visibility = visibility;
     for (name, fields) in &module.records {
         if !type_is_reachable(reachable_types, &module.name, name) {
@@ -948,10 +948,10 @@ fn emit_enums(
     }
     let is_entry_module = module.name == entry_module_name;
     if !is_entry_module {
-        output.push_str(&format!("mod {} {{\n", enum_module_name(module)));
+        output.push_str(&format!("pub mod {} {{\n", enum_module_name(module)));
     }
     let indent = if is_entry_module { "" } else { "    " };
-    let visibility = if is_entry_module { "" } else { "pub(super) " };
+    let visibility = "pub ";
     for (name, tags) in &module.enums {
         if !type_is_reachable(reachable_types, &module.name, name) {
             continue;
@@ -1075,6 +1075,15 @@ fn needs_ordering(project: &Project, reachable: &BTreeSet<FunctionAddress>) -> b
     })
 }
 
+fn is_supported_project_type(
+    project: &Project,
+    module: &Module,
+    type_name: &str,
+    entry_module_name: &str,
+) -> bool {
+    rust_type_in_project(project, module, type_name, entry_module_name).is_ok()
+}
+
 fn ensure_supported_cross_module_types(
     project: &Project,
     entry: &FunctionAddress,
@@ -1093,95 +1102,28 @@ fn ensure_supported_cross_module_types(
             .iter()
             .chain(std::iter::once(&signature.returns))
             .any(|type_name| {
-                !is_supported_scalar_type(type_name)
-                    && enum_type_name(module, type_name).is_none()
-                    && !contains_record_type(module, type_name)
+                !is_supported_project_type(project, module, type_name, &entry.module_path)
             })
         {
             return Err(unsupported_signature(
                 module,
                 &signature.name,
-                "cross-module nominal record types are not implemented in this backend slice",
+                "type is outside the supported cross-module compute subset",
             ));
         }
         let body = find_body(module, address)?;
         if let Some(node) = body.nodes.iter().chain(&body.return_calls).find(|node| {
-            !is_supported_scalar_type(&node.result_type)
-                && node_enum_type(module, node).is_none()
-                && !contains_record_type(module, &node.result_type)
+            !is_supported_project_type(project, module, &node.result_type, &entry.module_path)
         }) {
             return Err(unsupported_span(
                 module,
                 &signature.name,
-                "cross-module nominal record operations are not implemented in this backend slice",
+                "operation uses a type outside the supported cross-module compute subset",
                 Some(node.source_span.clone()),
             ));
         }
     }
     Ok(())
-}
-
-fn enum_type_name<'a>(module: &'a Module, type_name: &str) -> Option<&'a str> {
-    if let Some((name, _)) = module.enums.get_key_value(type_name) {
-        return Some(name.as_str());
-    }
-    if let Some(item_type) = type_name
-        .strip_prefix("List<")
-        .and_then(|inner| inner.strip_suffix('>'))
-    {
-        return enum_type_name(module, item_type);
-    }
-    if let Some((success_type, error_type)) = result_type_arguments(type_name) {
-        return enum_type_name(module, success_type).or_else(|| enum_type_name(module, error_type));
-    }
-    None
-}
-
-fn node_enum_type<'a>(module: &'a Module, node: &GraphNode) -> Option<&'a str> {
-    enum_type_name(module, &node.result_type).or_else(|| {
-        module.enums.keys().find_map(|name| {
-            let prefix = format!("{name}::");
-            (node.callee.starts_with(&prefix)
-                || node
-                    .arguments
-                    .iter()
-                    .any(|argument| argument.contains(&prefix)))
-            .then_some(name.as_str())
-        })
-    })
-}
-
-fn contains_record_type(module: &Module, type_name: &str) -> bool {
-    if module.records.contains_key(type_name) {
-        return true;
-    }
-    if let Some(item_type) = type_name
-        .strip_prefix("List<")
-        .and_then(|inner| inner.strip_suffix('>'))
-    {
-        return contains_record_type(module, item_type);
-    }
-    if let Some((success_type, error_type)) = result_type_arguments(type_name) {
-        return contains_record_type(module, success_type)
-            || contains_record_type(module, error_type);
-    }
-    false
-}
-
-fn is_supported_scalar_type(type_name: &str) -> bool {
-    match type_name {
-        "U64" | "Bool" | "Unit" | "Nat" => true,
-        other => {
-            if let Some((success_type, error_type)) = result_type_arguments(other) {
-                is_supported_scalar_type(success_type) && is_supported_scalar_type(error_type)
-            } else {
-                other
-                    .strip_prefix("List<")
-                    .and_then(|item| item.strip_suffix('>'))
-                    .is_some_and(is_supported_scalar_type)
-            }
-        }
-    }
 }
 
 fn node_uses_add(node: &GraphNode) -> bool {

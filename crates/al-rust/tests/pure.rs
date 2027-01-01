@@ -1669,6 +1669,119 @@ mod generated_acceptance {{
     }
 }
 
+const FOREIGN_RECORD_EXTERNAL_CONSUMER: &str = r#"use agentlang_generated::{
+    extract, __agentlang_records_6c656166, __agentlang_records_7479706573,
+};
+
+fn main() {
+    let counter = __agentlang_records_6c656166::Counter { amount: 42 };
+    let boxed = __agentlang_records_7479706573::Box { counter };
+    assert_eq!(extract(boxed), 42);
+}
+"#;
+
+const FOREIGN_RECORD_CONSUMER_LEAF: &str = r#"agentlang 0.1;
+module leaf;
+record Counter { amount: U64 }
+"#;
+
+const FOREIGN_RECORD_CONSUMER_TYPES: &str = r#"agentlang 0.1;
+module types;
+record Box { counter: leaf::Counter }
+"#;
+
+const FOREIGN_RECORD_CONSUMER_SERVICE: &str = r#"agentlang 0.1;
+module service;
+fn get_amount(value: types::Box) -> U64 !pure {
+    return value.counter.amount;
+}
+"#;
+
+const FOREIGN_RECORD_CONSUMER_APP: &str = r#"agentlang 0.1;
+module app;
+fn extract(value: types::Box) -> U64 !pure {
+    return service::get_amount(value);
+}
+"#;
+
+const FOREIGN_RECORD_CONSUMER_ACCEPTANCE: &str = r#"
+#[cfg(test)]
+mod generated_acceptance {
+    use super::{extract, __agentlang_records_6c656166, __agentlang_records_7479706573};
+
+    #[test]
+    fn dependency_signature_uses_foreign_and_transitive_record_namespaces() {
+        let counter = __agentlang_records_6c656166::Counter { amount: 42 };
+        let boxed = __agentlang_records_7479706573::Box { counter };
+        assert_eq!(extract(boxed), 42);
+    }
+}
+"#;
+
+fn write_external_consumer(root: &Path, source: &str) {
+    let consumer = root.join("consumer");
+    fs::create_dir_all(consumer.join("src")).expect("create external consumer crate");
+    fs::write(
+        consumer.join("Cargo.toml"),
+        "[package]\nname = \"generated-consumer\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\nagentlang-generated = { path = \"..\" }\n",
+    )
+    .expect("write external consumer manifest");
+    fs::write(consumer.join("src/main.rs"), source).expect("write external consumer entry");
+}
+
+fn run_external_consumer_profile(root: &Path, profile: &str, scenario: &str) {
+    let consumer = root.join("consumer");
+    let mut command = Command::new("cargo");
+    command
+        .arg("run")
+        .arg("--offline")
+        .arg("--manifest-path")
+        .arg(consumer.join("Cargo.toml"))
+        .env("CARGO_TARGET_DIR", root.join(format!("consumer-{profile}")));
+    if profile == "release" {
+        command.arg("--release");
+    }
+    let output = command.output().expect("run external generated consumer");
+    assert!(
+        output.status.success(),
+        "external consumer {scenario} {profile} failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn run_external_consumer_profiles(root: &Path, scenario: &str) {
+    for profile in ["debug", "release"] {
+        run_external_consumer_profile(root, profile, scenario);
+    }
+}
+
+#[test]
+fn dependency_signature_accepts_a_foreign_nominal_record_in_debug_and_release() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source_dir = temporary.path().join("src");
+    fs::create_dir_all(&source_dir).expect("create AgentLang source directory");
+    fs::write(source_dir.join("leaf.al"), FOREIGN_RECORD_CONSUMER_LEAF)
+        .expect("write transitive record module");
+    fs::write(
+        source_dir.join("service.al"),
+        FOREIGN_RECORD_CONSUMER_SERVICE,
+    )
+    .expect("write dependency service module");
+    fs::write(source_dir.join("app.al"), FOREIGN_RECORD_CONSUMER_APP)
+        .expect("write selected entry module");
+    write_generated_fixture(
+        temporary.path(),
+        "types.al",
+        FOREIGN_RECORD_CONSUMER_TYPES,
+        "app::extract",
+    );
+    append_generated_acceptance(temporary.path(), FOREIGN_RECORD_CONSUMER_ACCEPTANCE);
+    run_generated_profiles(temporary.path(), "foreign record in dependency signature");
+    write_external_consumer(temporary.path(), FOREIGN_RECORD_EXTERNAL_CONSUMER);
+    run_external_consumer_profiles(temporary.path(), "foreign record entry API");
+}
+
 #[test]
 fn cross_module_record_fields_include_transitive_record_module_in_debug_and_release() {
     let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
@@ -2100,6 +2213,16 @@ mod generated_acceptance {
 }
 "#;
 
+const FOREIGN_ENUM_EXTERNAL_CONSUMER: &str = r#"use agentlang_generated::{
+    __agentlang_types_7479706573::Status, classify,
+};
+
+fn main() {
+    assert!(classify(Status::Ready));
+    assert!(!classify(Status::Failed));
+}
+"#;
+
 #[test]
 fn foreign_enum_entry_arguments_execute_in_debug_and_release() {
     let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
@@ -2114,6 +2237,8 @@ fn foreign_enum_entry_arguments_execute_in_debug_and_release() {
     );
     append_generated_acceptance(temporary.path(), FOREIGN_ENUM_ENTRY_ACCEPTANCE);
     run_generated_profiles(temporary.path(), "foreign enum entry argument");
+    write_external_consumer(temporary.path(), FOREIGN_ENUM_EXTERNAL_CONSUMER);
+    run_external_consumer_profiles(temporary.path(), "foreign enum entry API");
 }
 
 const NESTED_FOREIGN_ENUM_ENTRY_TYPES_SOURCE: &str = r#"agentlang 0.1;
