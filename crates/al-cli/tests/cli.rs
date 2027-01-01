@@ -141,6 +141,45 @@ fn run(value: U64) -> U64 !pure {
     }
 }
 
+fn compile_json_at_default_path(root: &std::path::Path, entry: &str) -> serde_json::Value {
+    let output = al(&["compile", root.to_str().unwrap(), entry, "--json"]);
+    assert!(
+        output.status.success(),
+        "compile {entry} failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn default_compile_paths_do_not_collide_for_distinct_entries() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(temp.path().join("src")).unwrap();
+    std::fs::write(
+        temp.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.1\"\nsources = [\"src\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        temp.path().join("src/a.al"),
+        "agentlang 0.1;\nmodule a;\nfn b__c(value: U64) -> U64 !pure { return value; }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        temp.path().join("src/a__b.al"),
+        "agentlang 0.1;\nmodule a__b;\nfn c(value: U64) -> U64 !pure { return value; }\n",
+    )
+    .unwrap();
+
+    let first = compile_json_at_default_path(temp.path(), "a::b__c");
+    let second = compile_json_at_default_path(temp.path(), "a__b::c");
+    let first_output = std::path::PathBuf::from(first["output"].as_str().unwrap());
+    let second_output = std::path::PathBuf::from(second["output"].as_str().unwrap());
+    assert_eq!(first_output, temp.path().join("target/agentlang/a/b__c"));
+    assert_eq!(second_output, temp.path().join("target/agentlang/a__b/c"));
+    assert_ne!(first_output, second_output);
+}
+
 #[test]
 fn compile_maps_rustc_failure_to_agentlang_source_location() {
     let temp = tempfile::tempdir().unwrap();

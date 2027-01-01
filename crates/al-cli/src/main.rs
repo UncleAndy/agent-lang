@@ -104,9 +104,11 @@ fn run_compile(args: Vec<String>) -> ExitCode {
         project_path
     };
     let output_dir = output_dir.unwrap_or_else(|| {
-        default_root
-            .join("target/agentlang")
-            .join(entry.replace("::", "__"))
+        entry
+            .split("::")
+            .fold(default_root.join("target/agentlang"), |path, component| {
+                path.join(component)
+            })
     });
     if let Err(error) = generated.write_to(&output_dir) {
         if json {
