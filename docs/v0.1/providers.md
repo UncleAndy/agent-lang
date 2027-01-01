@@ -54,6 +54,23 @@ In [peak.al](examples/peak.al), `peak::maximum` folds a list using `&larger` and
 
 Conformance inputs include `[] → 0`, `[0,0] → 0`, `[9,3,9] → 9`, and `[0,18446744073709551615] → 18446744073709551615`. A signed comparison is not a compatible optimization. These are expected results, not measurements of a specific library.
 
+### Implemented Rust catalog slice
+
+The development backend currently approves one catalog-backed native provider:
+
+| Provider ID | Catalog revision | Logical contract revision | Rust implementation |
+|---|---|---|---|
+| `agentlang.rust.u64-maximum@1` | `agentlang.rust-builtins/1` | `agentlang.math.unsigned-maximum/1` | `::std::cmp::max` |
+
+The binding is accepted only for a pure, effect-free, stable, idempotent external with signature `(a: U64, b: U64) -> U64` and the three `larger` postconditions above. Other signatures or contract clauses fail at `provider-resolution`; an application-supplied path or arbitrary Rust symbol is not a provider choice. The published `.al` remains unchanged when selecting either this provider or `peak::local_larger`:
+
+```bash
+al compile docs/v0.1/examples/peak.al peak::maximum \\
+  --native-provider peak::larger=agentlang.rust.u64-maximum@1
+```
+
+Generated projects include `agentlang-native-providers.json` with the external declaration, provider ID, catalog revision and logical contract revision, plus `agentlang-build-lock.json` with the selected entry, debug/release profile, project revision, resolved graph/native providers and a SHA-256 semantic build key. The semantic key covers the generated Rust, Cargo manifest, selected entry/profile, project revision and provider selections. It excludes `.hum` notes and the path-bearing diagnostic source map. This is not yet a complete reproducibility lock: provider artifact provenance, transitive dependency pins, the Rust toolchain pin, host ABI marshalling and runtime initialization remain open.
+
 ## 4. Mixed ecosystems in one build
 
 The [alerts module](examples/alerts.al) uses two logical operations. `alerts::load` reads one finite snapshot of unsigned observations in source order, preserving duplicates. It returns `Err(Unavailable)` when no snapshot can be obtained. `alerts::save` requests one replacement of the summary with the exact nonnegative count. `Ok(unit)` confirms replacement; `Err(Rejected)` confirms no replacement; `Err(UnknownOutcome)` means the state cannot be inferred. These are the allowed variants per operation even though the example shares one enum. Neither operation authorizes other writes or automatic retries.

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use al_rust::BuildProfile;
+use al_rust::{BuildProfile, NativeProvider, ProviderBindings};
 
 #[cfg(target_os = "linux")]
 mod embedded_view;
@@ -11,7 +11,7 @@ mod patch_changes;
 mod patch_transaction;
 mod view_server;
 
-const HELP: &str = "AgentLang 0.1 development tool\nUsage: al <command>\nCommands:\n  modules [PATH]  List modules in an AgentLang project\n  check [PATH]    Check an AgentLang project\n  compile PATH MODULE::FUNCTION [--output DIR] [--release] [--graph-provider EXTERNAL=FUNCTION] [--json]  Generate and build Rust\n  revisions [--json] [PATH]  Print project-aware semantic revisions\n  patch --dry-run|--stage --old OLD --new NEW [--base-revision REV] [PATH]\n  patch --dry-run|--stage --edits EDITS.json [--base-revision REV] [PATH]\n  patch --publish STAGE_ID [--allow-protected] [PATH]\n  patch --recover [--json] [PATH]\n  callers [PATH] MODULE::FUNCTION  List direct call sites\n  impact [PATH] MODULE::FUNCTION   List transitive dependents\n  describe [PATH] MODULE::FUNCTION  Show a function and its nodes\n  graph [PATH] [MODULE::FUNCTION]   Show project or function graph edges\n  notes check [--strict] [--json] [PATH]  Validate human notes\n  notes diff CURRENT.hum PROPOSED.hum  Compare note files without editing them\n  view [PATH]     Open the local graph viewer and auto-save node positions\n  view --export PATH OUTPUT [--layout FILE]  Export a static graph page\nOptions:\n  --json       Print JSON\n";
+const HELP: &str = "AgentLang 0.1 development tool\nUsage: al <command>\nCommands:\n  modules [PATH]  List modules in an AgentLang project\n  check [PATH]    Check an AgentLang project\n  compile PATH MODULE::FUNCTION [--output DIR] [--release] [--graph-provider EXTERNAL=FUNCTION] [--native-provider EXTERNAL=PROVIDER-ID] [--json]  Generate and build Rust\n  revisions [--json] [PATH]  Print project-aware semantic revisions\n  patch --dry-run|--stage --old OLD --new NEW [--base-revision REV] [PATH]\n  patch --dry-run|--stage --edits EDITS.json [--base-revision REV] [PATH]\n  patch --publish STAGE_ID [--allow-protected] [PATH]\n  patch --recover [--json] [PATH]\n  callers [PATH] MODULE::FUNCTION  List direct call sites\n  impact [PATH] MODULE::FUNCTION   List transitive dependents\n  describe [PATH] MODULE::FUNCTION  Show a function and its nodes\n  graph [PATH] [MODULE::FUNCTION]   Show project or function graph edges\n  notes check [--strict] [--json] [PATH]  Validate human notes\n  notes diff CURRENT.hum PROPOSED.hum  Compare note files without editing them\n  view [PATH]     Open the local graph viewer and auto-save node positions\n  view --export PATH OUTPUT [--layout FILE]  Export a static graph page\nOptions:\n  --json       Print JSON\n";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -117,12 +117,28 @@ fn parse_graph_provider_binding(
     ))
 }
 
+fn parse_native_provider_binding(
+    binding_text: &str,
+) -> Option<(al_core::FunctionAddress, NativeProvider)> {
+    let (external, provider_id) = binding_text.split_once('=')?;
+    if provider_id.contains('=') {
+        return None;
+    }
+    let provider = if provider_id == NativeProvider::UnsignedMaximumV1.id() {
+        NativeProvider::UnsignedMaximumV1
+    } else {
+        return None;
+    };
+    Some((parse_function_address(external)?, provider))
+}
+
 fn run_compile(args: Vec<String>) -> ExitCode {
     let mut positional = Vec::new();
     let mut output_dir = None;
     let mut profile = BuildProfile::Debug;
     let mut json = false;
     let mut graph_provider_bindings = BTreeMap::new();
+    let mut native_provider_bindings = BTreeMap::new();
     let mut arguments = args.into_iter();
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
@@ -144,12 +160,41 @@ fn run_compile(args: Vec<String>) -> ExitCode {
                     eprintln!("--graph-provider requires MODULE::FUNCTION=MODULE::FUNCTION");
                     return ExitCode::from(2);
                 };
+                if native_provider_bindings.contains_key(&external) {
+                    eprintln!(
+                        "duplicate provider binding for {}::{}",
+                        external.module_path, external.function
+                    );
+                    return ExitCode::from(2);
+                }
                 if graph_provider_bindings
                     .insert(external.clone(), provider)
                     .is_some()
                 {
                     eprintln!(
                         "duplicate --graph-provider binding for {}::{}",
+                        external.module_path, external.function
+                    );
+                    return ExitCode::from(2);
+                }
+            }
+            "--native-provider" => {
+                let Some(binding_text) = arguments.next() else {
+                    eprintln!("--native-provider requires EXTERNAL=PROVIDER-ID");
+                    return ExitCode::from(2);
+                };
+                let Some((external, provider)) = parse_native_provider_binding(&binding_text)
+                else {
+                    eprintln!("--native-provider requires MODULE::FUNCTION=APPROVED-PROVIDER-ID");
+                    return ExitCode::from(2);
+                };
+                if graph_provider_bindings.contains_key(&external)
+                    || native_provider_bindings
+                        .insert(external.clone(), provider)
+                        .is_some()
+                {
+                    eprintln!(
+                        "duplicate provider binding for {}::{}",
                         external.module_path, external.function
                     );
                     return ExitCode::from(2);
@@ -164,18 +209,22 @@ fn run_compile(args: Vec<String>) -> ExitCode {
     }
     if positional.len() != 2 {
         eprintln!(
-            "usage: al compile PATH MODULE::FUNCTION [--output DIR] [--release] [--graph-provider EXTERNAL=FUNCTION] [--json]"
+            "usage: al compile PATH MODULE::FUNCTION [--output DIR] [--release] [--graph-provider EXTERNAL=FUNCTION] [--native-provider EXTERNAL=PROVIDER-ID] [--json]"
         );
         return ExitCode::from(2);
     }
 
     let project_path = Path::new(&positional[0]);
     let entry = &positional[1];
-    let generated = match al_rust::compile_project_with_graph_providers(
+    let provider_bindings = ProviderBindings {
+        graph: graph_provider_bindings,
+        native: native_provider_bindings,
+    };
+    let generated = match al_rust::compile_project_with_provider_bindings(
         project_path,
         entry,
         profile,
-        &graph_provider_bindings,
+        &provider_bindings,
     ) {
         Ok(generated) => generated,
         Err(error) => {
@@ -333,6 +382,9 @@ fn run_compile(args: Vec<String>) -> ExitCode {
                 "profile": generated.profile.as_str(),
                 "output": output_dir,
                 "source_map": output_dir.join("agentlang-source-map.json"),
+                "native_providers": output_dir.join("agentlang-native-providers.json"),
+                "build_lock": output_dir.join("agentlang-build-lock.json"),
+                "semantic_build_key": generated.semantic_build_key,
             }))
             .unwrap()
         );

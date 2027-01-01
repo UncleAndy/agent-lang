@@ -4,10 +4,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use al_core::{
-    ContractKind, DeclarationAddress, ExecutionDomain, ExecutionRegion, FunctionAddress,
-    FunctionBody, GraphNode, Module, Project, ProjectSnapshot, RegionAddress, Signature,
-    SourceSpan, TransferPoint, TypeAddress, load_project, project_snapshot,
+    ContractKind, DeclarationAddress, ExecutionDomain, ExecutionRegion, ExternalBehavior,
+    ExternalReplay, ExternalStability, FunctionAddress, FunctionBody, GraphNode, Module, Project,
+    ProjectSnapshot, RegionAddress, Signature, SourceSpan, TransferPoint, TypeAddress,
+    load_project, project_snapshot,
 };
+use sha2::{Digest, Sha256};
 
 #[derive(Debug)]
 pub enum BackendError {
@@ -131,6 +133,45 @@ impl BuildProfile {
     }
 }
 
+/// An approved built-in native provider from the versioned Rust provider catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NativeProvider {
+    /// Stable, pure maximum over the complete `U64` domain.
+    UnsignedMaximumV1,
+}
+
+impl NativeProvider {
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::UnsignedMaximumV1 => "agentlang.rust.u64-maximum@1",
+        }
+    }
+
+    pub const fn catalog_revision(self) -> &'static str {
+        match self {
+            Self::UnsignedMaximumV1 => "agentlang.rust-builtins/1",
+        }
+    }
+
+    pub const fn contract_revision(self) -> &'static str {
+        match self {
+            Self::UnsignedMaximumV1 => "agentlang.math.unsigned-maximum/1",
+        }
+    }
+
+    const fn rust_symbol(self) -> &'static str {
+        match self {
+            Self::UnsignedMaximumV1 => "::std::cmp::max",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProviderBindings {
+    pub graph: BTreeMap<FunctionAddress, FunctionAddress>,
+    pub native: BTreeMap<FunctionAddress, NativeProvider>,
+}
+
 /// Inputs resolved by the graph layer for one Rust lowering request.
 ///
 /// `project` must come from `al_core::load_project`; `snapshot` must be its graph snapshot.
@@ -151,6 +192,10 @@ pub struct GeneratedProject {
     pub lib_rs: String,
     pub source_map: Vec<SourceMapEntry>,
     pub profile: BuildProfile,
+    pub project_revision: String,
+    pub selected_entry: FunctionAddress,
+    pub semantic_build_key: String,
+    pub provider_bindings: ProviderBindings,
 }
 
 impl GeneratedProject {
@@ -184,7 +229,14 @@ impl GeneratedProject {
         write_file(&root.join("Cargo.toml"), &self.cargo_toml)?;
         write_file(&source_dir.join("lib.rs"), &self.lib_rs)?;
         let map = self.source_map_json();
-        write_file(&root.join("agentlang-source-map.json"), &map)
+        write_file(&root.join("agentlang-source-map.json"), &map)?;
+        let native_providers = self.native_provider_json();
+        write_file(
+            &root.join("agentlang-native-providers.json"),
+            &native_providers,
+        )?;
+        let build_lock = self.build_lock_json();
+        write_file(&root.join("agentlang-build-lock.json"), &build_lock)
     }
 
     fn source_map_json(&self) -> String {
@@ -212,6 +264,121 @@ impl GeneratedProject {
         serde_json::to_string_pretty(&serde_json::json!({"schema": 1, "entries": entries}))
             .expect("source map JSON is serializable")
     }
+
+    fn compute_semantic_build_key(&self) -> String {
+        let mut key = SemanticBuildKey::new();
+        key.append("format", "agentlang-semantic-build-key/1");
+        key.append("project_revision", &self.project_revision);
+        key.append("entry_module", &self.selected_entry.module_path);
+        key.append("entry_function", &self.selected_entry.function);
+        key.append("profile", self.profile.as_str());
+        key.append("manifest", &self.cargo_toml);
+        key.append("generated_rust", &self.lib_rs);
+        append_provider_bindings(&mut key, &self.provider_bindings);
+        key.finish()
+    }
+
+    fn native_provider_json(&self) -> String {
+        let entries = self
+            .provider_bindings
+            .native
+            .iter()
+            .map(|(external, provider)| {
+                serde_json::json!({
+                    "external": format!("{}::{}", external.module_path, external.function),
+                    "provider_id": provider.id(),
+                    "provider_catalog_revision": provider.catalog_revision(),
+                    "contract_revision": provider.contract_revision(),
+                })
+            })
+            .collect::<Vec<_>>();
+        serde_json::to_string_pretty(&serde_json::json!({"schema": 1, "entries": entries}))
+            .expect("native provider selection JSON is serializable")
+    }
+
+    fn build_lock_json(&self) -> String {
+        serde_json::to_string_pretty(&serde_json::json!({
+            "schema": 1,
+            "backend": "rust",
+            "project_revision": self.project_revision,
+            "entry": format!("{}::{}", self.selected_entry.module_path, self.selected_entry.function),
+            "profile": self.profile.as_str(),
+            "semantic_build_key": self.semantic_build_key,
+            "graph_providers": graph_provider_entries(&self.provider_bindings),
+            "native_providers": native_provider_entries(&self.provider_bindings),
+        }))
+        .expect("generated build lock JSON is serializable")
+    }
+}
+
+struct SemanticBuildKey(Sha256);
+
+impl SemanticBuildKey {
+    fn new() -> Self {
+        Self(Sha256::new())
+    }
+
+    fn append(&mut self, label: &str, value: &str) {
+        for component in [label, value] {
+            let length = u64::try_from(component.len()).expect("build key component length");
+            self.0.update(length.to_le_bytes());
+            self.0.update(component.as_bytes());
+        }
+    }
+
+    fn finish(self) -> String {
+        let fingerprint = self
+            .0
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        format!("sha256:{fingerprint}")
+    }
+}
+
+fn append_provider_bindings(key: &mut SemanticBuildKey, bindings: &ProviderBindings) {
+    for (external, provider) in &bindings.graph {
+        key.append("graph_external_module", &external.module_path);
+        key.append("graph_external_function", &external.function);
+        key.append("graph_provider_module", &provider.module_path);
+        key.append("graph_provider_function", &provider.function);
+    }
+    for (external, provider) in &bindings.native {
+        key.append("native_external_module", &external.module_path);
+        key.append("native_external_function", &external.function);
+        key.append("native_provider_id", provider.id());
+        key.append("native_catalog_revision", provider.catalog_revision());
+        key.append("native_contract_revision", provider.contract_revision());
+    }
+}
+
+fn graph_provider_entries(bindings: &ProviderBindings) -> Vec<serde_json::Value> {
+    bindings
+        .graph
+        .iter()
+        .map(|(external, provider)| {
+            serde_json::json!({
+                "external": format!("{}::{}", external.module_path, external.function),
+                "provider": format!("{}::{}", provider.module_path, provider.function),
+            })
+        })
+        .collect()
+}
+
+fn native_provider_entries(bindings: &ProviderBindings) -> Vec<serde_json::Value> {
+    bindings
+        .native
+        .iter()
+        .map(|(external, provider)| {
+            serde_json::json!({
+                "external": format!("{}::{}", external.module_path, external.function),
+                "provider_id": provider.id(),
+                "provider_catalog_revision": provider.catalog_revision(),
+                "contract_revision": provider.contract_revision(),
+            })
+        })
+        .collect()
 }
 
 fn write_file(path: &Path, content: &str) -> Result<(), BackendError> {
@@ -240,6 +407,12 @@ struct GeneratedOutput {
     source_map: Vec<SourceMapEntry>,
 }
 
+struct BuildSelection<'a> {
+    entry: FunctionAddress,
+    profile: BuildProfile,
+    bindings: &'a ProviderBindings,
+}
+
 pub fn compile_project(
     path: &Path,
     entry: &str,
@@ -254,78 +427,134 @@ pub fn compile_project_with_graph_providers(
     profile: BuildProfile,
     graph_provider_bindings: &BTreeMap<FunctionAddress, FunctionAddress>,
 ) -> Result<GeneratedProject, BackendError> {
+    let bindings = ProviderBindings {
+        graph: graph_provider_bindings.clone(),
+        ..ProviderBindings::default()
+    };
+    compile_project_with_provider_bindings(path, entry, profile, &bindings)
+}
+
+/// Compiles a project using only native providers from the approved Rust catalog.
+pub fn compile_project_with_native_providers(
+    path: &Path,
+    entry: &str,
+    profile: BuildProfile,
+    native_provider_bindings: &BTreeMap<FunctionAddress, NativeProvider>,
+) -> Result<GeneratedProject, BackendError> {
+    let bindings = ProviderBindings {
+        native: native_provider_bindings.clone(),
+        ..ProviderBindings::default()
+    };
+    compile_project_with_provider_bindings(path, entry, profile, &bindings)
+}
+
+/// Compiles a project with explicit graph and approved native provider bindings.
+pub fn compile_project_with_provider_bindings(
+    path: &Path,
+    entry: &str,
+    profile: BuildProfile,
+    bindings: &ProviderBindings,
+) -> Result<GeneratedProject, BackendError> {
     let project = load_project(path)?;
     let snapshot = project_snapshot(&project)?;
-    let selected_entry = entry_address(entry)?;
-    let request = backend_request_for_entry(
-        &project,
-        &snapshot,
-        selected_entry,
+    let selection = BuildSelection {
+        entry: entry_address(entry)?,
         profile,
-        graph_provider_bindings,
-    )?;
-    lower_checked_region_with_graph_providers(request, graph_provider_bindings)
+        bindings,
+    };
+    let request = backend_request_for_entry(&project, &snapshot, selection)?;
+    lower_checked_region_with_providers(request, bindings)
 }
 
 fn backend_request_for_entry<'a>(
     project: &'a Project,
     snapshot: &'a ProjectSnapshot,
-    selected_entry: FunctionAddress,
-    profile: BuildProfile,
-    graph_provider_bindings: &BTreeMap<FunctionAddress, FunctionAddress>,
+    selection: BuildSelection<'_>,
 ) -> Result<BackendRequest<'a>, BackendError> {
-    let reachable = reachable_functions(project, &selected_entry, graph_provider_bindings)?;
+    let reachable = reachable_functions(project, &selection.entry, selection.bindings)?;
     let region_address = RegionAddress {
-        function: selected_entry.clone(),
+        function: selection.entry.clone(),
     };
     let checked_region = snapshot
         .execution
         .regions
         .get(&region_address)
         .cloned()
-        .ok_or_else(|| BackendError::EntryNotFound(format_function(&selected_entry)))?;
+        .ok_or_else(|| BackendError::EntryNotFound(format_function(&selection.entry)))?;
     Ok(BackendRequest {
         project,
         snapshot,
         checked_region,
         typed_bridge_contracts: reachable_bridge_contracts(snapshot, &reachable),
         reachable_declarations: reachable_declarations(project, &reachable),
-        selected_entry,
-        profile,
+        selected_entry: selection.entry,
+        profile: selection.profile,
     })
 }
 
 /// Lowers one checked compute region and its verified reachable declaration closure.
 pub fn lower_checked_region(request: BackendRequest<'_>) -> Result<GeneratedProject, BackendError> {
-    lower_checked_region_with_graph_providers(request, &BTreeMap::new())
+    lower_checked_region_with_providers(request, &ProviderBindings::default())
 }
 
-fn lower_checked_region_with_graph_providers(
+fn lower_checked_region_with_providers(
     request: BackendRequest<'_>,
-    graph_provider_bindings: &BTreeMap<FunctionAddress, FunctionAddress>,
+    provider_bindings: &ProviderBindings,
 ) -> Result<GeneratedProject, BackendError> {
-    validate_graph_provider_bindings(request.project, graph_provider_bindings)?;
-    let reachable = validate_request(&request, graph_provider_bindings)?;
-    ensure_no_linked_recursion(request.project, &reachable, graph_provider_bindings)?;
+    validate_provider_bindings(request.project, provider_bindings)?;
+    let reachable = validate_request(&request, provider_bindings)?;
+    ensure_no_linked_recursion(request.project, &reachable, &provider_bindings.graph)?;
     ensure_compute_regions(request.snapshot, &reachable)?;
     ensure_supported_cross_module_types(request.project, &request.selected_entry, &reachable)?;
+    let mut generated = emit_generated_project(&request, &reachable, provider_bindings)?;
+    generated.semantic_build_key = generated.compute_semantic_build_key();
+    Ok(generated)
+}
+
+fn validate_provider_bindings(
+    project: &Project,
+    bindings: &ProviderBindings,
+) -> Result<(), BackendError> {
+    validate_graph_provider_bindings(project, &bindings.graph)?;
+    validate_native_provider_bindings(project, &bindings.native)?;
+    if bindings
+        .graph
+        .keys()
+        .any(|external| bindings.native.contains_key(external))
+    {
+        return Err(BackendError::ProviderResolution(
+            "an external declaration cannot have both graph and native providers".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn emit_generated_project(
+    request: &BackendRequest<'_>,
+    reachable: &BTreeSet<FunctionAddress>,
+    provider_bindings: &ProviderBindings,
+) -> Result<GeneratedProject, BackendError> {
     let (lib_rs, source_map) = emit_project(
         request.project,
-        &reachable,
+        reachable,
         &request.selected_entry,
-        graph_provider_bindings,
+        provider_bindings,
     )?;
     Ok(GeneratedProject {
         cargo_toml: generated_manifest(),
         lib_rs,
         source_map,
         profile: request.profile,
+        project_revision: request.snapshot.revision.clone(),
+        selected_entry: request.selected_entry.clone(),
+        semantic_build_key: String::new(),
+        provider_bindings: provider_bindings.clone(),
     })
 }
 
 fn validate_request(
     request: &BackendRequest<'_>,
-    graph_provider_bindings: &BTreeMap<FunctionAddress, FunctionAddress>,
+    provider_bindings: &ProviderBindings,
 ) -> Result<BTreeSet<FunctionAddress>, BackendError> {
     let current_snapshot = project_snapshot(request.project)?;
     if current_snapshot != *request.snapshot {
@@ -334,7 +563,7 @@ fn validate_request(
         ));
     }
     validate_region_input(request)?;
-    validate_reachable_inputs(request, graph_provider_bindings)
+    validate_reachable_inputs(request, provider_bindings)
 }
 
 fn validate_region_input(request: &BackendRequest<'_>) -> Result<(), BackendError> {
@@ -354,13 +583,11 @@ fn validate_region_input(request: &BackendRequest<'_>) -> Result<(), BackendErro
 
 fn validate_reachable_inputs(
     request: &BackendRequest<'_>,
-    graph_provider_bindings: &BTreeMap<FunctionAddress, FunctionAddress>,
+    provider_bindings: &ProviderBindings,
 ) -> Result<BTreeSet<FunctionAddress>, BackendError> {
-    let reachable = reachable_functions(
-        request.project,
-        &request.selected_entry,
-        graph_provider_bindings,
-    )?;
+    let reachable =
+        reachable_functions(request.project, &request.selected_entry, provider_bindings)?;
+    validate_provider_binding_reachability(request.project, &reachable, provider_bindings)?;
     let declarations = reachable_declarations(request.project, &reachable);
     if declarations != request.reachable_declarations {
         return Err(BackendError::InvalidRequest(
@@ -373,6 +600,55 @@ fn validate_reachable_inputs(
         ));
     }
     Ok(reachable)
+}
+
+fn validate_provider_binding_reachability(
+    project: &Project,
+    reachable: &BTreeSet<FunctionAddress>,
+    bindings: &ProviderBindings,
+) -> Result<(), BackendError> {
+    let reachable_externals = reachable_external_targets(project, reachable)?;
+    for external in bindings.graph.keys().chain(bindings.native.keys()) {
+        if !reachable_externals.contains(external) {
+            return Err(BackendError::ProviderResolution(format!(
+                "provider binding for {} is outside the selected entry closure",
+                format_function(external)
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn reachable_external_targets(
+    project: &Project,
+    reachable: &BTreeSet<FunctionAddress>,
+) -> Result<BTreeSet<FunctionAddress>, BackendError> {
+    let mut externals = BTreeSet::new();
+    for address in reachable {
+        let module = project
+            .modules
+            .get(&address.module_path)
+            .ok_or_else(|| BackendError::EntryNotFound(format_function(address)))?;
+        let body = find_body(module, address)?;
+        externals.extend(
+            body_targets(project, module, body)
+                .into_iter()
+                .filter(|target| is_external_target(project, target)),
+        );
+    }
+    Ok(externals)
+}
+
+fn is_external_target(project: &Project, target: &FunctionAddress) -> bool {
+    project
+        .modules
+        .get(&target.module_path)
+        .is_some_and(|module| {
+            module
+                .external
+                .iter()
+                .any(|signature| signature.name == target.function)
+        })
 }
 
 fn reachable_declarations(
@@ -429,6 +705,74 @@ fn validate_graph_provider_bindings(
         validate_graph_provider_binding(project, external, provider)?;
     }
     Ok(())
+}
+
+fn validate_native_provider_bindings(
+    project: &Project,
+    bindings: &BTreeMap<FunctionAddress, NativeProvider>,
+) -> Result<(), BackendError> {
+    for (external, provider) in bindings {
+        let (module, signature) = find_external_signature(project, external)?;
+        if !native_provider_matches(module, signature, external, *provider) {
+            return Err(BackendError::ProviderResolution(format!(
+                "native provider {} from catalog {} does not match contract {} for external {}",
+                provider.id(),
+                provider.catalog_revision(),
+                provider.contract_revision(),
+                format_function(external)
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn native_provider_matches(
+    module: &Module,
+    signature: &Signature,
+    external: &FunctionAddress,
+    provider: NativeProvider,
+) -> bool {
+    match provider {
+        NativeProvider::UnsignedMaximumV1 => {
+            unsigned_maximum_signature_matches(signature)
+                && unsigned_maximum_contract_matches(module, external)
+        }
+    }
+}
+
+fn unsigned_maximum_signature_matches(signature: &Signature) -> bool {
+    signature.args.iter().map(String::as_str).eq(["a", "b"])
+        && signature
+            .arg_types
+            .iter()
+            .map(String::as_str)
+            .eq(["U64", "U64"])
+        && signature.returns == "U64"
+        && signature.pure
+        && signature.effects.is_empty()
+        && signature.behavior
+            == Some(ExternalBehavior {
+                stability: ExternalStability::Stable,
+                replay: ExternalReplay::Idempotent,
+            })
+}
+
+fn unsigned_maximum_contract_matches(module: &Module, external: &FunctionAddress) -> bool {
+    let expected = BTreeSet::from([
+        (ContractKind::Ensures, "core::ge(result, a)".to_owned()),
+        (ContractKind::Ensures, "core::ge(result, b)".to_owned()),
+        (
+            ContractKind::Ensures,
+            "core::or(core::eq(result, a), core::eq(result, b))".to_owned(),
+        ),
+    ]);
+    let actual = module
+        .contracts
+        .iter()
+        .filter(|clause| clause.owner == external.function)
+        .map(|clause| (clause.kind.clone(), clause.expression.trim().to_owned()))
+        .collect::<BTreeSet<_>>();
+    actual == expected
 }
 
 fn validate_graph_provider_binding(
@@ -585,7 +929,7 @@ fn call_graph_has_cycle(
 fn reachable_functions(
     project: &Project,
     entry: &FunctionAddress,
-    graph_provider_bindings: &BTreeMap<FunctionAddress, FunctionAddress>,
+    bindings: &ProviderBindings,
 ) -> Result<BTreeSet<FunctionAddress>, BackendError> {
     let mut pending = vec![entry.clone()];
     let mut reachable = BTreeSet::new();
@@ -598,7 +942,7 @@ fn reachable_functions(
             .iter()
             .find(|item| item.name == address.function)
         else {
-            enqueue_graph_provider(module, &address, graph_provider_bindings, &mut pending)?;
+            enqueue_graph_provider(module, &address, bindings, &mut pending)?;
             continue;
         };
         if !reachable.insert(address.clone()) {
@@ -622,7 +966,7 @@ fn reachable_functions(
 fn enqueue_graph_provider(
     module: &Module,
     external: &FunctionAddress,
-    bindings: &BTreeMap<FunctionAddress, FunctionAddress>,
+    bindings: &ProviderBindings,
     pending: &mut Vec<FunctionAddress>,
 ) -> Result<(), BackendError> {
     let signature = module
@@ -630,7 +974,11 @@ fn enqueue_graph_provider(
         .iter()
         .find(|item| item.name == external.function)
         .ok_or_else(|| BackendError::EntryNotFound(format_function(external)))?;
+    if bindings.native.contains_key(external) {
+        return Ok(());
+    }
     let provider = bindings
+        .graph
         .get(external)
         .ok_or_else(|| BackendError::ProviderNotBound {
             target: format_function(external),
@@ -741,7 +1089,7 @@ fn emit_project(
     project: &Project,
     reachable: &BTreeSet<FunctionAddress>,
     entry: &FunctionAddress,
-    graph_provider_bindings: &BTreeMap<FunctionAddress, FunctionAddress>,
+    provider_bindings: &ProviderBindings,
 ) -> Result<(String, Vec<SourceMapEntry>), BackendError> {
     let module_count = reachable
         .iter()
@@ -768,10 +1116,13 @@ fn emit_project(
             (address.clone(), name)
         })
         .collect::<std::collections::BTreeMap<_, _>>();
-    for (external, provider) in graph_provider_bindings {
+    for (external, provider) in &provider_bindings.graph {
         if let Some(generated_name) = function_names.get(provider).cloned() {
             function_names.insert(external.clone(), generated_name);
         }
+    }
+    for (external, provider) in &provider_bindings.native {
+        function_names.insert(external.clone(), provider.rust_symbol().to_owned());
     }
 
     let mut generated = GeneratedOutput::default();

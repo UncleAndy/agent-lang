@@ -204,6 +204,89 @@ fn compile_accepts_explicit_agentlang_graph_provider_bindings() {
     assert_eq!(report["stage"], "provider-resolution");
 }
 
+fn read_json(path: &std::path::Path) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+fn compile_native_cli_profile(
+    source: &std::path::Path,
+    output_dir: &std::path::Path,
+    profile: &str,
+) -> serde_json::Value {
+    let mut arguments = vec![
+        "compile",
+        source.to_str().unwrap(),
+        "peak::maximum",
+        "--native-provider",
+        "peak::larger=agentlang.rust.u64-maximum@1",
+        "--output",
+        output_dir.to_str().unwrap(),
+    ];
+    if profile == "release" {
+        arguments.push("--release");
+    }
+    arguments.push("--json");
+    let output = al(&arguments);
+    assert!(
+        output.status.success(),
+        "native provider {profile} compile failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn assert_native_cli_artifacts(
+    output_dir: &std::path::Path,
+    response: &serde_json::Value,
+    profile: &str,
+) {
+    assert_eq!(response["ok"], true);
+    assert_eq!(response["profile"], profile);
+    assert!(
+        std::fs::read_to_string(output_dir.join("src/lib.rs"))
+            .unwrap()
+            .contains("::std::cmp::max")
+    );
+    let provider_path = output_dir.join("agentlang-native-providers.json");
+    let providers = read_json(&provider_path);
+    assert_eq!(
+        providers["entries"][0]["provider_id"],
+        "agentlang.rust.u64-maximum@1"
+    );
+    assert_eq!(
+        response["native_providers"],
+        provider_path.to_str().unwrap()
+    );
+    let lock = read_json(&output_dir.join("agentlang-build-lock.json"));
+    assert_eq!(lock["profile"], profile);
+    assert_eq!(lock["semantic_build_key"], response["semantic_build_key"]);
+    assert_eq!(
+        lock["native_providers"][0]["provider_id"],
+        "agentlang.rust.u64-maximum@1"
+    );
+}
+
+#[test]
+fn compile_accepts_only_the_catalog_native_provider_and_records_its_selection() {
+    let temp = tempfile::tempdir().unwrap();
+    let source =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1/examples/peak.al");
+    for profile in ["debug", "release"] {
+        let output_dir = temp.path().join(format!("native-{profile}"));
+        let response = compile_native_cli_profile(&source, &output_dir, profile);
+        assert_native_cli_artifacts(&output_dir, &response, profile);
+    }
+    let unknown = al(&[
+        "compile",
+        source.to_str().unwrap(),
+        "peak::maximum",
+        "--native-provider",
+        "peak::larger=/tmp/provider.rs",
+    ]);
+    assert_eq!(unknown.status.code(), Some(2));
+}
+
 fn compile_json_at_default_path(root: &std::path::Path, entry: &str) -> serde_json::Value {
     let output = al(&["compile", root.to_str().unwrap(), entry, "--json"]);
     assert!(
