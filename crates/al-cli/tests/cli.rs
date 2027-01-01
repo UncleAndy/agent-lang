@@ -93,9 +93,7 @@ fn run(value: U64) -> U64 !pure {
     )
     .unwrap();
 
-    for (profile, release_flag, json) in
-        [("debug", None, false), ("release", Some("--release"), true)]
-    {
+    for (profile, release_flag) in [("debug", None), ("release", Some("--release"))] {
         let output_dir = temp.path().join(format!("generated-{profile}"));
         let mut args = vec![
             "compile",
@@ -107,9 +105,7 @@ fn run(value: U64) -> U64 !pure {
         if let Some(flag) = release_flag {
             args.push(flag);
         }
-        if json {
-            args.push("--json");
-        }
+        args.push("--json");
         let output = al(&args);
         assert!(
             output.status.success(),
@@ -117,12 +113,10 @@ fn run(value: U64) -> U64 !pure {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        if json {
-            let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(response["ok"], true);
-            assert_eq!(response["profile"], "release");
-            assert_eq!(response["entry"], "app::run");
-        }
+        let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["profile"], profile);
+        assert_eq!(response["entry"], "app::run");
         assert!(output_dir.join("Cargo.toml").is_file());
         assert!(output_dir.join("src/lib.rs").is_file());
         assert!(output_dir.join("agentlang-source-map.json").is_file());

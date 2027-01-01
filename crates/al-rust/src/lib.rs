@@ -1,3 +1,3 @@
 mod lower;
 
-pub use lower::{BackendError, GeneratedProject, SourceMapEntry, compile_project};
+pub use lower::{BackendError, BuildProfile, GeneratedProject, SourceMapEntry, compile_project};

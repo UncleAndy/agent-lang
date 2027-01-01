@@ -70,11 +70,27 @@ pub struct SourceMapEntry {
     pub source_span: SourceSpan,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuildProfile {
+    Debug,
+    Release,
+}
+
+impl BuildProfile {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Debug => "debug",
+            Self::Release => "release",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GeneratedProject {
     pub cargo_toml: String,
     pub lib_rs: String,
     pub source_map: Vec<SourceMapEntry>,
+    pub profile: BuildProfile,
 }
 
 impl GeneratedProject {
@@ -164,7 +180,11 @@ struct GeneratedOutput {
     source_map: Vec<SourceMapEntry>,
 }
 
-pub fn compile_project(path: &Path, entry: &str) -> Result<GeneratedProject, BackendError> {
+pub fn compile_project(
+    path: &Path,
+    entry: &str,
+    profile: BuildProfile,
+) -> Result<GeneratedProject, BackendError> {
     let project = load_project(path)?;
     let snapshot = project_snapshot(&project)?;
     let entry_address = entry_address(entry)?;
@@ -176,6 +196,7 @@ pub fn compile_project(path: &Path, entry: &str) -> Result<GeneratedProject, Bac
         cargo_toml: generated_manifest(),
         lib_rs,
         source_map,
+        profile,
     })
 }
 

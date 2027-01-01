@@ -183,6 +183,8 @@ why = "После удаления пробелов сообщение може�
 
 **CLI generated-project path behavior:** The default output directory maps each `MODULE::FUNCTION` component to its own path segment beneath `target/agentlang/`. This avoids collisions caused by flattening `::` to `__`; `default_compile_paths_do_not_collide_for_distinct_entries` covers entries `a::b__c` and `a__b::c`. An explicit `--output` path is unchanged.
 
+**Resolved build-profile coverage:** The CLI resolves `--release` to the backend's `BuildProfile` before lowering. `GeneratedProject` retains that profile, and the CLI uses the returned profile for Cargo's release flag and its JSON/text result; tests cover explicit debug and release selection.
+
 **Callback selection coverage:** Generated debug/release tests verify that `core::choose` invokes the selected callback only: its alternate callback fails on a zero-divisor remainder, and is observed to fail only when that branch is selected.
 
 **Dependency scheduling coverage:** A generated debug/release fixture declares a consumer before its producer and verifies the computed result, exercising topological scheduling rather than source declaration order.

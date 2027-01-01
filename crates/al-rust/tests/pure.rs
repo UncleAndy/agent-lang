@@ -3,7 +3,14 @@ use std::io::Write;
 use std::path::Path;
 use std::process::Command;
 
-use al_rust::compile_project;
+use al_rust::{BuildProfile, compile_project};
+
+fn compile_debug(
+    path: &Path,
+    entry: &str,
+) -> Result<al_rust::GeneratedProject, al_rust::BackendError> {
+    compile_project(path, entry, BuildProfile::Debug)
+}
 
 #[test]
 fn record_fields_retain_the_nat_type_when_entry_uses_only_the_record() {
@@ -21,7 +28,7 @@ fn identity(counts: Counters) -> Counters !pure {
     )
     .expect("write AgentLang source");
     let generated =
-        compile_project(&source, "counters::identity").expect("lower checked record graph");
+        compile_debug(&source, "counters::identity").expect("lower checked record graph");
     generated
         .write_to(temporary.path())
         .expect("write generated Cargo project");
@@ -79,7 +86,7 @@ fn size(xs: List<U64>) -> Nat !pure {
 "#,
     )
     .expect("write AgentLang source");
-    let generated = compile_project(&source, "lengths::size").expect("lower checked length graph");
+    let generated = compile_debug(&source, "lengths::size").expect("lower checked length graph");
     generated
         .write_to(temporary.path())
         .expect("write generated Cargo project");
@@ -153,7 +160,7 @@ fn sum_even(xs: List<U64>) -> U64 !pure {
     )
     .expect("write AgentLang source");
     let generated =
-        compile_project(&source, "numbers::sum_even").expect("lower checked filter and fold graph");
+        compile_debug(&source, "numbers::sum_even").expect("lower checked filter and fold graph");
     generated
         .write_to(temporary.path())
         .expect("write generated Cargo project");
@@ -216,7 +223,7 @@ fn sum(xs: List<U64>) -> U64 !pure {
 "#,
     )
     .expect("write AgentLang source");
-    let generated = compile_project(&source, "numbers::sum").expect("lower checked fold graph");
+    let generated = compile_debug(&source, "numbers::sum").expect("lower checked fold graph");
     generated
         .write_to(temporary.path())
         .expect("write generated Cargo project");
@@ -269,8 +276,7 @@ mod generated_acceptance {{
 #[test]
 fn peak_local_larger_lowers_choose_and_runs_in_generated_rust() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1/examples/peak.al");
-    let generated =
-        compile_project(&source, "peak::local_larger").expect("lower checked peak graph");
+    let generated = compile_debug(&source, "peak::local_larger").expect("lower checked peak graph");
     let temporary = tempfile::tempdir().expect("create temporary generated project");
     generated
         .write_to(temporary.path())
@@ -538,7 +544,7 @@ fn write_generated_fixture(root: &Path, source_name: &str, source: &str, entry: 
     )
     .expect("write generated fixture manifest");
     fs::write(source_dir.join(source_name), source).expect("write generated fixture source");
-    compile_project(root, entry)
+    compile_debug(root, entry)
         .expect("lower generated acceptance fixture")
         .write_to(root)
         .expect("write generated Cargo project");
@@ -664,7 +670,7 @@ fn record_fields_remain_available_to_multiple_consumers_in_debug_and_release() {
 #[test]
 fn euclid_gcd_generates_and_executes_as_a_separate_rust_project() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1/examples/euclid.al");
-    let generated = compile_project(&source, "euclid::gcd").expect("lower checked euclid graph");
+    let generated = compile_debug(&source, "euclid::gcd").expect("lower checked euclid graph");
     let temporary = tempfile::tempdir().expect("create temporary generated project");
     generated
         .write_to(temporary.path())
@@ -779,7 +785,7 @@ fn cross_module_calls_generate_and_execute_in_debug_and_release() {
     )
     .expect("write entry module");
 
-    let generated = compile_project(temporary.path(), "app::run")
+    let generated = compile_debug(temporary.path(), "app::run")
         .expect("lower a checked cross-module compute call");
     assert!(generated.source_map.iter().any(|entry| {
         entry.module == "math" && entry.function == "double" && entry.node_id == "twice"
@@ -853,7 +859,7 @@ fn cross_module_callbacks_generate_and_execute_in_debug_and_release() {
     )
     .expect("write entry module");
 
-    let generated = compile_project(temporary.path(), "app::sum_even")
+    let generated = compile_debug(temporary.path(), "app::sum_even")
         .expect("lower qualified callbacks from another module");
     assert!(generated.source_map.iter().any(|entry| {
         entry.module == "math" && entry.function == "even" && entry.node_id == "matches"
@@ -925,7 +931,7 @@ fn result_tags_and_case_result_lower_and_execute_in_debug_and_release() {
     )
     .expect("write Result and callback graph");
 
-    let generated = compile_project(temporary.path(), "app::run")
+    let generated = compile_debug(temporary.path(), "app::run")
         .expect("lower Result constructors and case analysis");
     assert!(generated.source_map.iter().any(|entry| {
         entry.module == "app" && entry.function == "run" && entry.node_id == "accepted"
@@ -998,7 +1004,7 @@ fn cross_module_result_values_lower_and_execute_in_debug_and_release() {
     .expect("write entry module");
 
     let generated =
-        compile_project(temporary.path(), "app::run").expect("lower a cross-module Result value");
+        compile_debug(temporary.path(), "app::run").expect("lower a cross-module Result value");
     assert!(generated.source_map.iter().any(|entry| {
         entry.module == "math" && entry.function == "wrap" && entry.node_id == "wrapped"
     }));
@@ -1069,7 +1075,7 @@ fn generated_helper_symbols_do_not_collide_with_entry_names() {
     )
     .expect("write entry module");
 
-    let generated = compile_project(temporary.path(), "app::__agentlang_fn_1_double")
+    let generated = compile_debug(temporary.path(), "app::__agentlang_fn_1_double")
         .expect("lower an entry whose name matches the default helper symbol");
     generated
         .write_to(temporary.path())
@@ -1144,7 +1150,7 @@ fn invalid_post(value: U64) -> U64 !pure
     .expect("write contract fixture");
 
     let positive_dir = temporary.path().join("generated-positive");
-    let positive = compile_project(temporary.path(), "contracts::positive")
+    let positive = compile_debug(temporary.path(), "contracts::positive")
         .expect("lower pre- and postcondition function");
     positive
         .write_to(&positive_dir)
@@ -1171,7 +1177,7 @@ mod generated_contract_acceptance {{
     .expect("append generated precondition acceptance test");
 
     let invalid_post_dir = temporary.path().join("generated-invalid-post");
-    let invalid_post = compile_project(temporary.path(), "contracts::invalid_post")
+    let invalid_post = compile_debug(temporary.path(), "contracts::invalid_post")
         .expect("lower postcondition function");
     invalid_post
         .write_to(&invalid_post_dir)
@@ -1262,7 +1268,7 @@ fn extract(value: U64) -> U64 !pure {
     )
     .expect("write entry module");
 
-    let generated = compile_project(temporary.path(), "app::extract")
+    let generated = compile_debug(temporary.path(), "app::extract")
         .expect("lower and project cross-module nominal record values");
     generated
         .write_to(temporary.path())
@@ -1330,7 +1336,7 @@ fn cross_module_record_entry_arguments_execute_in_debug_and_release() {
     )
     .expect("write entry module");
 
-    let generated = compile_project(temporary.path(), "app::extract")
+    let generated = compile_debug(temporary.path(), "app::extract")
         .expect("lower a cross-module nominal entry parameter");
     generated
         .write_to(temporary.path())
@@ -1398,7 +1404,7 @@ fn cross_module_record_entry_arguments_emit_nested_nat_runtime_in_debug_and_rele
     )
     .expect("write entry module");
 
-    let generated = compile_project(temporary.path(), "app::same")
+    let generated = compile_debug(temporary.path(), "app::same")
         .expect("lower a record argument whose field needs Nat runtime support");
     generated
         .write_to(temporary.path())
@@ -1485,7 +1491,7 @@ fn extract(value: container::Box) -> U64 !pure {
     )
     .expect("write entry module");
 
-    let generated = compile_project(temporary.path(), "app::extract")
+    let generated = compile_debug(temporary.path(), "app::extract")
         .expect("lower a record with a transitively referenced record field");
     generated
         .write_to(temporary.path())
@@ -1554,8 +1560,7 @@ fn map_values(items: List<U64>) -> List<U64> !pure {
     )
     .expect("write map source");
 
-    let generated =
-        compile_project(&source, "mapping::map_values").expect("lower ordered list map");
+    let generated = compile_debug(&source, "mapping::map_values").expect("lower ordered list map");
     generated
         .write_to(temporary.path())
         .expect("write generated Cargo project");
@@ -1625,7 +1630,7 @@ fn run(start: U64) -> U64 !pure {
     )
     .expect("write iterate_while source");
 
-    let generated = compile_project(&source, "countdown::run")
+    let generated = compile_debug(&source, "countdown::run")
         .expect("lower iterate_while in a function return expression");
     generated
         .write_to(temporary.path())
@@ -1697,7 +1702,7 @@ fn is_ready(value: Status) -> Bool !pure {
     )
     .expect("write enum source");
 
-    let generated = compile_project(&source, "status::is_ready")
+    let generated = compile_debug(&source, "status::is_ready")
         .expect("lower enum type, tags, function calls and equality");
     generated
         .write_to(temporary.path())
@@ -1789,7 +1794,7 @@ fn run() -> Bool !pure {
     )
     .expect("write entry module");
 
-    let generated = compile_project(temporary.path(), "app::run")
+    let generated = compile_debug(temporary.path(), "app::run")
         .expect("lower enum values passed through cross-module calls");
     generated
         .write_to(temporary.path())
@@ -1853,7 +1858,7 @@ fn run(value: U64) -> U64 !pure {
     )
     .expect("write source for compiler diagnostic mapping");
 
-    let generated = compile_project(&source, "arithmetic::run")
+    let generated = compile_debug(&source, "arithmetic::run")
         .expect("lower arithmetic graph before injecting a Rust compiler error");
     let mapped_line = generated
         .source_map
@@ -1923,7 +1928,7 @@ fn add(left: Nat, right: Nat) -> Nat !pure {
     .expect("write Nat addition source");
 
     let generated =
-        compile_project(&source, "naturals::add").expect("lower an unbounded Nat addition graph");
+        compile_debug(&source, "naturals::add").expect("lower an unbounded Nat addition graph");
     generated
         .write_to(temporary.path())
         .expect("write generated Cargo project");
@@ -1987,7 +1992,7 @@ fn sums_are_commutative(left: Nat, right: Nat) -> Bool !pure {
     )
     .expect("write nested Nat addition source");
 
-    let generated = compile_project(&source, "naturals::sums_are_commutative")
+    let generated = compile_debug(&source, "naturals::sums_are_commutative")
         .expect("lower nested Nat additions");
     generated
         .write_to(temporary.path())
@@ -2062,7 +2067,7 @@ fn reachable_cross_module_enums_with_same_names_lower_without_collisions() {
     )
     .expect("write entry module");
 
-    let generated = compile_project(temporary.path(), "app::run")
+    let generated = compile_debug(temporary.path(), "app::run")
         .expect("lower reachable module-local enum operations");
     generated
         .write_to(temporary.path())
@@ -2137,7 +2142,7 @@ fn implies_case() -> Bool !pure {
         ("strict_logic::implies_case", "implies_case"),
     ] {
         let project = temporary.path().join(function);
-        let generated = compile_project(&source, entry)
+        let generated = compile_debug(&source, entry)
             .unwrap_or_else(|error| panic!("lower strict boolean operation {function}: {error}"));
         generated
             .write_to(&project)
@@ -2202,7 +2207,7 @@ fn shadowed_name() -> Bool !pure {
     .expect("write strict boolean name fixture");
 
     let project = temporary.path().join("generated");
-    let generated = compile_project(&source, "strict_logic::shadowed_name")
+    let generated = compile_debug(&source, "strict_logic::shadowed_name")
         .expect("lower strict boolean operation with colliding node name");
     generated
         .write_to(&project)
@@ -2274,7 +2279,7 @@ fn checked_arithmetic_returns_result_on_boundary_cases_in_debug_and_release() {
             ),
         )
         .expect("write checked arithmetic source");
-        let generated = compile_project(&project, "arithmetic::run")
+        let generated = compile_debug(&project, "arithmetic::run")
             .expect("lower checked arithmetic as a Result");
         generated
             .write_to(&project)
@@ -2343,8 +2348,8 @@ fn nat_subtraction_borrows_across_limbs_and_rejects_underflow() {
         "agentlang 0.1;\nmodule naturals;\nfn subtract(left: Nat, right: Nat) -> Nat !pure {\n    @difference: Nat = core::sub(left, right);\n    return @difference;\n}\n",
     )
     .expect("write Nat subtraction source");
-    let generated = compile_project(temporary.path(), "naturals::subtract")
-        .expect("lower exact Nat subtraction");
+    let generated =
+        compile_debug(temporary.path(), "naturals::subtract").expect("lower exact Nat subtraction");
     generated
         .write_to(temporary.path())
         .expect("write generated Cargo project");
@@ -2428,7 +2433,7 @@ fn compare(left: Nat, right: Nat) -> Comparisons !pure {
     )
     .expect("write Nat comparison source");
     let generated =
-        compile_project(temporary.path(), "naturals::compare").expect("lower Nat comparisons");
+        compile_debug(temporary.path(), "naturals::compare").expect("lower Nat comparisons");
     generated
         .write_to(temporary.path())
         .expect("write generated Cargo project");
@@ -2503,7 +2508,7 @@ fn multiply(left: Nat, right: Nat) -> Nat !pure {
 "#,
     )
     .expect("write Nat multiplication source");
-    let generated = compile_project(temporary.path(), "naturals::multiply")
+    let generated = compile_debug(temporary.path(), "naturals::multiply")
         .expect("lower exact Nat multiplication");
     generated
         .write_to(temporary.path())
@@ -2584,8 +2589,8 @@ fn remainder(left: Nat, right: Nat) -> Nat !pure {
 "#,
     )
     .expect("write Nat remainder source");
-    let generated = compile_project(temporary.path(), "naturals::remainder")
-        .expect("lower exact Nat remainder");
+    let generated =
+        compile_debug(temporary.path(), "naturals::remainder").expect("lower exact Nat remainder");
     generated
         .write_to(temporary.path())
         .expect("write generated Cargo project");
@@ -2637,5 +2642,25 @@ mod generated_acceptance {{
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+}
+
+#[test]
+fn compile_project_preserves_the_resolved_build_profile() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source = temporary.path().join("profile.al");
+    fs::write(
+        &source,
+        r#"agentlang 0.1;
+module profile;
+fn entry() -> Unit !pure { return unit; }
+"#,
+    )
+    .expect("write AgentLang source");
+
+    for profile in [BuildProfile::Debug, BuildProfile::Release] {
+        let generated = compile_project(&source, "profile::entry", profile)
+            .expect("lower checked profile fixture");
+        assert_eq!(generated.profile, profile);
     }
 }

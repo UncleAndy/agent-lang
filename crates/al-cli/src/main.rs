@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+use al_rust::BuildProfile;
+
 #[cfg(target_os = "linux")]
 mod embedded_view;
 mod notes_diff;
@@ -49,12 +51,12 @@ fn main() -> ExitCode {
 fn run_compile(args: Vec<String>) -> ExitCode {
     let mut positional = Vec::new();
     let mut output_dir = None;
-    let mut release = false;
+    let mut profile = BuildProfile::Debug;
     let mut json = false;
     let mut arguments = args.into_iter();
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
-            "--release" => release = true,
+            "--release" => profile = BuildProfile::Release,
             "--json" => json = true,
             "--output" | "-o" => {
                 let Some(value) = arguments.next() else {
@@ -77,7 +79,7 @@ fn run_compile(args: Vec<String>) -> ExitCode {
 
     let project_path = Path::new(&positional[0]);
     let entry = &positional[1];
-    let generated = match al_rust::compile_project(project_path, entry) {
+    let generated = match al_rust::compile_project(project_path, entry, profile) {
         Ok(generated) => generated,
         Err(error) => {
             if json {
@@ -137,7 +139,7 @@ fn run_compile(args: Vec<String>) -> ExitCode {
         .arg("--manifest-path")
         .arg(output_dir.join("Cargo.toml"))
         .env("CARGO_TARGET_DIR", output_dir.join("target"));
-    if release {
+    if generated.profile == BuildProfile::Release {
         cargo.arg("--release");
     }
     let build = match cargo.output() {
@@ -238,7 +240,7 @@ fn run_compile(args: Vec<String>) -> ExitCode {
                 "ok": true,
                 "stage": "built",
                 "entry": entry,
-                "profile": if release { "release" } else { "debug" },
+                "profile": generated.profile.as_str(),
                 "output": output_dir,
                 "source_map": output_dir.join("agentlang-source-map.json"),
             }))
@@ -247,7 +249,7 @@ fn run_compile(args: Vec<String>) -> ExitCode {
     } else {
         println!(
             "built Rust backend for {entry} ({}) at {}",
-            if release { "release" } else { "debug" },
+            generated.profile.as_str(),
             output_dir.display()
         );
     }
