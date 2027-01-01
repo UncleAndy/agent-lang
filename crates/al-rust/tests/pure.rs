@@ -12,6 +12,23 @@ fn compile_debug(
     compile_project(path, entry, BuildProfile::Debug)
 }
 
+fn check_generated_project(directory: &Path) {
+    let output = Command::new("cargo")
+        .arg("check")
+        .arg("--offline")
+        .arg("--manifest-path")
+        .arg(directory.join("Cargo.toml"))
+        .env("CARGO_TARGET_DIR", directory.join("cargo-target"))
+        .output()
+        .expect("compile generated Cargo project");
+    assert!(
+        output.status.success(),
+        "generated project failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 #[test]
 fn record_fields_retain_the_nat_type_when_entry_uses_only_the_record() {
     let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
@@ -2687,6 +2704,57 @@ mod generated_acceptance {{
             String::from_utf8_lossy(&output.stderr)
         );
     }
+}
+
+#[test]
+fn unreachable_opaque_record_does_not_block_compute_lowering() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source = temporary.path().join("request.al");
+    fs::write(
+        &source,
+        r#"agentlang 0.1;
+module request;
+opaque Handle;
+record Unused { handle: Handle }
+fn run() -> U64 !pure { return 7u64; }
+"#,
+    )
+    .expect("write AgentLang source");
+
+    let generated = compile_debug(&source, "request::run")
+        .expect("an unreachable opaque record must not block the selected entry");
+    assert!(generated.lib_rs.contains("pub fn run() -> u64"));
+    assert!(!generated.lib_rs.contains("Unused"));
+    generated
+        .write_to(temporary.path())
+        .expect("write generated Cargo project");
+    check_generated_project(temporary.path());
+}
+
+#[test]
+fn intermediate_nat_operations_emit_the_required_runtime_type() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source = temporary.path().join("lengths.al");
+    fs::write(
+        &source,
+        r#"agentlang 0.1;
+module lengths;
+fn left_is_shorter(left: List<U64>, right: List<U64>) -> Bool !pure {
+    @left_length: Nat = core::len(left);
+    @right_length: Nat = core::len(right);
+    @shorter: Bool = core::lt(@left_length, @right_length);
+    return @shorter;
+}
+"#,
+    )
+    .expect("write AgentLang source");
+
+    let generated = compile_debug(&source, "lengths::left_is_shorter")
+        .expect("lower a function with intermediate Nat values");
+    generated
+        .write_to(temporary.path())
+        .expect("write generated Cargo project");
+    check_generated_project(temporary.path());
 }
 
 #[test]

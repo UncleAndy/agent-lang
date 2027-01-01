@@ -343,23 +343,11 @@ fn reachable_declarations(
         .cloned()
         .map(DeclarationAddress::Function)
         .collect::<BTreeSet<_>>();
-    for module_name in generated_type_modules(project, reachable) {
-        let Some(module) = project.modules.get(&module_name) else {
-            continue;
-        };
-        declarations.extend(
-            module
-                .records
-                .keys()
-                .chain(module.enums.keys())
-                .map(|type_name| {
-                    DeclarationAddress::Type(TypeAddress {
-                        module_path: module_name.clone(),
-                        type_name: type_name.clone(),
-                    })
-                }),
-        );
-    }
+    declarations.extend(
+        reachable_type_addresses(project, reachable)
+            .into_iter()
+            .map(DeclarationAddress::Type),
+    );
     declarations
 }
 
@@ -571,8 +559,9 @@ fn emit_project(
         .collect::<std::collections::BTreeMap<_, _>>();
 
     let mut generated = GeneratedOutput::default();
-    let generated_type_modules = generated_type_modules(project, reachable);
-    let nat_needed = needs_nat(project, reachable, &generated_type_modules);
+    let reachable_types = reachable_type_addresses(project, reachable);
+    let generated_type_modules = generated_type_modules(&reachable_types);
+    let nat_needed = needs_nat(project, reachable, &reachable_types);
     if nat_needed {
         emit_nat(&mut generated.source);
     }
@@ -595,8 +584,19 @@ fn emit_project(
             .modules
             .get(&module_name)
             .ok_or_else(|| BackendError::EntryNotFound(module_name.clone()))?;
-        emit_records(project, module, &entry.module_path, &mut generated.source)?;
-        emit_enums(module, &entry.module_path, &mut generated.source);
+        emit_records(
+            project,
+            module,
+            &entry.module_path,
+            &reachable_types,
+            &mut generated.source,
+        )?;
+        emit_enums(
+            module,
+            &entry.module_path,
+            &reachable_types,
+            &mut generated.source,
+        );
     }
     if needs_iterate_while(project, reachable) {
         generated.source.push_str("fn iterate_while<S: Clone>(mut state: S, predicate: fn(S) -> bool, step: fn(S) -> S) -> S {\n    while predicate(state.clone()) {\n        state = step(state);\n    }\n    state\n}\n\n");
@@ -632,108 +632,248 @@ fn emit_project(
     Ok((generated.source, generated.source_map))
 }
 
-fn generated_type_modules(
+fn reachable_type_addresses(
     project: &Project,
     reachable: &BTreeSet<FunctionAddress>,
-) -> BTreeSet<String> {
-    let mut modules = reachable
+) -> BTreeSet<TypeAddress> {
+    expand_reachable_types(project, reachable_type_seeds(project, reachable))
+}
+
+fn reachable_type_seeds(
+    project: &Project,
+    reachable: &BTreeSet<FunctionAddress>,
+) -> Vec<TypeAddress> {
+    let mut pending = Vec::new();
+    for address in reachable {
+        append_function_type_addresses(project, address, &mut pending);
+    }
+    pending
+}
+
+fn append_function_type_addresses(
+    project: &Project,
+    address: &FunctionAddress,
+    pending: &mut Vec<TypeAddress>,
+) {
+    let Some(module) = project.modules.get(&address.module_path) else {
+        return;
+    };
+    append_signature_type_addresses(project, module, &address.function, pending);
+    append_body_type_addresses(project, module, &address.function, pending);
+}
+
+fn append_signature_type_addresses(
+    project: &Project,
+    module: &Module,
+    function_name: &str,
+    pending: &mut Vec<TypeAddress>,
+) {
+    let Some(signature) = module
+        .functions
+        .iter()
+        .find(|signature| signature.name == function_name)
+    else {
+        return;
+    };
+    collect_signature_type_addresses(project, module, signature, pending);
+}
+
+fn collect_signature_type_addresses(
+    project: &Project,
+    module: &Module,
+    signature: &Signature,
+    pending: &mut Vec<TypeAddress>,
+) {
+    signature
+        .arg_types
+        .iter()
+        .chain(std::iter::once(&signature.returns))
+        .for_each(|type_name| collect_type_addresses(project, &module.name, type_name, pending));
+}
+
+fn append_body_type_addresses(
+    project: &Project,
+    module: &Module,
+    function_name: &str,
+    pending: &mut Vec<TypeAddress>,
+) {
+    let Some(body) = module
+        .bodies
+        .iter()
+        .find(|body| body.function == function_name)
+    else {
+        return;
+    };
+    body.nodes
+        .iter()
+        .chain(&body.return_calls)
+        .chain(body.return_call.iter())
+        .for_each(|node| collect_node_type_addresses(project, &module.name, node, pending));
+}
+
+fn expand_reachable_types(
+    project: &Project,
+    mut pending: Vec<TypeAddress>,
+) -> BTreeSet<TypeAddress> {
+    let mut reachable_types = BTreeSet::new();
+    while let Some(address) = pending.pop() {
+        if !reachable_types.insert(address.clone()) {
+            continue;
+        }
+        if let Some(fields) = project
+            .modules
+            .get(&address.module_path)
+            .and_then(|module| module.records.get(&address.type_name))
+        {
+            for (_, type_name) in fields {
+                collect_type_addresses(project, &address.module_path, type_name, &mut pending);
+            }
+        }
+    }
+    reachable_types
+}
+
+fn collect_node_type_addresses(
+    project: &Project,
+    module_name: &str,
+    node: &GraphNode,
+    pending: &mut Vec<TypeAddress>,
+) {
+    collect_type_addresses(project, module_name, &node.result_type, pending);
+    for nested in &node.nested_calls {
+        collect_node_type_addresses(project, module_name, nested, pending);
+    }
+    for nested in node.argument_calls.iter().flatten() {
+        collect_node_type_addresses(project, module_name, nested, pending);
+    }
+}
+
+fn collect_type_addresses(
+    project: &Project,
+    module_name: &str,
+    type_name: &str,
+    pending: &mut Vec<TypeAddress>,
+) {
+    if let Some(element_type) = type_name
+        .strip_prefix("List<")
+        .and_then(|item| item.strip_suffix('>'))
+    {
+        collect_type_addresses(project, module_name, element_type, pending);
+    } else if let Some((success_type, error_type)) = result_type_arguments(type_name) {
+        collect_type_addresses(project, module_name, success_type, pending);
+        collect_type_addresses(project, module_name, error_type, pending);
+    } else {
+        append_nominal_type_address(project, module_name, type_name, pending);
+    }
+}
+
+fn append_nominal_type_address(
+    project: &Project,
+    module_name: &str,
+    type_name: &str,
+    pending: &mut Vec<TypeAddress>,
+) {
+    let (type_module_name, nominal_name) = type_name
+        .rsplit_once("::")
+        .unwrap_or((module_name, type_name));
+    let Some(type_module) = project.modules.get(type_module_name) else {
+        return;
+    };
+    if type_module.records.contains_key(nominal_name)
+        || type_module.enums.contains_key(nominal_name)
+    {
+        pending.push(TypeAddress {
+            module_path: type_module_name.to_owned(),
+            type_name: nominal_name.to_owned(),
+        });
+    }
+}
+
+fn generated_type_modules(reachable_types: &BTreeSet<TypeAddress>) -> BTreeSet<String> {
+    reachable_types
         .iter()
         .map(|address| address.module_path.clone())
-        .collect::<BTreeSet<_>>();
-    for address in reachable {
-        let Some(module) = project.modules.get(&address.module_path) else {
-            continue;
-        };
-        if let Some(signature) = module
-            .functions
-            .iter()
-            .find(|signature| signature.name == address.function)
-        {
-            for type_name in signature
-                .arg_types
-                .iter()
-                .chain(std::iter::once(&signature.returns))
-            {
-                collect_referenced_type_modules(project, type_name, &mut modules);
-            }
-        }
-        if let Some(body) = module
-            .bodies
-            .iter()
-            .find(|body| body.function == address.function)
-        {
-            for node in body
-                .nodes
-                .iter()
-                .chain(&body.return_calls)
-                .chain(body.return_call.iter())
-            {
-                collect_referenced_type_modules(project, &node.result_type, &mut modules);
-            }
-        }
-    }
-    let mut processed_modules = BTreeSet::new();
-    loop {
-        let pending = modules
-            .difference(&processed_modules)
-            .cloned()
-            .collect::<Vec<_>>();
-        if pending.is_empty() {
-            break;
-        }
-        for module_name in pending {
-            processed_modules.insert(module_name.clone());
-            if let Some(module) = project.modules.get(&module_name) {
-                for (_, field_type) in module.records.values().flatten() {
-                    collect_referenced_type_modules(project, field_type, &mut modules);
-                }
-            }
-        }
-    }
-    modules
+        .collect()
 }
 
 fn needs_nat(
     project: &Project,
     reachable: &BTreeSet<FunctionAddress>,
-    generated_type_modules: &BTreeSet<String>,
+    reachable_types: &BTreeSet<TypeAddress>,
 ) -> bool {
-    reachable.iter().any(|address| {
-        project
-            .modules
-            .get(&address.module_path)
-            .and_then(|module| {
-                module
-                    .functions
+    reachable
+        .iter()
+        .any(|address| function_uses_nat(project, address))
+        || reachable_types
+            .iter()
+            .any(|address| record_uses_nat(project, address))
+}
+
+fn function_uses_nat(project: &Project, address: &FunctionAddress) -> bool {
+    let Some(module) = project.modules.get(&address.module_path) else {
+        return false;
+    };
+    signature_uses_nat(module, &address.function) || body_uses_nat(module, &address.function)
+}
+
+fn signature_uses_nat(module: &Module, function_name: &str) -> bool {
+    module
+        .functions
+        .iter()
+        .find(|signature| signature.name == function_name)
+        .is_some_and(|signature| {
+            signature.returns.contains("Nat")
+                || signature
+                    .arg_types
                     .iter()
-                    .find(|signature| signature.name == address.function)
-                    .map(|signature| {
-                        signature.returns.contains("Nat")
-                            || signature
-                                .arg_types
-                                .iter()
-                                .any(|type_name| type_name.contains("Nat"))
-                    })
-            })
-            .unwrap_or(false)
-    }) || generated_type_modules.iter().any(|module_name| {
-        project.modules.get(module_name).is_some_and(|module| {
-            module
-                .records
-                .values()
-                .flatten()
+                    .any(|type_name| type_name.contains("Nat"))
+        })
+}
+
+fn body_uses_nat(module: &Module, function_name: &str) -> bool {
+    module
+        .bodies
+        .iter()
+        .find(|body| body.function == function_name)
+        .is_some_and(|body| {
+            body.nodes
+                .iter()
+                .chain(&body.return_calls)
+                .chain(body.return_call.iter())
+                .any(node_uses_nat)
+        })
+}
+
+fn node_uses_nat(node: &GraphNode) -> bool {
+    node.result_type.contains("Nat")
+        || node.nested_calls.iter().any(node_uses_nat)
+        || node.argument_calls.iter().flatten().any(node_uses_nat)
+}
+
+fn record_uses_nat(project: &Project, address: &TypeAddress) -> bool {
+    project
+        .modules
+        .get(&address.module_path)
+        .and_then(|module| module.records.get(&address.type_name))
+        .is_some_and(|fields| {
+            fields
+                .iter()
                 .any(|(_, type_name)| type_name.contains("Nat"))
         })
-    })
 }
 
 fn emit_records(
     project: &Project,
     module: &Module,
     entry_module_name: &str,
+    reachable_types: &BTreeSet<TypeAddress>,
     output: &mut String,
 ) -> Result<(), BackendError> {
-    if module.records.is_empty() {
+    if !module
+        .records
+        .keys()
+        .any(|name| type_is_reachable(reachable_types, &module.name, name))
+    {
         return Ok(());
     }
     let is_entry_module = module.name == entry_module_name;
@@ -744,6 +884,9 @@ fn emit_records(
     let visibility = if is_entry_module { "" } else { "pub(super) " };
     let field_visibility = visibility;
     for (name, fields) in &module.records {
+        if !type_is_reachable(reachable_types, &module.name, name) {
+            continue;
+        }
         output.push_str(&format!("{indent}#[derive(Clone, Debug, PartialEq, Eq)]\n"));
         output.push_str(&format!(
             "{indent}{visibility}struct {} {{\n",
@@ -790,8 +933,17 @@ fn record_rust_name(module: &Module, record_name: &str, entry_module_name: &str)
     }
 }
 
-fn emit_enums(module: &Module, entry_module_name: &str, output: &mut String) {
-    if module.enums.is_empty() {
+fn emit_enums(
+    module: &Module,
+    entry_module_name: &str,
+    reachable_types: &BTreeSet<TypeAddress>,
+    output: &mut String,
+) {
+    if !module
+        .enums
+        .keys()
+        .any(|name| type_is_reachable(reachable_types, &module.name, name))
+    {
         return;
     }
     let is_entry_module = module.name == entry_module_name;
@@ -801,6 +953,9 @@ fn emit_enums(module: &Module, entry_module_name: &str, output: &mut String) {
     let indent = if is_entry_module { "" } else { "    " };
     let visibility = if is_entry_module { "" } else { "pub(super) " };
     for (name, tags) in &module.enums {
+        if !type_is_reachable(reachable_types, &module.name, name) {
+            continue;
+        }
         output.push_str(&format!("{indent}#[derive(Clone, Debug, PartialEq, Eq)]\n"));
         output.push_str(&format!(
             "{indent}{visibility}enum {} {{\n",
@@ -814,6 +969,17 @@ fn emit_enums(module: &Module, entry_module_name: &str, output: &mut String) {
     if !is_entry_module {
         output.push_str("}\n\n");
     }
+}
+
+fn type_is_reachable(
+    reachable_types: &BTreeSet<TypeAddress>,
+    module_name: &str,
+    type_name: &str,
+) -> bool {
+    reachable_types.contains(&TypeAddress {
+        module_path: module_name.to_owned(),
+        type_name: type_name.to_owned(),
+    })
 }
 
 fn enum_module_name(module: &Module) -> String {
@@ -2069,33 +2235,6 @@ fn is_rust_path(value: &str) -> bool {
                     .chars()
                     .all(|character| character.is_ascii_alphanumeric() || character == '_')
         })
-}
-
-fn collect_referenced_type_modules(
-    project: &Project,
-    type_name: &str,
-    modules: &mut BTreeSet<String>,
-) {
-    if let Some(element_type) = type_name
-        .strip_prefix("List<")
-        .and_then(|item| item.strip_suffix('>'))
-    {
-        collect_referenced_type_modules(project, element_type, modules);
-        return;
-    }
-    if let Some((success_type, error_type)) = result_type_arguments(type_name) {
-        collect_referenced_type_modules(project, success_type, modules);
-        collect_referenced_type_modules(project, error_type, modules);
-        return;
-    }
-    let Some((module_name, nominal_name)) = type_name.rsplit_once("::") else {
-        return;
-    };
-    if project.modules.get(module_name).is_some_and(|module| {
-        module.records.contains_key(nominal_name) || module.enums.contains_key(nominal_name)
-    }) {
-        modules.insert(module_name.to_string());
-    }
 }
 
 fn rust_type_in_project(
