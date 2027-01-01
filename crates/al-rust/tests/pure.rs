@@ -397,6 +397,79 @@ mod generated_acceptance {{
 }
 
 #[test]
+fn backend_schedules_nodes_by_dependencies_not_declaration_order() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source_dir = temporary.path().join("src");
+    fs::create_dir_all(&source_dir).expect("create AgentLang source directory");
+    fs::write(
+        temporary.path().join("AgentLang.toml"),
+        r#"[project]
+language = "0.1"
+sources = ["src"]
+"#,
+    )
+    .expect("write project manifest");
+    fs::write(
+        source_dir.join("schedule.al"),
+        r#"agentlang 0.1;
+module schedule;
+fn run(seed: U64) -> U64 !pure {
+    @final: U64 = core::add(@later, 3u64);
+    @later: U64 = core::mul(seed, 2u64);
+    return @final;
+}
+"#,
+    )
+    .expect("write out-of-order node graph");
+    let generated =
+        compile_project(temporary.path(), "schedule::run").expect("lower dependencies in order");
+    generated
+        .write_to(temporary.path())
+        .expect("write generated Cargo project");
+
+    let lib_path = temporary.path().join("src/lib.rs");
+    let mut lib = OpenOptions::new()
+        .append(true)
+        .open(&lib_path)
+        .expect("open generated library for scheduling acceptance test");
+    writeln!(
+        lib,
+        r#"
+#[cfg(test)]
+mod generated_acceptance {{
+    use super::run;
+
+    #[test]
+    fn a_forward_dependency_is_evaluated_before_its_consumer() {{
+        assert_eq!(run(5), 13);
+    }}
+}}
+"#
+    )
+    .expect("append node scheduling acceptance test");
+
+    for profile in ["debug", "release"] {
+        let mut command = Command::new("cargo");
+        command
+            .arg("test")
+            .arg("--offline")
+            .arg("--manifest-path")
+            .arg(temporary.path().join("Cargo.toml"))
+            .env("CARGO_TARGET_DIR", temporary.path().join(profile));
+        if profile == "release" {
+            command.arg("--release");
+        }
+        let output = command.output().expect("run generated Cargo project");
+        assert!(
+            output.status.success(),
+            "generated scheduling {profile} project failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
 fn euclid_gcd_generates_and_executes_as_a_separate_rust_project() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1/examples/euclid.al");
     let generated = compile_project(&source, "euclid::gcd").expect("lower checked euclid graph");
