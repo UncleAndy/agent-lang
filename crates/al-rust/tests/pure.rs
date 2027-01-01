@@ -2845,6 +2845,34 @@ fn left_is_shorter(left: List<U64>, right: List<U64>) -> Bool !pure {
 }
 
 #[test]
+fn rust_backend_rejects_relational_regions_with_located_diagnostic() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source = temporary.path().join("domains.al");
+    fs::write(
+        &source,
+        "agentlang 0.2;\nmodule domains;\n\nfn query() -> Unit !pure domain relational {\n    return unit;\n}\n",
+    )
+    .expect("write relational AgentLang source");
+
+    let error = compile_project(&source, "domains::query", BuildProfile::Debug)
+        .expect_err("the Rust backend must not lower a relational region");
+    match error {
+        al_rust::BackendError::Unsupported {
+            target,
+            reason,
+            source_path,
+            span,
+        } => {
+            assert_eq!(target, "domains::query");
+            assert_eq!(reason, "the Rust backend lowers compute regions only");
+            assert_eq!(source_path.as_deref(), Some(source.as_path()));
+            assert_eq!(span.expect("source location").line_start, 4);
+        }
+        other => panic!("expected a located lowering error, got {other}"),
+    }
+}
+
+#[test]
 fn backend_request_lowers_checked_region_with_explicit_inputs() {
     let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
     let source = temporary.path().join("request.al");
