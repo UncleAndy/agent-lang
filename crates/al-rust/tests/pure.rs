@@ -417,6 +417,26 @@ mod generated_acceptance {
 }
 "#;
 
+const RETURN_BARRIER_SOURCE: &str = r#"agentlang 0.1;
+module return_barrier;
+fn run(value: U64) -> U64 !pure {
+    @unreturned: U64 = core::rem(value, 0u64);
+    return value;
+}
+"#;
+
+const RETURN_BARRIER_ACCEPTANCE: &str = r#"
+#[cfg(test)]
+mod generated_acceptance {
+    use super::run;
+
+    #[test]
+    fn function_returns_only_after_all_nodes_complete() {
+        assert!(std::panic::catch_unwind(|| run(7)).is_err());
+    }
+}
+"#;
+
 fn write_generated_fixture(root: &Path, source_name: &str, source: &str, entry: &str) {
     let source_dir = root.join("src");
     fs::create_dir_all(&source_dir).expect("create generated fixture sources");
@@ -495,6 +515,19 @@ fn shared_list_reads_remain_available_to_multiple_consumers_in_debug_and_release
     );
     append_generated_acceptance(temporary.path(), SHARED_READ_ACCEPTANCE);
     run_generated_profiles(temporary.path(), "shared reads");
+}
+
+#[test]
+fn function_return_waits_for_every_graph_node_in_debug_and_release() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    write_generated_fixture(
+        temporary.path(),
+        "return_barrier.al",
+        RETURN_BARRIER_SOURCE,
+        "return_barrier::run",
+    );
+    append_generated_acceptance(temporary.path(), RETURN_BARRIER_ACCEPTANCE);
+    run_generated_profiles(temporary.path(), "return barrier");
 }
 
 #[test]
