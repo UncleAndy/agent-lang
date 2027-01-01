@@ -291,6 +291,95 @@ mod generated_acceptance {{
 }
 
 #[test]
+fn u64_core_arithmetic_contracts_hold_in_debug_and_release() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source = temporary.path().join("arithmetic.al");
+    fs::write(
+        &source,
+        r#"agentlang 0.1;
+module arithmetic;
+fn add(left: U64, right: U64) -> U64 !pure {
+    @sum: U64 = core::add(left, right);
+    return @sum;
+}
+fn subtract(left: U64, right: U64) -> U64 !pure {
+    @difference: U64 = core::sub(left, right);
+    return @difference;
+}
+fn multiply(left: U64, right: U64) -> U64 !pure {
+    @product: U64 = core::mul(left, right);
+    return @product;
+}
+fn remainder(left: U64, right: U64) -> U64 !pure {
+    @remainder: U64 = core::rem(left, right);
+    return @remainder;
+}
+fn run(left: U64, right: U64) -> U64 !pure {
+    @sum: U64 = add(left, right);
+    @difference: U64 = subtract(left, right);
+    @product: U64 = multiply(left, right);
+    @remainder: U64 = remainder(left, right);
+    return @sum;
+}
+"#,
+    )
+    .expect("write AgentLang arithmetic source");
+    let generated =
+        compile_debug(&source, "arithmetic::run").expect("lower checked arithmetic graph");
+    generated
+        .write_to(temporary.path())
+        .expect("write generated Cargo project");
+
+    let lib_path = temporary.path().join("src/lib.rs");
+    let mut lib = OpenOptions::new()
+        .append(true)
+        .open(&lib_path)
+        .expect("open generated library for acceptance tests");
+    writeln!(
+        lib,
+        r#"
+#[cfg(test)]
+mod generated_acceptance {{
+    use super::{{add, multiply, remainder, subtract}};
+
+    #[test]
+    fn u64_operations_are_exact_and_reject_contract_violations() {{
+        assert_eq!(add(u64::MAX - 1, 1), u64::MAX);
+        assert_eq!(subtract(u64::MAX, u64::MAX), 0);
+        assert_eq!(multiply(u64::MAX, 1), u64::MAX);
+        assert_eq!(remainder(u64::MAX, 2), 1);
+        assert!(std::panic::catch_unwind(|| add(u64::MAX, 1)).is_err());
+        assert!(std::panic::catch_unwind(|| subtract(0, 1)).is_err());
+        assert!(std::panic::catch_unwind(|| multiply(u64::MAX, 2)).is_err());
+        assert!(std::panic::catch_unwind(|| remainder(1, 0)).is_err());
+    }}
+}}
+"#
+    )
+    .expect("append generated acceptance tests");
+
+    for profile in ["debug", "release"] {
+        let mut command = Command::new("cargo");
+        command
+            .arg("test")
+            .arg("--offline")
+            .arg("--manifest-path")
+            .arg(temporary.path().join("Cargo.toml"))
+            .env("CARGO_TARGET_DIR", temporary.path().join(profile));
+        if profile == "release" {
+            command.arg("--release");
+        }
+        let output = command.output().expect("run generated Cargo project");
+        assert!(
+            output.status.success(),
+            "generated {profile} project failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
 fn peak_local_larger_lowers_choose_and_runs_in_generated_rust() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1/examples/peak.al");
     let generated = compile_debug(&source, "peak::local_larger").expect("lower checked peak graph");

@@ -189,6 +189,8 @@ why = "После удаления пробелов сообщение може�
 
 **Reachable type declaration coverage:** Rust generation emits only record and enum declarations reachable through selected function signatures, graph-node results and transitive record fields. An unused record containing an opaque field in the entry module no longer blocks a pure entry, and intermediate `Nat` node results trigger the required runtime support even when the function signature exposes no `Nat`; both generated Cargo projects are compiled in acceptance tests.
 
+**Exact `U64` arithmetic coverage:** Generated debug/release execution verifies that `core::add`, `core::sub`, `core::mul` and `core::rem` preserve values at the `u64::MAX` boundary and fail rather than wrap on overflow, underflow or zero remainder divisor. Checked arithmetic remains a separate `Result<U64, Unit>` path.
+
 **Maximum fold boundary coverage:** A generated `maximum::maximum` fixture uses an AgentLang-local `larger` callback with `core::fold` and `core::choose`. Debug/release execution covers empty input, equal maxima and `u64::MAX`. This validates the pure algorithm path; it does not verify the external provider binding declared by the published `peak::maximum`, which remains outside the confirmed slice.
 
 **Backend failure-stage coverage:** An unbound external function now reports a distinct `provider-resolution` stage and points to its `.al` declaration. Project parse/semantic failures report `graph`, unsupported lowering and missing entries report `lowering`, and Cargo compiler diagnostics retain their `rustc` stage and generated-source mapping. A returned AgentLang `Result::Err` remains a domain value, not a build diagnostic.
