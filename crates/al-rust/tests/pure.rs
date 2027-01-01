@@ -2116,6 +2116,61 @@ fn foreign_enum_entry_arguments_execute_in_debug_and_release() {
     run_generated_profiles(temporary.path(), "foreign enum entry argument");
 }
 
+const NESTED_FOREIGN_ENUM_ENTRY_TYPES_SOURCE: &str = r#"agentlang 0.1;
+module types;
+enum Fault { Missing }
+"#;
+
+const NESTED_FOREIGN_ENUM_ENTRY_APP: &str = r#"agentlang 0.1;
+module app;
+fn list_length(numbers: List<U64>) -> Nat !pure {
+    @length: Nat = core::len(numbers);
+    return @length;
+}
+fn fallback(fault: types::Fault) -> Nat !pure {
+    return 340282366920938463463374607431768211456n;
+}
+fn count(outcome: Result<List<U64>, types::Fault>) -> Nat !pure {
+    @length: Nat = core::case_result(outcome, &list_length, &fallback);
+    return @length;
+}
+"#;
+
+const NESTED_FOREIGN_ENUM_ENTRY_ACCEPTANCE: &str = r#"
+#[cfg(test)]
+mod generated_acceptance {
+    use super::{Nat, __agentlang_types_7479706573, count};
+
+    #[test]
+    fn nested_foreign_enum_payload_type_remains_qualified() {
+        assert_eq!(count(Ok(vec![3, 5, 8])), Nat::from(3_usize));
+        assert_eq!(
+            count(Err(__agentlang_types_7479706573::Fault::Missing)),
+            Nat { limbs: vec![0, 0, 0, 0, 1] }
+        );
+    }
+}
+"#;
+
+#[test]
+fn nested_foreign_enum_entry_argument_executes_in_debug_and_release() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    fs::create_dir_all(temporary.path().join("src")).expect("create AgentLang source directory");
+    fs::write(
+        temporary.path().join("src/app.al"),
+        NESTED_FOREIGN_ENUM_ENTRY_APP,
+    )
+    .expect("write entry module");
+    write_generated_fixture(
+        temporary.path(),
+        "types.al",
+        NESTED_FOREIGN_ENUM_ENTRY_TYPES_SOURCE,
+        "app::count",
+    );
+    append_generated_acceptance(temporary.path(), NESTED_FOREIGN_ENUM_ENTRY_ACCEPTANCE);
+    run_generated_profiles(temporary.path(), "nested foreign enum entry argument");
+}
+
 #[test]
 fn cross_module_enum_values_execute_in_debug_and_release() {
     let temporary = tempfile::tempdir().expect("create temporary AgentLang project");

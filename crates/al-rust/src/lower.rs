@@ -2172,6 +2172,44 @@ fn trim_outer_parentheses(mut expression: &str) -> &str {
     expression
 }
 
+fn nat_limbs_from_decimal(digits: &str) -> Result<Vec<u32>, String> {
+    if digits.is_empty() || !digits.bytes().all(|digit| digit.is_ascii_digit()) {
+        return Err(format!("invalid Nat digits {digits:?}"));
+    }
+    let mut limbs = vec![0_u32];
+    for digit in digits.bytes() {
+        let mut carry = u64::from(digit - b'0');
+        for limb in &mut limbs {
+            let accumulated = u64::from(*limb) * 10 + carry;
+            *limb = accumulated as u32;
+            carry = accumulated >> u32::BITS;
+        }
+        if carry != 0 {
+            limbs.push(carry as u32);
+        }
+    }
+    Ok(limbs)
+}
+
+fn is_nat_literal(expression: &str) -> bool {
+    expression.strip_suffix('n').is_some_and(|digits| {
+        !digits.is_empty() && digits.bytes().all(|digit| digit.is_ascii_digit())
+    })
+}
+
+fn lower_nat_literal(literal: &str) -> Result<String, String> {
+    let digits = literal
+        .strip_suffix('n')
+        .ok_or_else(|| format!("invalid Nat literal {literal:?}"))?;
+    let limbs = nat_limbs_from_decimal(digits)?;
+    let rust_limbs = limbs
+        .iter()
+        .map(|limb| format!("{limb}u32"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Ok(format!("Nat {{ limbs: vec![{rust_limbs}] }}"))
+}
+
 fn lower_value(
     expression: &str,
     lowering: &LoweringContext<'_>,
@@ -2200,6 +2238,9 @@ fn lower_value(
                     .join(".")
             ));
         }
+    }
+    if is_nat_literal(value) {
+        return lower_nat_literal(value);
     }
     if value == "true" || value == "false" || value.ends_with("u64") {
         return Ok(value.into());
