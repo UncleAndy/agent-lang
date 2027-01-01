@@ -2062,7 +2062,7 @@ fn run(value: U64) -> U64 !pure {
 }
 
 #[test]
-fn nat_addition_preserves_carry_beyond_u64_in_debug_and_release() {
+fn nat_addition_preserves_carry_beyond_u128_in_debug_and_release() {
     let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
     let source = temporary.path().join("naturals.al");
     fs::write(
@@ -2096,9 +2096,12 @@ mod generated_acceptance {{
     use super::{{add, Nat}};
 
     #[test]
-    fn addition_carries_into_a_third_limb() {{
-        let high = Nat {{ limbs: vec![u32::MAX, u32::MAX] }};
-        assert_eq!(add(high, Nat::from(1_usize)), Nat {{ limbs: vec![0, 0, 1] }});
+    fn addition_carries_beyond_128_bits() {{
+        let high = Nat {{ limbs: vec![u32::MAX; 4] }};
+        assert_eq!(
+            add(high, Nat::from(1_usize)),
+            Nat {{ limbs: vec![0, 0, 0, 0, 1] }}
+        );
     }}
 }}
 "#
@@ -2522,6 +2525,10 @@ mod generated_acceptance {{
             subtract(Nat {{ limbs: vec![0, 1] }}, Nat::from(1_usize)),
             Nat {{ limbs: vec![u32::MAX] }}
         );
+        assert_eq!(
+            subtract(Nat {{ limbs: vec![0, 0, 0, 0, 1] }}, Nat::from(1_usize)),
+            Nat {{ limbs: vec![u32::MAX; 4] }}
+        );
         assert_eq!(subtract(Nat::from(42_usize), Nat::from(42_usize)), Nat::from(0_usize));
     }}
 
@@ -2607,6 +2614,12 @@ mod generated_acceptance {{
         assert_eq!(compare(maximum_u64.clone(), two_to_64.clone()), Comparisons {{ less: true, greater: false, at_most: true, at_least: false, equal: false }});
         assert_eq!(compare(two_to_64.clone(), maximum_u64), Comparisons {{ less: false, greater: true, at_most: false, at_least: true, equal: false }});
         assert_eq!(compare(two_to_64.clone(), two_to_64), Comparisons {{ less: false, greater: false, at_most: true, at_least: true, equal: true }});
+        let maximum_128 = Nat {{ limbs: vec![u32::MAX; 4] }};
+        let two_to_128 = Nat {{ limbs: vec![0, 0, 0, 0, 1] }};
+        let two_to_128_plus_one = Nat {{ limbs: vec![1, 0, 0, 0, 1] }};
+        assert_eq!(compare(maximum_128, two_to_128.clone()), Comparisons {{ less: true, greater: false, at_most: true, at_least: false, equal: false }});
+        assert_eq!(compare(two_to_128_plus_one, two_to_128.clone()), Comparisons {{ less: false, greater: true, at_most: false, at_least: true, equal: false }});
+        assert_eq!(compare(two_to_128.clone(), two_to_128), Comparisons {{ less: false, greater: false, at_most: true, at_least: true, equal: true }});
     }}
 }}
 "#
@@ -2686,6 +2699,15 @@ mod generated_acceptance {{
     }}
 
     #[test]
+    fn multiplication_handles_four_limb_operands() {{
+        let maximum_128 = Nat {{ limbs: vec![u32::MAX; 4] }};
+        assert_eq!(
+            multiply(maximum_128.clone(), maximum_128),
+            Nat {{ limbs: vec![1, 0, 0, 0, u32::MAX - 1, u32::MAX, u32::MAX, u32::MAX] }}
+        );
+    }}
+
+    #[test]
     fn zero_product_is_normalized() {{
         assert_eq!(multiply(Nat::from(0_usize), Nat::from(123_usize)), Nat::from(0_usize));
     }}
@@ -2761,6 +2783,9 @@ mod generated_acceptance {{
     fn remainder_matches_large_and_divisor_larger_cases() {{
         let two_to_64 = Nat {{ limbs: vec![0, 0, 1] }};
         assert_eq!(remainder(two_to_64, Nat::from(3_usize)), Nat::from(1_usize));
+        let above_128 = Nat {{ limbs: vec![12345, 0, 0, 0, 1] }};
+        let above_64_divisor = Nat {{ limbs: vec![13, 0, 1] }};
+        assert_eq!(remainder(above_128, above_64_divisor), Nat::from(12514_usize));
         assert_eq!(remainder(Nat::from(12_usize), Nat::from(13_usize)), Nat::from(12_usize));
         assert_eq!(remainder(Nat::from(0_usize), Nat::from(7_usize)), Nat::from(0_usize));
     }}
