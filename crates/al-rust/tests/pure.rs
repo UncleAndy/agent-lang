@@ -316,26 +316,9 @@ mod generated_acceptance {{
     );
 }
 
-#[test]
-fn choose_executes_only_the_selected_callback_in_debug_and_release() {
-    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
-    let source_dir = temporary.path().join("src");
-    fs::create_dir_all(&source_dir).expect("create AgentLang source directory");
-    fs::write(
-        temporary.path().join("AgentLang.toml"),
-        r#"[project]
-language = "0.1"
-sources = ["src"]
-"#,
-    )
-    .expect("write project manifest");
-    fs::write(
-        source_dir.join("choose.al"),
-        r#"agentlang 0.1;
+const CHOOSE_SOURCE: &str = r#"agentlang 0.1;
 module choose;
-fn identity(value: U64) -> U64 !pure {
-    return value;
-}
+fn identity(value: U64) -> U64 !pure { return value; }
 fn fail(value: U64) -> U64 !pure {
     @remainder: U64 = core::rem(value, 0u64);
     return @remainder;
@@ -344,52 +327,82 @@ fn run(condition: Bool, value: U64) -> U64 !pure {
     @selected: U64 = core::choose(condition, value, &identity, &fail);
     return @selected;
 }
-"#,
-    )
-    .expect("write choose source");
-    let generated =
-        compile_project(temporary.path(), "choose::run").expect("lower selected callback graph");
-    generated
-        .write_to(temporary.path())
-        .expect("write generated Cargo project");
+"#;
 
-    let lib_path = temporary.path().join("src/lib.rs");
-    let mut lib = OpenOptions::new()
-        .append(true)
-        .open(&lib_path)
-        .expect("open generated library for choose acceptance test");
-    writeln!(
-        lib,
-        r#"
+const CHOOSE_ACCEPTANCE: &str = r#"
 #[cfg(test)]
-mod generated_acceptance {{
+mod generated_acceptance {
     use super::run;
 
     #[test]
-    fn unselected_failing_callback_is_not_invoked() {{
+    fn unselected_failing_callback_is_not_invoked() {
         assert_eq!(run(true, 17), 17);
         assert!(std::panic::catch_unwind(|| run(false, 17)).is_err());
-    }}
-}}
-"#
-    )
-    .expect("append choose acceptance test");
+    }
+}
+"#;
 
+const SCHEDULE_SOURCE: &str = r#"agentlang 0.1;
+module schedule;
+fn run(seed: U64) -> U64 !pure {
+    @final: U64 = core::add(@later, 3u64);
+    @later: U64 = core::mul(seed, 2u64);
+    return @final;
+}
+"#;
+
+const SCHEDULE_ACCEPTANCE: &str = r#"
+#[cfg(test)]
+mod generated_acceptance {
+    use super::run;
+
+    #[test]
+    fn a_forward_dependency_is_evaluated_before_its_consumer() {
+        assert_eq!(run(5), 13);
+    }
+}
+"#;
+
+fn write_generated_fixture(root: &Path, source_name: &str, source: &str, entry: &str) {
+    let source_dir = root.join("src");
+    fs::create_dir_all(&source_dir).expect("create generated fixture sources");
+    fs::write(
+        root.join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.1\"\nsources = [\"src\"]\n",
+    )
+    .expect("write generated fixture manifest");
+    fs::write(source_dir.join(source_name), source).expect("write generated fixture source");
+    compile_project(root, entry)
+        .expect("lower generated acceptance fixture")
+        .write_to(root)
+        .expect("write generated Cargo project");
+}
+
+fn append_generated_acceptance(root: &Path, source: &str) {
+    OpenOptions::new()
+        .append(true)
+        .open(root.join("src/lib.rs"))
+        .expect("open generated library for acceptance test")
+        .write_all(source.as_bytes())
+        .expect("append generated acceptance test");
+}
+
+fn run_generated_profiles(root: &Path, scenario: &str) {
     for profile in ["debug", "release"] {
         let mut command = Command::new("cargo");
         command
             .arg("test")
             .arg("--offline")
             .arg("--manifest-path")
-            .arg(temporary.path().join("Cargo.toml"))
-            .env("CARGO_TARGET_DIR", temporary.path().join(profile));
+            .arg(root.join("Cargo.toml"))
+            .env("CARGO_TARGET_DIR", root.join(profile));
         if profile == "release" {
             command.arg("--release");
         }
         let output = command.output().expect("run generated Cargo project");
         assert!(
             output.status.success(),
-            "generated choose {profile} project failed:\n{}\n{}",
+            "generated {scenario} {profile} project failed:\n{}\n{}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
@@ -397,76 +410,24 @@ mod generated_acceptance {{
 }
 
 #[test]
+fn choose_executes_only_the_selected_callback_in_debug_and_release() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    write_generated_fixture(temporary.path(), "choose.al", CHOOSE_SOURCE, "choose::run");
+    append_generated_acceptance(temporary.path(), CHOOSE_ACCEPTANCE);
+    run_generated_profiles(temporary.path(), "choose");
+}
+
+#[test]
 fn backend_schedules_nodes_by_dependencies_not_declaration_order() {
     let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
-    let source_dir = temporary.path().join("src");
-    fs::create_dir_all(&source_dir).expect("create AgentLang source directory");
-    fs::write(
-        temporary.path().join("AgentLang.toml"),
-        r#"[project]
-language = "0.1"
-sources = ["src"]
-"#,
-    )
-    .expect("write project manifest");
-    fs::write(
-        source_dir.join("schedule.al"),
-        r#"agentlang 0.1;
-module schedule;
-fn run(seed: U64) -> U64 !pure {
-    @final: U64 = core::add(@later, 3u64);
-    @later: U64 = core::mul(seed, 2u64);
-    return @final;
-}
-"#,
-    )
-    .expect("write out-of-order node graph");
-    let generated =
-        compile_project(temporary.path(), "schedule::run").expect("lower dependencies in order");
-    generated
-        .write_to(temporary.path())
-        .expect("write generated Cargo project");
-
-    let lib_path = temporary.path().join("src/lib.rs");
-    let mut lib = OpenOptions::new()
-        .append(true)
-        .open(&lib_path)
-        .expect("open generated library for scheduling acceptance test");
-    writeln!(
-        lib,
-        r#"
-#[cfg(test)]
-mod generated_acceptance {{
-    use super::run;
-
-    #[test]
-    fn a_forward_dependency_is_evaluated_before_its_consumer() {{
-        assert_eq!(run(5), 13);
-    }}
-}}
-"#
-    )
-    .expect("append node scheduling acceptance test");
-
-    for profile in ["debug", "release"] {
-        let mut command = Command::new("cargo");
-        command
-            .arg("test")
-            .arg("--offline")
-            .arg("--manifest-path")
-            .arg(temporary.path().join("Cargo.toml"))
-            .env("CARGO_TARGET_DIR", temporary.path().join(profile));
-        if profile == "release" {
-            command.arg("--release");
-        }
-        let output = command.output().expect("run generated Cargo project");
-        assert!(
-            output.status.success(),
-            "generated scheduling {profile} project failed:\n{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
+    write_generated_fixture(
+        temporary.path(),
+        "schedule.al",
+        SCHEDULE_SOURCE,
+        "schedule::run",
+    );
+    append_generated_acceptance(temporary.path(), SCHEDULE_ACCEPTANCE);
+    run_generated_profiles(temporary.path(), "scheduling");
 }
 
 #[test]
