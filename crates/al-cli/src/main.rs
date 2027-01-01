@@ -291,7 +291,7 @@ fn run_compile(args: Vec<String>) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let mut cargo = Command::new("cargo");
+    let mut cargo = Command::new(env!("AGENTLANG_BUILT_CARGO_PATH"));
     cargo
         .arg("build")
         .arg("--offline")
@@ -299,6 +299,7 @@ fn run_compile(args: Vec<String>) -> ExitCode {
         .arg("--message-format=json")
         .arg("--manifest-path")
         .arg(output_dir.join("Cargo.toml"))
+        .env("RUSTC", env!("AGENTLANG_BUILT_RUSTC_PATH"))
         .env("CARGO_TARGET_DIR", output_dir.join("target"));
     if generated.profile == BuildProfile::Release {
         cargo.arg("--release");
@@ -433,9 +434,10 @@ fn ensure_generated_lockfile(root: &Path) -> Result<(), String> {
     if lock.is_file() {
         return Ok(());
     }
-    let output = Command::new("cargo")
+    let output = Command::new(env!("AGENTLANG_BUILT_CARGO_PATH"))
         .args(["generate-lockfile", "--offline", "--manifest-path"])
         .arg(root.join("Cargo.toml"))
+        .env("RUSTC", env!("AGENTLANG_BUILT_RUSTC_PATH"))
         .output()
         .map_err(|error| error.to_string())?;
     if output.status.success() {
@@ -446,9 +448,10 @@ fn ensure_generated_lockfile(root: &Path) -> Result<(), String> {
 }
 
 fn record_build_provenance(root: &Path, profile: BuildProfile) -> Result<(), String> {
-    let cargo = tool_version("cargo", &["--version", "--verbose"])?;
-    let rustc_program = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
-    let rustc = tool_version(&rustc_program, &["--version", "--verbose"])?;
+    let cargo_program = env!("AGENTLANG_BUILT_CARGO_PATH");
+    let rustc_program = env!("AGENTLANG_BUILT_RUSTC_PATH");
+    let cargo = require_pinned_version(cargo_program, env!("AGENTLANG_BUILT_CARGO_VERSION"))?;
+    let rustc = require_pinned_version(rustc_program, env!("AGENTLANG_BUILT_RUSTC_VERSION"))?;
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     let provenance = serde_json::json!({
         "schema": 1,
@@ -459,8 +462,11 @@ fn record_build_provenance(root: &Path, profile: BuildProfile) -> Result<(), Str
         },
         "toolchain": {
             "cargo": cargo,
-            "rustc_program": rustc_program,
+            "cargo_executable": cargo_program,
+            "cargo_sha256": file_sha256(Path::new(cargo_program))?,
             "rustc": rustc,
+            "rustc_executable": rustc_program,
+            "rustc_sha256": file_sha256(Path::new(rustc_program))?,
             "cargo_build_target": std::env::var("CARGO_BUILD_TARGET").ok(),
         },
         "inputs": build_input_hashes(root)?,
@@ -478,7 +484,22 @@ fn tool_version(program: &str, args: &[&str]) -> Result<String, String> {
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).into_owned());
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join(";"))
+}
+
+fn require_pinned_version(program: &str, expected: &str) -> Result<String, String> {
+    let actual = tool_version(program, &["--version", "--verbose"])?;
+    if actual == expected {
+        Ok(actual)
+    } else {
+        Err(format!(
+            "toolchain mismatch for {program}: expected {expected}, found {actual}"
+        ))
+    }
 }
 
 fn file_sha256(path: &Path) -> Result<String, String> {

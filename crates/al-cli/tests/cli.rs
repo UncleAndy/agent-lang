@@ -276,6 +276,22 @@ fn assert_build_provenance(
             .unwrap()
             .contains("rustc")
     );
+    assert_file_sha256(
+        &provenance["toolchain"]["cargo_sha256"],
+        std::path::Path::new(
+            provenance["toolchain"]["cargo_executable"]
+                .as_str()
+                .unwrap(),
+        ),
+    );
+    assert_file_sha256(
+        &provenance["toolchain"]["rustc_sha256"],
+        std::path::Path::new(
+            provenance["toolchain"]["rustc_executable"]
+                .as_str()
+                .unwrap(),
+        ),
+    );
     for input in ["Cargo.toml", "Cargo.lock", "src/lib.rs"] {
         assert_file_sha256(&provenance["inputs"][input], &output_dir.join(input));
     }
@@ -351,6 +367,34 @@ fn compile_accepts_only_the_catalog_native_provider_and_records_its_selection() 
         "peak::larger=/tmp/provider.rs",
     ]);
     assert_eq!(unknown.status.code(), Some(2));
+}
+
+#[test]
+fn compile_uses_embedded_toolchain_when_runtime_rustc_is_overridden() {
+    let temp = tempfile::tempdir().unwrap();
+    let source =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1/examples/peak.al");
+    let output_dir = temp.path().join("generated");
+    let output = Command::new(env!("CARGO_BIN_EXE_al"))
+        .args([
+            "compile",
+            source.to_str().unwrap(),
+            "peak::maximum",
+            "--native-provider",
+            "peak::larger=agentlang.rust.u64-maximum@1",
+            "--output",
+            output_dir.to_str().unwrap(),
+            "--json",
+        ])
+        .env("RUSTC", temp.path().join("missing-rustc"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]
