@@ -379,16 +379,51 @@ fn emit_project(
     if rem_needed {
         emit_rem_support(nat_needed, &mut generated.source);
     }
-    let reachable_modules = reachable
+    let mut reachable_modules = reachable
         .iter()
-        .map(|address| address.module_path.as_str())
+        .map(|address| address.module_path.clone())
         .collect::<BTreeSet<_>>();
+    for address in reachable {
+        let module = project.modules.get(&address.module_path).ok_or_else(|| {
+            BackendError::EntryNotFound(format!("{}::{}", address.module_path, address.function))
+        })?;
+        let signature = find_signature(module, address)?;
+        for type_name in signature
+            .arg_types
+            .iter()
+            .chain(std::iter::once(&signature.returns))
+        {
+            collect_referenced_type_modules(project, type_name, &mut reachable_modules);
+        }
+        let body = find_body(module, address)?;
+        for node in body.nodes.iter().chain(&body.return_calls) {
+            collect_referenced_type_modules(project, &node.result_type, &mut reachable_modules);
+        }
+    }
+    let mut processed_modules = BTreeSet::new();
+    loop {
+        let pending = reachable_modules
+            .difference(&processed_modules)
+            .cloned()
+            .collect::<Vec<_>>();
+        if pending.is_empty() {
+            break;
+        }
+        for module_name in pending {
+            processed_modules.insert(module_name.clone());
+            if let Some(module) = project.modules.get(&module_name) {
+                for (_, field_type) in module.records.values().flatten() {
+                    collect_referenced_type_modules(project, field_type, &mut reachable_modules);
+                }
+            }
+        }
+    }
     for module_name in reachable_modules {
         let module = project
             .modules
-            .get(module_name)
-            .ok_or_else(|| BackendError::EntryNotFound(module_name.to_string()))?;
-        emit_records(module, &entry.module_path, &mut generated.source)?;
+            .get(&module_name)
+            .ok_or_else(|| BackendError::EntryNotFound(module_name.clone()))?;
+        emit_records(project, module, &entry.module_path, &mut generated.source)?;
         emit_enums(module, &entry.module_path, &mut generated.source);
     }
     if needs_iterate_while(project, reachable) {
@@ -459,6 +494,7 @@ fn needs_nat(project: &Project, reachable: &BTreeSet<FunctionAddress>) -> bool {
 }
 
 fn emit_records(
+    project: &Project,
     module: &Module,
     entry_module_name: &str,
     output: &mut String,
@@ -480,13 +516,12 @@ fn emit_records(
             rust_ident(name)
         ));
         for (field, field_type) in fields {
-            let mapped = rust_type(module, field_type, entry_module_name).map_err(|reason| {
-                BackendError::Unsupported {
+            let mapped = rust_type_in_project(project, module, field_type, entry_module_name)
+                .map_err(|reason| BackendError::Unsupported {
                     target: format!("{}::{name}", module.name),
                     reason,
                     span: module.type_spans.get(name).cloned(),
-                }
-            })?;
+                })?;
             output.push_str(&format!(
                 "{indent}    {field_visibility}{}: {mapped},\n",
                 rust_ident(field)
@@ -1187,14 +1222,19 @@ fn emit_function(
         .iter()
         .zip(&signature.arg_types)
         .map(|(name, ty)| {
-            rust_type(module, ty, context.entry_module_name)
+            rust_type_in_project(context.project, module, ty, context.entry_module_name)
                 .map(|mapped| format!("{}: {mapped}", rust_ident(name)))
         })
         .collect::<Result<Vec<_>, _>>()
         .map_err(|reason| unsupported_signature(module, &signature.name, &reason))?
         .join(", ");
-    let return_type = rust_type(module, &signature.returns, context.entry_module_name)
-        .map_err(|reason| unsupported_signature(module, &signature.name, &reason))?;
+    let return_type = rust_type_in_project(
+        context.project,
+        module,
+        &signature.returns,
+        context.entry_module_name,
+    )
+    .map_err(|reason| unsupported_signature(module, &signature.name, &reason))?;
     let visibility = if is_entry { "pub " } else { "" };
     output.source.push_str(&format!(
         "{visibility}fn {generated_name}({parameters}) -> {return_type} {{\n"
@@ -1748,6 +1788,78 @@ fn is_rust_path(value: &str) -> bool {
                     .chars()
                     .all(|character| character.is_ascii_alphanumeric() || character == '_')
         })
+}
+
+fn collect_referenced_type_modules(
+    project: &Project,
+    type_name: &str,
+    modules: &mut BTreeSet<String>,
+) {
+    if let Some(element_type) = type_name
+        .strip_prefix("List<")
+        .and_then(|item| item.strip_suffix('>'))
+    {
+        collect_referenced_type_modules(project, element_type, modules);
+        return;
+    }
+    if let Some((success_type, error_type)) = result_type_arguments(type_name) {
+        collect_referenced_type_modules(project, success_type, modules);
+        collect_referenced_type_modules(project, error_type, modules);
+        return;
+    }
+    let Some((module_name, nominal_name)) = type_name.rsplit_once("::") else {
+        return;
+    };
+    if project.modules.get(module_name).is_some_and(|module| {
+        module.records.contains_key(nominal_name) || module.enums.contains_key(nominal_name)
+    }) {
+        modules.insert(module_name.to_string());
+    }
+}
+
+fn rust_type_in_project(
+    project: &Project,
+    module: &Module,
+    type_name: &str,
+    entry_module_name: &str,
+) -> Result<String, String> {
+    if let Some(element_type) = type_name
+        .strip_prefix("List<")
+        .and_then(|item| item.strip_suffix('>'))
+    {
+        return Ok(format!(
+            "Vec<{}>",
+            rust_type_in_project(project, module, element_type, entry_module_name)?
+        ));
+    }
+    if let Some((success_type, error_type)) = result_type_arguments(type_name) {
+        return Ok(format!(
+            "Result<{}, {}>",
+            rust_type_in_project(project, module, success_type, entry_module_name)?,
+            rust_type_in_project(project, module, error_type, entry_module_name)?
+        ));
+    }
+    let qualified_nominal = type_name
+        .rsplit_once("::")
+        .and_then(|(module_name, nominal_name)| {
+            project
+                .modules
+                .get(module_name)
+                .map(|type_module| (type_module, nominal_name))
+        });
+    if let Some((type_module, nominal_name)) = qualified_nominal {
+        if type_module.records.contains_key(nominal_name) {
+            return Ok(record_rust_name(
+                type_module,
+                nominal_name,
+                entry_module_name,
+            ));
+        }
+        if type_module.enums.contains_key(nominal_name) {
+            return Ok(enum_rust_name(type_module, nominal_name, entry_module_name));
+        }
+    }
+    rust_type(module, type_name, entry_module_name)
 }
 
 fn rust_type(module: &Module, type_name: &str, entry_module_name: &str) -> Result<String, String> {

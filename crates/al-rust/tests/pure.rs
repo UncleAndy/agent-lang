@@ -965,6 +965,74 @@ mod generated_acceptance {{
 }
 
 #[test]
+fn cross_module_record_entry_arguments_execute_in_debug_and_release() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source_dir = temporary.path().join("src");
+    fs::create_dir(&source_dir).expect("create AgentLang source directory");
+    fs::write(
+        temporary.path().join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.1\"\nsources = [\"src\"]\n",
+    )
+    .expect("write project manifest");
+    fs::write(
+        source_dir.join("types.al"),
+        "agentlang 0.1;\nmodule types;\nrecord Box { value: U64 }\n",
+    )
+    .expect("write record module");
+    fs::write(
+        source_dir.join("app.al"),
+        "agentlang 0.1;\nmodule app;\nfn extract(value: types::Box) -> U64 !pure {\n    return value.value;\n}\n",
+    )
+    .expect("write entry module");
+
+    let generated = compile_project(temporary.path(), "app::extract")
+        .expect("lower a cross-module nominal entry parameter");
+    generated
+        .write_to(temporary.path())
+        .expect("write generated Cargo project");
+    let lib_path = temporary.path().join("src/lib.rs");
+    let mut lib = OpenOptions::new()
+        .append(true)
+        .open(&lib_path)
+        .expect("open generated library for acceptance test");
+    writeln!(
+        lib,
+        r#"
+#[cfg(test)]
+mod generated_acceptance {{
+    use super::{{extract, __agentlang_records_7479706573}};
+
+    #[test]
+    fn selected_entry_accepts_a_record_from_another_module() {{
+        assert_eq!(extract(__agentlang_records_7479706573::Box {{ value: 42 }}), 42);
+    }}
+}}
+"#
+    )
+    .expect("append generated cross-module entry acceptance test");
+
+    for profile in ["debug", "release"] {
+        let mut command = Command::new("cargo");
+        command
+            .arg("test")
+            .arg("--offline")
+            .arg("--manifest-path")
+            .arg(temporary.path().join("Cargo.toml"))
+            .env("CARGO_TARGET_DIR", temporary.path().join(profile));
+        if profile == "release" {
+            command.arg("--release");
+        }
+        let output = command.output().expect("run generated Cargo project");
+        assert!(
+            output.status.success(),
+            "generated cross-module entry {profile} project failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
 fn enum_tags_generate_and_execute_in_debug_and_release() {
     let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
     let source = temporary.path().join("status.al");
