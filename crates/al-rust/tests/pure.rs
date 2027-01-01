@@ -471,6 +471,42 @@ mod generated_acceptance {
 }
 "#;
 
+const CASE_RESULT_SELECTION_SOURCE: &str = r#"agentlang 0.1;
+module result_selection;
+fn accepted(candidate: U64) -> U64 !pure {
+    @next: U64 = core::add(candidate, 1u64);
+    return @next;
+}
+fn rejected(error_code: U64) -> U64 !pure {
+    @next: U64 = core::add(error_code, 2u64);
+    return @next;
+}
+fn fail(dividend: U64) -> U64 !pure {
+    @remainder: U64 = core::rem(dividend, 0u64);
+    return @remainder;
+}
+fn run(candidate: U64) -> U64 !pure {
+    @success: Result<U64, U64> = core::ok(candidate);
+    @failure: Result<U64, U64> = core::err(candidate);
+    @accepted: U64 = core::case_result(@success, &accepted, &fail);
+    @rejected: U64 = core::case_result(@failure, &fail, &rejected);
+    @total: U64 = core::add(@accepted, @rejected);
+    return @total;
+}
+"#;
+
+const CASE_RESULT_SELECTION_ACCEPTANCE: &str = r#"
+#[cfg(test)]
+mod generated_acceptance {
+    use super::run;
+
+    #[test]
+    fn case_result_never_invokes_the_unselected_callback() {
+        assert_eq!(run(7), 17);
+    }
+}
+"#;
+
 const MAXIMUM_SOURCE: &str = r#"agentlang 0.1;
 module maximum;
 record Pair { left: U64, right: U64 }
@@ -741,6 +777,19 @@ fn choose_executes_only_the_selected_callback_in_debug_and_release() {
     write_generated_fixture(temporary.path(), "choose.al", CHOOSE_SOURCE, "choose::run");
     append_generated_acceptance(temporary.path(), CHOOSE_ACCEPTANCE);
     run_generated_profiles(temporary.path(), "choose");
+}
+
+#[test]
+fn case_result_executes_only_the_selected_callback_in_debug_and_release() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    write_generated_fixture(
+        temporary.path(),
+        "result_selection.al",
+        CASE_RESULT_SELECTION_SOURCE,
+        "result_selection::run",
+    );
+    append_generated_acceptance(temporary.path(), CASE_RESULT_SELECTION_ACCEPTANCE);
+    run_generated_profiles(temporary.path(), "case_result callback selection");
 }
 
 #[test]
