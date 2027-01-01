@@ -449,17 +449,27 @@ fn twice_size(xs: List<U64>) -> Nat !pure {
     @total: Nat = core::add(@first, @second);
     return @total;
 }
+fn nested_twice_size(xs: List<U64>) -> Nat !pure {
+    @total: Nat = core::add(size(xs), size(xs));
+    return @total;
+}
+fn both(xs: List<U64>) -> Nat !pure {
+    @separate: Nat = twice_size(xs);
+    @nested: Nat = nested_twice_size(xs);
+    @total: Nat = core::add(@separate, @nested);
+    return @total;
+}
 "#;
 
 const SHARED_CALL_ACCEPTANCE: &str = r#"
 #[cfg(test)]
 mod generated_acceptance {
-    use super::{Nat, twice_size};
+    use super::{Nat, both};
 
     #[test]
     fn function_arguments_can_be_read_by_multiple_callers() {
-        assert_eq!(twice_size(vec![]), Nat::from(0_usize));
-        assert_eq!(twice_size(vec![2, 4, 6]), Nat::from(6_usize));
+        assert_eq!(both(vec![]), Nat::from(0_usize));
+        assert_eq!(both(vec![2, 4, 6]), Nat::from(12_usize));
     }
 }
 "#;
@@ -592,7 +602,7 @@ fn shared_function_inputs_remain_available_to_multiple_consumers_in_debug_and_re
         temporary.path(),
         "shared_call.al",
         SHARED_CALL_SOURCE,
-        "shared_call::twice_size",
+        "shared_call::both",
     );
     append_generated_acceptance(temporary.path(), SHARED_CALL_ACCEPTANCE);
     run_generated_profiles(temporary.path(), "shared function inputs");
