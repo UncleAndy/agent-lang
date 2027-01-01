@@ -1019,6 +1019,35 @@ fn project_graph_includes_external_interfaces() {
 }
 
 #[test]
+fn missing_effectful_bindings_block_compile_but_leave_graph_inspection_available() {
+    let source = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/v0.1/examples/alerts.al"
+    );
+    let compile = al(&["compile", source, "alerts::run", "--json"]);
+    assert_eq!(compile.status.code(), Some(1));
+    let failure: serde_json::Value = serde_json::from_slice(&compile.stdout).unwrap();
+    assert_eq!(failure["stage"], "provider-resolution");
+    assert!(failure["error"].as_str().unwrap().contains("alerts::"));
+    assert!(matches!(
+        failure["source"]["declaration"].as_str(),
+        Some("alerts::load" | "alerts::save")
+    ));
+
+    let graph = al(&["graph", "--json", source]);
+    assert!(graph.status.success(), "{:?}", graph);
+    let project: serde_json::Value = serde_json::from_slice(&graph.stdout).unwrap();
+    assert_eq!(project["externals"].as_array().unwrap().len(), 2);
+    assert!(
+        project["graphs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["target"] == "alerts::run")
+    );
+}
+
+#[test]
 fn check_failure_is_nonzero_and_reports_path_and_line() {
     let temp = tempfile::tempdir().unwrap();
     std::fs::create_dir(temp.path().join("src")).unwrap();
