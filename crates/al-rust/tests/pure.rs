@@ -863,6 +863,96 @@ mod provider_acceptance {
     }
 }
 
+const CROSS_MODULE_PROVIDER_APP: &str = r#"agentlang 0.1;
+module app;
+external larger(a: U64, b: U64) -> U64 !pure stable idempotent {
+    ensures core::ge(result, a);
+    ensures core::ge(result, b);
+    ensures core::or(core::eq(result, a), core::eq(result, b));
+}
+fn maximum(xs: List<U64>) -> U64 !pure {
+    @peak: U64 = core::fold(xs, 0u64, &larger);
+    return @peak;
+}
+"#;
+
+const CROSS_MODULE_PROVIDER_POLICY: &str = r#"agentlang 0.1;
+module policy;
+record Pair { a: U64, b: U64 }
+fn left(pair: Pair) -> U64 !pure {
+    return pair.a;
+}
+fn right(pair: Pair) -> U64 !pure {
+    return pair.b;
+}
+fn larger(a: U64, b: U64) -> U64 !pure
+    ensures core::ge(result, a);
+    ensures core::ge(result, b);
+    ensures core::or(core::eq(result, a), core::eq(result, b));
+{
+    @pair: Pair = Pair(a, b);
+    @take_left: Bool = core::ge(a, b);
+    @maximum: U64 = core::choose(@take_left, @pair, &left, &right);
+    return @maximum;
+}
+"#;
+
+const CROSS_MODULE_PROVIDER_ACCEPTANCE: &str = r#"
+#[cfg(test)]
+mod cross_module_provider_acceptance {
+    use super::maximum;
+
+    #[test]
+    fn provider_obeys_maximum_boundaries() {
+        assert_eq!(maximum(vec![]), 0);
+        assert_eq!(maximum(vec![7, 7, 3]), 7);
+        assert_eq!(maximum(vec![1, u64::MAX, 5]), u64::MAX);
+    }
+}
+"#;
+
+fn write_cross_module_provider_fixture(root: &Path) {
+    let source_dir = root.join("src");
+    fs::create_dir_all(&source_dir).expect("create AgentLang source directory");
+    fs::write(
+        root.join("AgentLang.toml"),
+        "[project]\nlanguage = \"0.1\"\nsources = [\"src\"]\n",
+    )
+    .expect("write project manifest");
+    fs::write(source_dir.join("app.al"), CROSS_MODULE_PROVIDER_APP).expect("write app module");
+    fs::write(source_dir.join("policy.al"), CROSS_MODULE_PROVIDER_POLICY)
+        .expect("write provider module");
+}
+
+#[test]
+fn graph_provider_binding_resolves_provider_from_another_module() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let root = temporary.path();
+    write_cross_module_provider_fixture(root);
+    let bindings = BTreeMap::from([(
+        al_core::FunctionAddress {
+            module_path: "app".into(),
+            function: "larger".into(),
+        },
+        al_core::FunctionAddress {
+            module_path: "policy".into(),
+            function: "larger".into(),
+        },
+    )]);
+    let generated = al_rust::compile_project_with_graph_providers(
+        root,
+        "app::maximum",
+        BuildProfile::Debug,
+        &bindings,
+    )
+    .expect("compile app using provider from another module");
+    generated
+        .write_to(root)
+        .expect("write cross-module provider Cargo project");
+    append_generated_acceptance(root, CROSS_MODULE_PROVIDER_ACCEPTANCE);
+    run_generated_profiles(root, "cross-module graph provider");
+}
+
 #[test]
 fn graph_provider_binding_rejects_signature_mismatch() {
     let temporary = tempfile::tempdir().expect("create temporary AgentLang project");

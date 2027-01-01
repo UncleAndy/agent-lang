@@ -201,6 +201,8 @@ why = "После удаления пробелов сообщение може�
 
 **AgentLang provider binding coverage:** `compile_project_with_graph_providers` and `al compile --graph-provider EXTERNAL=FUNCTION` accept explicit external-to-function bindings, require identical argument/result types, purity, effects and contract clauses, and include the graph provider in reachable lowering. The published `peak::maximum` example is generated and executed with `peak::local_larger` in debug and release for empty input, ties and `u64::MAX`; negative tests reject signature and contract mismatches and recursion introduced by a linked provider edge. Native provider catalogs, lock profiles and host adapters remain Task 8 work.
 
+**Cross-module graph-provider coverage:** A project-level debug/release acceptance test binds `app::larger` to `policy::larger`, where the provider depends on its own record and callbacks. It executes `app::maximum` for empty input, tied maxima and `u64::MAX`, confirming provider reachability and its dependent declarations are generated from another module.
+
 **Dependency scheduling coverage:** A generated debug/release fixture declares a consumer before its producer and verifies the computed result, exercising topological scheduling rather than source declaration order.
 
 **Shared collection-read coverage:** Generated debug/release tests feed one mapped list to two filters, another map and a fold, then verify each result for empty and populated inputs. The Rust lowering borrows list inputs and clones each item into the selected callback, preserving a graph value for all consumers.
