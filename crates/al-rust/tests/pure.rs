@@ -946,6 +946,9 @@ fn graph_provider_binding_resolves_provider_from_another_module() {
         &bindings,
     )
     .expect("compile app using provider from another module");
+    assert!(generated.source_map.iter().any(|entry| {
+        entry.module == "policy" && entry.function == "larger" && entry.node_id == "maximum"
+    }));
     generated
         .write_to(root)
         .expect("write cross-module provider Cargo project");
