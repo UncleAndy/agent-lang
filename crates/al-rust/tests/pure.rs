@@ -1415,9 +1415,9 @@ sources = ["src"]
         source_dir.join("types.al"),
         r#"agentlang 0.1;
 module types;
-record Box { value: U64 }
-fn wrap(value: U64) -> Box !pure {
-    @boxed: Box = Box(value);
+record Box { zeta: U64, alpha: U64 }
+fn wrap(first: U64, second: U64) -> Box !pure {
+    @boxed: Box = Box(first, second);
     return @boxed;
 }
 "#,
@@ -1427,16 +1427,18 @@ fn wrap(value: U64) -> Box !pure {
         source_dir.join("app.al"),
         r#"agentlang 0.1;
 module app;
-fn extract(value: U64) -> U64 !pure {
-    @boxed: types::Box = types::wrap(value);
-    return @boxed.value;
+fn encode(first: U64, second: U64) -> U64 !pure {
+    @boxed: types::Box = types::wrap(first, second);
+    @tens: U64 = core::mul(@boxed.zeta, 10u64);
+    @encoded: U64 = core::add(@tens, @boxed.alpha);
+    return @encoded;
 }
 "#,
     )
     .expect("write entry module");
 
-    let generated = compile_debug(temporary.path(), "app::extract")
-        .expect("lower and project cross-module nominal record values");
+    let generated = compile_debug(temporary.path(), "app::encode")
+        .expect("lower and project multi-field cross-module nominal record values");
     generated
         .write_to(temporary.path())
         .expect("write generated Cargo project");
@@ -1450,11 +1452,11 @@ fn extract(value: U64) -> U64 !pure {
         r#"
 #[cfg(test)]
 mod generated_acceptance {{
-    use super::extract;
+    use super::encode;
 
     #[test]
     fn record_value_and_field_cross_module_boundary() {{
-        assert_eq!(extract(42), 42);
+        assert_eq!(encode(4, 2), 42);
     }}
 }}
 "#
