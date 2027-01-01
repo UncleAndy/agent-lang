@@ -1033,6 +1033,79 @@ mod generated_acceptance {{
 }
 
 #[test]
+fn iterate_while_return_call_emits_runtime_support_in_debug_and_release() {
+    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+    let source = temporary.path().join("countdown.al");
+    fs::write(
+        &source,
+        r#"agentlang 0.1;
+module countdown;
+fn active(state: U64) -> Bool !pure {
+    @active: Bool = core::gt(state, 0u64);
+    return @active;
+}
+fn step(state: U64) -> U64 !pure {
+    @next: U64 = core::sub(state, 1u64);
+    return @next;
+}
+fn run(start: U64) -> U64 !pure {
+    return core::iterate_while(start, &active, &step);
+}
+"#,
+    )
+    .expect("write iterate_while source");
+
+    let generated = compile_project(&source, "countdown::run")
+        .expect("lower iterate_while in a function return expression");
+    generated
+        .write_to(temporary.path())
+        .expect("write generated Cargo project");
+    let lib_path = temporary.path().join("src/lib.rs");
+    let mut lib = OpenOptions::new()
+        .append(true)
+        .open(&lib_path)
+        .expect("open generated library for acceptance tests");
+    writeln!(
+        lib,
+        r#"
+#[cfg(test)]
+mod generated_acceptance {{
+    use super::run;
+
+    #[test]
+    fn return_call_iterates_until_the_predicate_is_false() {{
+        assert_eq!(run(4), 0);
+        assert_eq!(run(0), 0);
+    }}
+}}
+"#
+    )
+    .expect("append generated iterate_while acceptance test");
+
+    for profile in ["debug", "release"] {
+        let mut command = Command::new("cargo");
+        command
+            .arg("test")
+            .arg("--offline")
+            .arg("--manifest-path")
+            .arg(temporary.path().join("Cargo.toml"))
+            .env("CARGO_TARGET_DIR", temporary.path().join(profile));
+        if profile == "release" {
+            command.arg("--release");
+        }
+        let output = command.output().expect("run generated Cargo project");
+        assert!(
+            output.status.success(),
+            "generated iterate_while return-call {profile} project failed:
+{}
+{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
 fn enum_tags_generate_and_execute_in_debug_and_release() {
     let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
     let source = temporary.path().join("status.al");

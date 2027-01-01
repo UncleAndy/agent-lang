@@ -242,7 +242,12 @@ fn reachable_functions(
 
 fn body_targets(project: &Project, module: &Module, body: &FunctionBody) -> Vec<FunctionAddress> {
     let mut targets = BTreeSet::new();
-    for node in body.nodes.iter().chain(&body.return_calls) {
+    for node in body
+        .nodes
+        .iter()
+        .chain(&body.return_calls)
+        .chain(body.return_call.iter())
+    {
         collect_node_targets(project, module, node, &mut targets);
     }
     targets.into_iter().collect()
@@ -601,6 +606,16 @@ fn enum_rust_name(module: &Module, enum_name: &str, entry_module_name: &str) -> 
     }
 }
 
+fn node_uses_iterate_while(node: &GraphNode) -> bool {
+    node.callee == "core::iterate_while"
+        || node
+            .argument_calls
+            .iter()
+            .flatten()
+            .any(node_uses_iterate_while)
+        || node.nested_calls.iter().any(node_uses_iterate_while)
+}
+
 fn needs_iterate_while(project: &Project, reachable: &BTreeSet<FunctionAddress>) -> bool {
     reachable.iter().any(|address| {
         project
@@ -615,7 +630,12 @@ fn needs_iterate_while(project: &Project, reachable: &BTreeSet<FunctionAddress>)
             .is_some_and(|body| {
                 body.nodes
                     .iter()
-                    .any(|node| node.callee == "core::iterate_while")
+                    .chain(&body.return_calls)
+                    .any(node_uses_iterate_while)
+                    || body
+                        .return_call
+                        .as_ref()
+                        .is_some_and(node_uses_iterate_while)
             })
     })
 }
