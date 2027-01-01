@@ -2740,9 +2740,7 @@ fn intermediate_nat_operations_emit_the_required_runtime_type() {
         r#"agentlang 0.1;
 module lengths;
 fn left_is_shorter(left: List<U64>, right: List<U64>) -> Bool !pure {
-    @left_length: Nat = core::len(left);
-    @right_length: Nat = core::len(right);
-    @shorter: Bool = core::lt(@left_length, @right_length);
+    @shorter: Bool = core::lt(core::len(left), core::len(right));
     return @shorter;
 }
 "#,
