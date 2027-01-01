@@ -89,33 +89,38 @@ mod generated_acceptance {{
 }
 
 #[test]
-fn list_length_uses_a_nat_representation_without_machine_integer_wrap() {
-    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
-    let source = temporary.path().join("lengths.al");
-    fs::write(
-        &source,
-        r#"agentlang 0.1;
+fn list_length_uses_a_nat_representation_without_machine_integer_wrap_in_debug_and_release() {
+    for (profile, build_profile) in [
+        ("debug", BuildProfile::Debug),
+        ("release", BuildProfile::Release),
+    ] {
+        let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+        let source = temporary.path().join("lengths.al");
+        fs::write(
+            &source,
+            r#"agentlang 0.1;
 module lengths;
 fn size(xs: List<U64>) -> Nat !pure {
     @length: Nat = core::len(xs);
     return @length;
 }
 "#,
-    )
-    .expect("write AgentLang source");
-    let generated = compile_debug(&source, "lengths::size").expect("lower checked length graph");
-    generated
-        .write_to(temporary.path())
-        .expect("write generated Cargo project");
+        )
+        .expect("write AgentLang source");
+        let generated = compile_project(&source, "lengths::size", build_profile)
+            .expect("lower checked length graph");
+        generated
+            .write_to(temporary.path())
+            .expect("write generated Cargo project");
 
-    let lib_path = temporary.path().join("src/lib.rs");
-    let mut lib = OpenOptions::new()
-        .append(true)
-        .open(&lib_path)
-        .expect("open generated library for acceptance tests");
-    writeln!(
-        lib,
-        r#"
+        let lib_path = temporary.path().join("src/lib.rs");
+        let mut lib = OpenOptions::new()
+            .append(true)
+            .open(&lib_path)
+            .expect("open generated library for acceptance tests");
+        writeln!(
+            lib,
+            r#"
 #[cfg(test)]
 mod generated_acceptance {{
     use super::{{size, Nat}};
@@ -132,32 +137,40 @@ mod generated_acceptance {{
     }}
 }}
 "#
-    )
-    .expect("append generated acceptance tests");
+        )
+        .expect("append generated acceptance tests");
 
-    let output = Command::new("cargo")
-        .arg("test")
-        .arg("--offline")
-        .arg("--manifest-path")
-        .arg(temporary.path().join("Cargo.toml"))
-        .env("CARGO_TARGET_DIR", temporary.path().join("cargo-target"))
-        .output()
-        .expect("run generated Cargo project");
-    assert!(
-        output.status.success(),
-        "generated project failed:\n{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+        let mut command = Command::new("cargo");
+        command
+            .arg("test")
+            .arg("--offline")
+            .arg("--manifest-path")
+            .arg(temporary.path().join("Cargo.toml"))
+            .env("CARGO_TARGET_DIR", temporary.path().join("cargo-target"));
+        if profile == "release" {
+            command.arg("--release");
+        }
+        let output = command.output().expect("run generated Cargo project");
+        assert!(
+            output.status.success(),
+            "generated length {profile} project failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
 
 #[test]
-fn filter_then_fold_keeps_only_matching_list_values() {
-    let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
-    let source = temporary.path().join("numbers.al");
-    fs::write(
-        &source,
-        r#"agentlang 0.1;
+fn filter_then_fold_keeps_only_matching_list_values_in_debug_and_release() {
+    for (profile, build_profile) in [
+        ("debug", BuildProfile::Debug),
+        ("release", BuildProfile::Release),
+    ] {
+        let temporary = tempfile::tempdir().expect("create temporary AgentLang project");
+        let source = temporary.path().join("numbers.al");
+        fs::write(
+            &source,
+            r#"agentlang 0.1;
 module numbers;
 fn add(acc: U64, item: U64) -> U64 !pure {
     @sum: U64 = core::add(acc, item);
@@ -174,22 +187,22 @@ fn sum_even(xs: List<U64>) -> U64 !pure {
     return @total;
 }
 "#,
-    )
-    .expect("write AgentLang source");
-    let generated =
-        compile_debug(&source, "numbers::sum_even").expect("lower checked filter and fold graph");
-    generated
-        .write_to(temporary.path())
-        .expect("write generated Cargo project");
+        )
+        .expect("write AgentLang source");
+        let generated = compile_project(&source, "numbers::sum_even", build_profile)
+            .expect("lower checked filter and fold graph");
+        generated
+            .write_to(temporary.path())
+            .expect("write generated Cargo project");
 
-    let lib_path = temporary.path().join("src/lib.rs");
-    let mut lib = OpenOptions::new()
-        .append(true)
-        .open(&lib_path)
-        .expect("open generated library for acceptance tests");
-    writeln!(
-        lib,
-        r#"
+        let lib_path = temporary.path().join("src/lib.rs");
+        let mut lib = OpenOptions::new()
+            .append(true)
+            .open(&lib_path)
+            .expect("open generated library for acceptance tests");
+        writeln!(
+            lib,
+            r#"
 #[cfg(test)]
 mod generated_acceptance {{
     use super::sum_even;
@@ -202,23 +215,27 @@ mod generated_acceptance {{
     }}
 }}
 "#
-    )
-    .expect("append generated acceptance tests");
+        )
+        .expect("append generated acceptance tests");
 
-    let output = Command::new("cargo")
-        .arg("test")
-        .arg("--offline")
-        .arg("--manifest-path")
-        .arg(temporary.path().join("Cargo.toml"))
-        .env("CARGO_TARGET_DIR", temporary.path().join("cargo-target"))
-        .output()
-        .expect("run generated Cargo project");
-    assert!(
-        output.status.success(),
-        "generated project failed:\n{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+        let mut command = Command::new("cargo");
+        command
+            .arg("test")
+            .arg("--offline")
+            .arg("--manifest-path")
+            .arg(temporary.path().join("Cargo.toml"))
+            .env("CARGO_TARGET_DIR", temporary.path().join("cargo-target"));
+        if profile == "release" {
+            command.arg("--release");
+        }
+        let output = command.output().expect("run generated Cargo project");
+        assert!(
+            output.status.success(),
+            "generated filter/fold {profile} project failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
 
 #[test]
