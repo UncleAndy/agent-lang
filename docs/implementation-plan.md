@@ -199,7 +199,7 @@ why = "После удаления пробелов сообщение може�
 
 **Callback selection coverage:** Generated debug/release tests verify that `core::choose` invokes the selected callback only: its alternate callback fails on a zero-divisor remainder, and is observed to fail only when that branch is selected.
 
-**AgentLang provider binding coverage:** `compile_project_with_graph_providers` accepts explicit external-to-function bindings, requires identical argument/result types, purity, effects and contract clauses, and includes the graph provider in reachable lowering. The published `peak::maximum` example is generated and executed with `peak::local_larger` in debug and release for empty input, ties and `u64::MAX`; negative tests reject signature and contract mismatches and recursion introduced by a linked provider edge. Native provider catalogs, lock profiles and host adapters remain Task 8 work.
+**AgentLang provider binding coverage:** `compile_project_with_graph_providers` and `al compile --graph-provider EXTERNAL=FUNCTION` accept explicit external-to-function bindings, require identical argument/result types, purity, effects and contract clauses, and include the graph provider in reachable lowering. The published `peak::maximum` example is generated and executed with `peak::local_larger` in debug and release for empty input, ties and `u64::MAX`; negative tests reject signature and contract mismatches and recursion introduced by a linked provider edge. Native provider catalogs, lock profiles and host adapters remain Task 8 work.
 
 **Dependency scheduling coverage:** A generated debug/release fixture declares a consumer before its producer and verifies the computed result, exercising topological scheduling rather than source declaration order.
 

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -10,7 +11,7 @@ mod patch_changes;
 mod patch_transaction;
 mod view_server;
 
-const HELP: &str = "AgentLang 0.1 development tool\nUsage: al <command>\nCommands:\n  modules [PATH]  List modules in an AgentLang project\n  check [PATH]    Check an AgentLang project\n  compile PATH MODULE::FUNCTION [--output DIR] [--release] [--json]  Generate and build Rust\n  revisions [--json] [PATH]  Print project-aware semantic revisions\n  patch --dry-run|--stage --old OLD --new NEW [--base-revision REV] [PATH]\n  patch --dry-run|--stage --edits EDITS.json [--base-revision REV] [PATH]\n  patch --publish STAGE_ID [--allow-protected] [PATH]\n  patch --recover [--json] [PATH]\n  callers [PATH] MODULE::FUNCTION  List direct call sites\n  impact [PATH] MODULE::FUNCTION   List transitive dependents\n  describe [PATH] MODULE::FUNCTION  Show a function and its nodes\n  graph [PATH] [MODULE::FUNCTION]   Show project or function graph edges\n  notes check [--strict] [--json] [PATH]  Validate human notes\n  notes diff CURRENT.hum PROPOSED.hum  Compare note files without editing them\n  view [PATH]     Open the local graph viewer and auto-save node positions\n  view --export PATH OUTPUT [--layout FILE]  Export a static graph page\nOptions:\n  --json       Print JSON\n";
+const HELP: &str = "AgentLang 0.1 development tool\nUsage: al <command>\nCommands:\n  modules [PATH]  List modules in an AgentLang project\n  check [PATH]    Check an AgentLang project\n  compile PATH MODULE::FUNCTION [--output DIR] [--release] [--graph-provider EXTERNAL=FUNCTION] [--json]  Generate and build Rust\n  revisions [--json] [PATH]  Print project-aware semantic revisions\n  patch --dry-run|--stage --old OLD --new NEW [--base-revision REV] [PATH]\n  patch --dry-run|--stage --edits EDITS.json [--base-revision REV] [PATH]\n  patch --publish STAGE_ID [--allow-protected] [PATH]\n  patch --recover [--json] [PATH]\n  callers [PATH] MODULE::FUNCTION  List direct call sites\n  impact [PATH] MODULE::FUNCTION   List transitive dependents\n  describe [PATH] MODULE::FUNCTION  Show a function and its nodes\n  graph [PATH] [MODULE::FUNCTION]   Show project or function graph edges\n  notes check [--strict] [--json] [PATH]  Validate human notes\n  notes diff CURRENT.hum PROPOSED.hum  Compare note files without editing them\n  view [PATH]     Open the local graph viewer and auto-save node positions\n  view --export PATH OUTPUT [--layout FILE]  Export a static graph page\nOptions:\n  --json       Print JSON\n";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -92,11 +93,36 @@ fn compile_error_report(entry: &str, error: &al_rust::BackendError) -> serde_jso
     report
 }
 
+fn parse_function_address(value: &str) -> Option<al_core::FunctionAddress> {
+    let (module_path, function) = value.rsplit_once("::")?;
+    if function.is_empty() || module_path.split("::").any(str::is_empty) {
+        return None;
+    }
+    Some(al_core::FunctionAddress {
+        module_path: module_path.to_owned(),
+        function: function.to_owned(),
+    })
+}
+
+fn parse_graph_provider_binding(
+    value: &str,
+) -> Option<(al_core::FunctionAddress, al_core::FunctionAddress)> {
+    let (external, provider) = value.split_once('=')?;
+    if provider.contains('=') {
+        return None;
+    }
+    Some((
+        parse_function_address(external)?,
+        parse_function_address(provider)?,
+    ))
+}
+
 fn run_compile(args: Vec<String>) -> ExitCode {
     let mut positional = Vec::new();
     let mut output_dir = None;
     let mut profile = BuildProfile::Debug;
     let mut json = false;
+    let mut graph_provider_bindings = BTreeMap::new();
     let mut arguments = args.into_iter();
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
@@ -109,6 +135,26 @@ fn run_compile(args: Vec<String>) -> ExitCode {
                 };
                 output_dir = Some(PathBuf::from(value));
             }
+            "--graph-provider" => {
+                let Some(value) = arguments.next() else {
+                    eprintln!("--graph-provider requires EXTERNAL=FUNCTION");
+                    return ExitCode::from(2);
+                };
+                let Some((external, provider)) = parse_graph_provider_binding(&value) else {
+                    eprintln!("--graph-provider requires MODULE::FUNCTION=MODULE::FUNCTION");
+                    return ExitCode::from(2);
+                };
+                if graph_provider_bindings
+                    .insert(external.clone(), provider)
+                    .is_some()
+                {
+                    eprintln!(
+                        "duplicate --graph-provider binding for {}::{}",
+                        external.module_path, external.function
+                    );
+                    return ExitCode::from(2);
+                }
+            }
             value if value.starts_with("--") => {
                 eprintln!("unknown option {value:?}");
                 return ExitCode::from(2);
@@ -117,13 +163,20 @@ fn run_compile(args: Vec<String>) -> ExitCode {
         }
     }
     if positional.len() != 2 {
-        eprintln!("usage: al compile PATH MODULE::FUNCTION [--output DIR] [--release] [--json]");
+        eprintln!(
+            "usage: al compile PATH MODULE::FUNCTION [--output DIR] [--release] [--graph-provider EXTERNAL=FUNCTION] [--json]"
+        );
         return ExitCode::from(2);
     }
 
     let project_path = Path::new(&positional[0]);
     let entry = &positional[1];
-    let generated = match al_rust::compile_project(project_path, entry, profile) {
+    let generated = match al_rust::compile_project_with_graph_providers(
+        project_path,
+        entry,
+        profile,
+        &graph_provider_bindings,
+    ) {
         Ok(generated) => generated,
         Err(error) => {
             if json {

@@ -24,6 +24,7 @@ fn interface() {
     assert!(help_text.contains("check"));
     assert!(help_text.contains("compile PATH MODULE::FUNCTION"));
     assert!(help_text.contains("--output DIR"));
+    assert!(help_text.contains("--graph-provider EXTERNAL=FUNCTION"));
     assert!(help_text.contains("--edits EDITS.json"));
     assert!(help_text.contains("notes diff CURRENT.hum PROPOSED.hum"));
     let version = al(&["--version"]);
@@ -133,6 +134,63 @@ fn run(value: U64) -> U64 !pure {
                 .is_dir()
         );
     }
+}
+
+#[test]
+fn compile_accepts_explicit_agentlang_graph_provider_bindings() {
+    let temp = tempfile::tempdir().unwrap();
+    let source =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1/examples/peak.al");
+    for (profile, release_flag) in [("debug", None), ("release", Some("--release"))] {
+        let output_dir = temp.path().join(format!("generated-{profile}"));
+        let mut arguments = vec![
+            "compile",
+            source.to_str().unwrap(),
+            "peak::maximum",
+            "--graph-provider",
+            "peak::larger=peak::local_larger",
+            "--output",
+        ];
+        arguments.push(output_dir.to_str().unwrap());
+        if let Some(flag) = release_flag {
+            arguments.push(flag);
+        }
+        arguments.push("--json");
+        let output = al(&arguments);
+        assert!(
+            output.status.success(),
+            "provider-bound {profile} compile failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["profile"], profile);
+        assert!(output_dir.join("src/lib.rs").is_file());
+    }
+    let malformed = al(&[
+        "compile",
+        source.to_str().unwrap(),
+        "peak::maximum",
+        "--graph-provider",
+        "invalid",
+    ]);
+    assert_eq!(malformed.status.code(), Some(2));
+    let duplicate = al(&[
+        "compile",
+        source.to_str().unwrap(),
+        "peak::maximum",
+        "--graph-provider",
+        "peak::larger=peak::local_larger",
+        "--graph-provider",
+        "peak::larger=peak::maximum",
+    ]);
+    assert_eq!(duplicate.status.code(), Some(2));
+    assert!(
+        String::from_utf8(duplicate.stderr)
+            .unwrap()
+            .contains("duplicate")
+    );
 }
 
 fn compile_json_at_default_path(root: &std::path::Path, entry: &str) -> serde_json::Value {
