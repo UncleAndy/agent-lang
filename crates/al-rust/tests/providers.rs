@@ -71,6 +71,79 @@ mod provider_acceptance {
 }
 "###;
 
+const RANKING_MAXIMUM_TEST: &str = r###"
+#[cfg(test)]
+mod domain_independent_provider {
+    use super::highest;
+
+    #[test]
+    fn highest_score_uses_the_approved_unsigned_maximum() {
+        assert_eq!(highest(vec![]), 0);
+        assert_eq!(highest(vec![0, 0]), 0);
+        assert_eq!(highest(vec![7, 7]), 7);
+        assert_eq!(highest(vec![2, 9, 9]), 9);
+        assert_eq!(highest(vec![4, u64::MAX]), u64::MAX);
+    }
+}
+"###;
+
+fn write_ranking_source(root: &Path) -> std::path::PathBuf {
+    let source = root.join("ranking.al");
+    fs::write(
+        &source,
+        r#"agentlang 0.1;
+module ranking;
+
+external larger(a: U64, b: U64) -> U64 !pure stable idempotent {
+    ensures core::ge(result, a);
+    ensures core::ge(result, b);
+    ensures core::or(core::eq(result, a), core::eq(result, b));
+}
+
+fn highest(scores: List<U64>) -> U64 !pure {
+    @score: U64 = core::fold(scores, 0u64, &larger);
+    return @score;
+}"#,
+    )
+    .expect("write unrelated ranking source");
+    source
+}
+
+fn native_ranking_bindings() -> BTreeMap<FunctionAddress, NativeProvider> {
+    BTreeMap::from([(
+        address("ranking", "larger"),
+        NativeProvider::UnsignedMaximumV1,
+    )])
+}
+
+fn append_ranking_test(project_dir: &Path) {
+    let lib_path = project_dir.join("src/lib.rs");
+    let mut lib = OpenOptions::new()
+        .append(true)
+        .open(lib_path)
+        .expect("open generated ranking project for acceptance test");
+    lib.write_all(RANKING_MAXIMUM_TEST.as_bytes())
+        .expect("append domain-independence acceptance test");
+}
+
+fn run_ranking_profile(root: &Path, source: &Path, profile: BuildProfile) {
+    let generated = compile_project_with_native_providers(
+        source,
+        "ranking::highest",
+        profile,
+        &native_ranking_bindings(),
+    )
+    .expect("bind the approved provider to an unrelated ranking module");
+    assert!(generated.lib_rs.contains("::std::cmp::max"));
+    let project_dir = root.join(profile.as_str());
+    fs::create_dir_all(&project_dir).expect("create generated ranking project directory");
+    generated
+        .write_to(&project_dir)
+        .expect("write generated ranking project");
+    append_ranking_test(&project_dir);
+    run_generated_tests(&project_dir, profile);
+}
+
 fn address(module_path: &str, function: &str) -> FunctionAddress {
     FunctionAddress {
         module_path: module_path.to_owned(),
@@ -334,4 +407,13 @@ fn hum_only_changes_leave_generated_rust_and_semantic_build_key_unchanged() {
     assert_eq!(first.project_revision, second.project_revision);
     assert_eq!(first.semantic_build_key, second.semantic_build_key);
     assert!(first.semantic_build_key.starts_with("sha256:"));
+}
+
+#[test]
+fn native_unsigned_maximum_works_unchanged_for_an_unrelated_ranking_module() {
+    let temporary = tempfile::tempdir().expect("create unrelated ranking project");
+    let source = write_ranking_source(temporary.path());
+    for profile in [BuildProfile::Debug, BuildProfile::Release] {
+        run_ranking_profile(temporary.path(), &source, profile);
+    }
 }
