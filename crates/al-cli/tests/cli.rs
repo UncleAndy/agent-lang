@@ -495,6 +495,36 @@ fn locked_compile_requires_and_preserves_the_exact_build_selection() {
 }
 
 #[test]
+fn locked_build_failure_preserves_the_last_successful_build_lock() {
+    let temp = tempfile::tempdir().unwrap();
+    let published_source =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1/examples/peak.al");
+    let source = temp.path().join("peak.al");
+    std::fs::copy(&published_source, &source).unwrap();
+    let output_dir = temp.path().join("locked-peak");
+    compile_native_cli_profile(&source, &output_dir, "debug");
+    let lock_path = output_dir.join("agentlang-build-lock.json");
+    let successful_lock = std::fs::read(&lock_path).unwrap();
+
+    let target_dir = output_dir.join("target");
+    std::fs::remove_dir_all(&target_dir).unwrap();
+    std::fs::write(&target_dir, b"target path is intentionally not a directory").unwrap();
+    let failed = al(&[
+        "compile",
+        source.to_str().unwrap(),
+        "peak::maximum",
+        "--native-provider",
+        "peak::larger=agentlang.rust.u64-maximum@1",
+        "--output",
+        output_dir.to_str().unwrap(),
+        "--locked",
+        "--json",
+    ]);
+    assert!(!failed.status.success());
+    assert_eq!(std::fs::read(&lock_path).unwrap(), successful_lock);
+}
+
+#[test]
 fn compile_accepts_effectful_json_host_callbacks_and_records_v2_abi() {
     let temp = tempfile::tempdir().unwrap();
     let source =

@@ -273,7 +273,12 @@ fn run_compile(args: Vec<String>) -> ExitCode {
         }
         return ExitCode::FAILURE;
     }
-    if let Err(error) = generated.write_to(&output_dir) {
+    let write_result = if locked {
+        generated.write_to_preserving_build_lock(&output_dir)
+    } else {
+        generated.write_to(&output_dir)
+    };
+    if let Err(error) = write_result {
         if json {
             println!(
                 "{}",

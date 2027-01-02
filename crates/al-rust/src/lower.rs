@@ -227,6 +227,18 @@ impl GeneratedProject {
     }
 
     pub fn write_to(&self, root: &Path) -> Result<(), BackendError> {
+        self.write_generated_files(root)?;
+        let build_lock = self.build_lock_json();
+        write_file(&root.join("agentlang-build-lock.json"), &build_lock)
+    }
+
+    /// Writes the generated project while preserving an existing successful build lock.
+    /// Callers should use this when a later build step may fail and the old lock remains valid.
+    pub fn write_to_preserving_build_lock(&self, root: &Path) -> Result<(), BackendError> {
+        self.write_generated_files(root)
+    }
+
+    fn write_generated_files(&self, root: &Path) -> Result<(), BackendError> {
         let source_dir = root.join("src");
         fs::create_dir_all(&source_dir).map_err(|source| BackendError::Io {
             path: source_dir.clone(),
@@ -243,8 +255,7 @@ impl GeneratedProject {
             &root.join("agentlang-native-providers.json"),
             &native_providers,
         )?;
-        let build_lock = self.build_lock_json();
-        write_file(&root.join("agentlang-build-lock.json"), &build_lock)
+        Ok(())
     }
 
     fn source_map_json(&self) -> String {
