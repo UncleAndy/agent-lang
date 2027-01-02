@@ -138,30 +138,36 @@ impl BuildProfile {
 pub enum NativeProvider {
     /// Stable, pure maximum over the complete `U64` domain.
     UnsignedMaximumV1,
+    /// Synchronous JSON callback transport through the generated host ABI v2.
+    JsonHostCallbackV2,
 }
 
 impl NativeProvider {
     pub const fn id(self) -> &'static str {
         match self {
             Self::UnsignedMaximumV1 => "agentlang.rust.u64-maximum@1",
+            Self::JsonHostCallbackV2 => "agentlang.host.json-callback@2",
         }
     }
 
     pub const fn catalog_revision(self) -> &'static str {
         match self {
             Self::UnsignedMaximumV1 => "agentlang.rust-builtins/1",
+            Self::JsonHostCallbackV2 => "agentlang.host-bridges/2",
         }
     }
 
     pub const fn contract_revision(self) -> &'static str {
         match self {
             Self::UnsignedMaximumV1 => "agentlang.math.unsigned-maximum/1",
+            Self::JsonHostCallbackV2 => "agentlang.host.callback-transport/2",
         }
     }
 
-    const fn rust_symbol(self) -> &'static str {
+    const fn rust_symbol(self) -> Option<&'static str> {
         match self {
-            Self::UnsignedMaximumV1 => "::std::cmp::max",
+            Self::UnsignedMaximumV1 => Some("::std::cmp::max"),
+            Self::JsonHostCallbackV2 => None,
         }
     }
 }
@@ -229,6 +235,7 @@ impl GeneratedProject {
         write_file(&root.join("Cargo.toml"), &self.cargo_toml)?;
         write_file(&source_dir.join("lib.rs"), &self.lib_rs)?;
         write_file(&root.join("agentlang-abi-v1.h"), host_abi_header())?;
+        write_file(&root.join("agentlang-abi-v2.h"), host_abi_v2_header())?;
         let map = self.source_map_json();
         write_file(&root.join("agentlang-source-map.json"), &map)?;
         let native_providers = self.native_provider_json();
@@ -276,6 +283,7 @@ impl GeneratedProject {
         key.append("manifest", &self.cargo_toml);
         key.append("generated_rust", &self.lib_rs);
         key.append("host_abi_header", host_abi_header());
+        key.append("host_abi_v2_header", host_abi_v2_header());
         append_provider_bindings(&mut key, &self.provider_bindings);
         key.finish()
     }
@@ -401,6 +409,7 @@ struct LoweringContext<'a> {
     project: &'a Project,
     function_names: &'a std::collections::BTreeMap<FunctionAddress, String>,
     entry_module_name: &'a str,
+    host_callbacks_enabled: bool,
 }
 
 #[derive(Default)]
@@ -738,6 +747,15 @@ fn native_provider_matches(
         NativeProvider::UnsignedMaximumV1 => {
             unsigned_maximum_signature_matches(signature)
                 && unsigned_maximum_contract_matches(module, external)
+        }
+        NativeProvider::JsonHostCallbackV2 => {
+            !signature.pure
+                && !signature.effects.is_empty()
+                && signature.behavior
+                    == Some(ExternalBehavior {
+                        stability: ExternalStability::Variable,
+                        replay: ExternalReplay::Once,
+                    })
         }
     }
 }
@@ -1093,6 +1111,8 @@ fn emit_project(
     entry: &FunctionAddress,
     provider_bindings: &ProviderBindings,
 ) -> Result<(String, Vec<SourceMapEntry>), BackendError> {
+    let reachable_types = reachable_type_addresses(project, reachable);
+    let abi_module_name = host_abi_module_name(project, entry, &reachable_types);
     let module_count = reachable
         .iter()
         .map(|address| address.module_path.as_str())
@@ -1124,11 +1144,21 @@ fn emit_project(
         }
     }
     for (external, provider) in &provider_bindings.native {
-        function_names.insert(external.clone(), provider.rust_symbol().to_owned());
+        let generated_name = provider.rust_symbol().map_or_else(
+            || {
+                let index = provider_bindings
+                    .native
+                    .keys()
+                    .position(|candidate| candidate == external)
+                    .expect("native provider key came from the same map");
+                format!("{abi_module_name}::__agentlang_external_{index}")
+            },
+            str::to_owned,
+        );
+        function_names.insert(external.clone(), generated_name);
     }
 
     let mut generated = GeneratedOutput::default();
-    let reachable_types = reachable_type_addresses(project, reachable);
     let generated_type_modules = generated_type_modules(&reachable_types);
     let nat_needed = needs_nat(project, reachable, &reachable_types);
     if nat_needed {
@@ -1177,6 +1207,10 @@ fn emit_project(
         project,
         function_names: &function_names,
         entry_module_name: &entry.module_path,
+        host_callbacks_enabled: provider_bindings
+            .native
+            .values()
+            .any(|provider| *provider == NativeProvider::JsonHostCallbackV2),
     };
 
     for address in reachable {
@@ -1214,6 +1248,8 @@ fn emit_project(
             entry,
             reachable_types: &reachable_types,
             nat_needed,
+            provider_bindings,
+            abi_module_name: &abi_module_name,
         },
         &mut generated.source,
     )?;
@@ -1529,25 +1565,26 @@ struct HostAbiContext<'a> {
     entry: &'a FunctionAddress,
     reachable_types: &'a BTreeSet<TypeAddress>,
     nat_needed: bool,
+    provider_bindings: &'a ProviderBindings,
+    abi_module_name: &'a str,
 }
 
 fn emit_host_abi(context: HostAbiContext<'_>, output: &mut String) -> Result<(), BackendError> {
     let HostAbiContext {
-        project,
-        entry,
-        reachable_types,
         nat_needed,
+        abi_module_name,
         ..
     } = context;
-    let module_name = host_abi_module_name(project, entry, reachable_types);
     output.push_str(&format!(
-        "pub mod {module_name} {{\nuse serde_json::Value;\n"
+        "pub mod {abi_module_name} {{\nuse serde_json::Value;\n"
     ));
     emit_host_wire_support(output);
     if nat_needed {
         emit_host_nat_wire(output);
     }
     emit_host_nominal_wires(&context, output)?;
+    emit_host_provider_runtime(output);
+    emit_host_provider_wrappers(&context, output)?;
     emit_host_entrypoint(&context, output)?;
     output.push_str("}\n\n");
     Ok(())
@@ -1603,6 +1640,13 @@ impl __AgentLangWire for bool {
         value.as_bool().ok_or_else(|| "expected a JSON boolean".to_owned())
     }
     fn encode_json(&self) -> Value { Value::Bool(*self) }
+}
+
+impl __AgentLangWire for String {
+    fn decode_json(value: &Value) -> std::result::Result<Self, String> {
+        value.as_str().map(str::to_owned).ok_or_else(|| "expected a JSON string".to_owned())
+    }
+    fn encode_json(&self) -> Value { Value::String(self.clone()) }
 }
 
 impl __AgentLangWire for () {
@@ -1820,6 +1864,7 @@ fn host_wire_type(
     match type_name {
         "U64" => return Ok("u64".into()),
         "Bool" => return Ok("bool".into()),
+        "Text" => return Ok("String".into()),
         "Unit" => return Ok("()".into()),
         "Nat" => return Ok("super::Nat".into()),
         _ => {}
@@ -1838,6 +1883,196 @@ fn host_wire_error(module: &Module, target: &str, reason: String) -> BackendErro
         target,
         &format!("host ABI marshalling is unsupported: {reason}"),
     )
+}
+
+fn emit_host_provider_wrappers(
+    context: &HostAbiContext<'_>,
+    output: &mut String,
+) -> Result<(), BackendError> {
+    for (index, (external, provider)) in context.provider_bindings.native.iter().enumerate() {
+        if *provider == NativeProvider::JsonHostCallbackV2 {
+            emit_host_provider_wrapper(context, index, external, output)?;
+        }
+    }
+    Ok(())
+}
+
+fn emit_host_provider_wrapper(
+    context: &HostAbiContext<'_>,
+    index: usize,
+    external: &FunctionAddress,
+    output: &mut String,
+) -> Result<(), BackendError> {
+    let (module, signature) = find_external_signature(context.project, external)?;
+    let parameters = host_provider_parameters(context, module, signature)?;
+    let return_type = host_provider_return_type(context, module, signature)?;
+    let arguments = host_provider_encoded_arguments(signature);
+    let operation = serde_json::to_string(&format_function(external))
+        .expect("external operation name is serializable");
+    output.push_str(&format!(
+        r#"    pub(super) fn __agentlang_external_{index}({parameters}) -> {return_type} {{
+        let request = serde_json::json!({{"args":[{arguments}]}});
+        let request = serde_json::to_vec(&request).unwrap_or_else(|_| __agentlang_host_abort(6));
+        let response = __agentlang_invoke_host_v2({operation}, &request);
+        let response = serde_json::from_slice::<Value>(&response).unwrap_or_else(|_| __agentlang_host_abort(6));
+        <{return_type} as __AgentLangWire>::decode_json(&response).unwrap_or_else(|_| __agentlang_host_abort(6))
+    }}
+
+"#
+    ));
+    Ok(())
+}
+
+fn host_provider_parameters(
+    context: &HostAbiContext<'_>,
+    module: &Module,
+    signature: &Signature,
+) -> Result<String, BackendError> {
+    signature
+        .arg_types
+        .iter()
+        .enumerate()
+        .map(|(argument_index, type_name)| {
+            host_wire_type(
+                context.project,
+                module,
+                type_name,
+                &context.entry.module_path,
+            )
+            .map(|rust_type| format!("__agentlang_arg_{argument_index}: {rust_type}"))
+            .map_err(|reason| host_wire_error(module, &signature.name, reason))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(|parameters| parameters.join(", "))
+}
+
+fn host_provider_return_type(
+    context: &HostAbiContext<'_>,
+    module: &Module,
+    signature: &Signature,
+) -> Result<String, BackendError> {
+    host_wire_type(
+        context.project,
+        module,
+        &signature.returns,
+        &context.entry.module_path,
+    )
+    .map_err(|reason| host_wire_error(module, &signature.name, reason))
+}
+
+fn host_provider_encoded_arguments(signature: &Signature) -> String {
+    (0..signature.arg_types.len())
+        .map(|argument_index| format!("__agentlang_arg_{argument_index}.encode_json()"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn emit_host_provider_runtime(output: &mut String) {
+    output.push_str(
+        r#"use std::cell::RefCell;
+use std::ffi::c_void;
+
+pub type AgentLangHostInvokeV2 = unsafe extern "C" fn(
+    user_data: *mut c_void,
+    operation_ptr: *const u8,
+    operation_len: usize,
+    request_ptr: *const u8,
+    request_len: usize,
+    response_ptr: *mut *const u8,
+    response_len: *mut usize,
+) -> i32;
+pub type AgentLangHostReleaseV2 = unsafe extern "C" fn(
+    user_data: *mut c_void,
+    response_ptr: *const u8,
+    response_len: usize,
+);
+
+#[repr(C)]
+pub struct AgentLangHostApiV2 {
+    pub abi_version: u32,
+    pub struct_size: usize,
+    pub user_data: *mut c_void,
+    pub invoke: Option<AgentLangHostInvokeV2>,
+    pub release: Option<AgentLangHostReleaseV2>,
+}
+
+#[derive(Debug)]
+struct __AgentLangHostAbort(i32);
+
+fn __agentlang_host_abort(status: i32) -> ! {
+    std::panic::panic_any(__AgentLangHostAbort(status))
+}
+
+std::thread_local! {
+    static __AGENTLANG_HOST_API_STACK: RefCell<Vec<*const AgentLangHostApiV2>> = const { RefCell::new(Vec::new()) };
+}
+
+struct __AgentLangHostApiFrame;
+
+impl __AgentLangHostApiFrame {
+    fn enter(api: *const AgentLangHostApiV2) -> Self {
+        __AGENTLANG_HOST_API_STACK.with(|stack| stack.borrow_mut().push(api));
+        Self
+    }
+}
+
+impl Drop for __AgentLangHostApiFrame {
+    fn drop(&mut self) {
+        __AGENTLANG_HOST_API_STACK.with(|stack| {
+            stack.borrow_mut().pop();
+        });
+    }
+}
+
+fn __agentlang_invoke_host_v2(operation: &str, request: &[u8]) -> Vec<u8> {
+    let api_ptr = __AGENTLANG_HOST_API_STACK.with(|stack| stack.borrow().last().copied())
+        .unwrap_or_else(|| __agentlang_host_abort(4));
+    if api_ptr.is_null() { __agentlang_host_abort(4); }
+    // SAFETY: entrypoint v2 validates the table pointer and keeps its caller-provided table
+    // alive until this synchronous frame unwinds. It does not retain this reference.
+    let api = unsafe { &*api_ptr };
+    let Some(invoke) = api.invoke else { __agentlang_host_abort(4); };
+    let Some(release) = api.release else { __agentlang_host_abort(4); };
+    let operation = operation.as_bytes();
+    let mut response_ptr = std::ptr::null();
+    let mut response_len = 0_usize;
+    // SAFETY: the host API contract requires the callback to read the operation/request slices
+    // only during this call and to write both response out-parameters before returning status 0.
+    let status = unsafe {
+        invoke(
+            api.user_data,
+            operation.as_ptr(),
+            operation.len(),
+            request.as_ptr(),
+            request.len(),
+            &mut response_ptr,
+            &mut response_len,
+        )
+    };
+    match status {
+        0 => {}
+        1 => __agentlang_host_abort(4),
+        _ => __agentlang_host_abort(5),
+    }
+    if response_ptr.is_null() {
+        if response_len != 0 { __agentlang_host_abort(6); }
+        return Vec::new();
+    }
+    if response_len > isize::MAX as usize {
+        // SAFETY: a non-null successful response is owned by the host and its matching release
+        // callback must be called once even when the supplied length is rejected.
+        unsafe { release(api.user_data, response_ptr, response_len); }
+        __agentlang_host_abort(6);
+    }
+    // SAFETY: status 0 transfers a readable response buffer of response_len bytes until release.
+    let response = unsafe { std::slice::from_raw_parts(response_ptr, response_len) }.to_vec();
+    // SAFETY: this is the single matching release for the successful response buffer.
+    unsafe { release(api.user_data, response_ptr, response_len); }
+    response
+}
+
+"#,
+    );
 }
 
 fn emit_host_entrypoint(
@@ -1915,7 +2150,75 @@ fn emit_host_entrypoint(
                 0
             }
             Ok(Err(status)) => status,
-            Err(_) => 3,
+            Err(payload) => payload
+                .downcast_ref::<__AgentLangHostAbort>()
+                .map_or(3, |abort| abort.0),
+        }
+    }
+"#,
+    );
+    output.push_str(
+        r#"    /// Calls the selected AgentLang entry through the version 2 host-callback JSON ABI.
+    ///
+    /// # Safety
+    /// `host_api` must point to a readable `AgentLangHostApiV2` whose callbacks and user data
+    /// remain valid for this synchronous call. Its invoke callback must provide a readable
+    /// response buffer for status 0 and its release callback must accept that pointer/length.
+    /// `input_ptr` and `output_ptr` obey the same buffer rules as entrypoint v1; `output_len`
+    /// must be writable and disjoint from both buffers. The table and buffers are not retained.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn agentlang_entrypoint_v2(
+        host_api: *const AgentLangHostApiV2,
+        input_ptr: *const u8,
+        input_len: usize,
+        output_ptr: *mut u8,
+        output_capacity: usize,
+        output_len: *mut usize,
+    ) -> i32 {
+        if output_len.is_null() { return 1; }
+        unsafe { *output_len = 0; }
+        if host_api.is_null()
+            || input_len > isize::MAX as usize
+            || (input_len > 0 && input_ptr.is_null())
+            || (output_capacity > 0 && output_ptr.is_null())
+        {
+            return 1;
+        }
+        // SAFETY: the caller must provide a readable API table; the version and size are checked
+        // before any later field access, and the table remains live for this synchronous call.
+        let api = unsafe { &*host_api };
+        if api.abi_version != 2
+            || api.struct_size < std::mem::size_of::<AgentLangHostApiV2>()
+            || api.invoke.is_none()
+            || api.release.is_none()
+        {
+            return 4;
+        }
+        let input = if input_len == 0 {
+            &[]
+        } else {
+            // SAFETY: the caller guarantees input_ptr references input_len readable bytes.
+            unsafe { std::slice::from_raw_parts(input_ptr, input_len) }
+        };
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _frame = __AgentLangHostApiFrame::enter(host_api);
+            __agentlang_host_call_v1(input)
+        }));
+        match result {
+            Ok(Ok(payload)) => {
+                unsafe { *output_len = payload.len(); }
+                if payload.len() > output_capacity { return 2; }
+                if !payload.is_empty() {
+                    // SAFETY: output_ptr is non-null for a nonempty payload and the caller
+                    // provides output_capacity writable bytes, which is at least payload.len().
+                    unsafe { std::ptr::copy_nonoverlapping(payload.as_ptr(), output_ptr, payload.len()); }
+                }
+                0
+            }
+            Ok(Err(status)) => status,
+            Err(payload) => payload
+                .downcast_ref::<__AgentLangHostAbort>()
+                .map_or(3, |abort| abort.0),
         }
     }
 "#,
@@ -1925,6 +2228,10 @@ fn emit_host_entrypoint(
 
 fn host_abi_header() -> &'static str {
     "#ifndef AGENTLANG_ABI_V1_H\n#define AGENTLANG_ABI_V1_H\n#include <stddef.h>\n#include <stdint.h>\n/* Input and output ranges must be valid and disjoint; output_len must be valid and disjoint from both. */\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n#define AGENTLANG_ABI_V1_OK 0\n#define AGENTLANG_ABI_V1_INVALID_INPUT 1\n#define AGENTLANG_ABI_V1_OUTPUT_TOO_SMALL 2\n#define AGENTLANG_ABI_V1_PANIC 3\nint32_t agentlang_entrypoint_v1(const uint8_t *input_ptr, size_t input_len, uint8_t *output_ptr, size_t output_capacity, size_t *output_len);\n#ifdef __cplusplus\n}\n#endif\n#endif\n"
+}
+
+fn host_abi_v2_header() -> &'static str {
+    "#ifndef AGENTLANG_ABI_V2_H\n#define AGENTLANG_ABI_V2_H\n#include <stddef.h>\n#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n#define AGENTLANG_ABI_V2_OK 0\n#define AGENTLANG_ABI_V2_INVALID_INPUT 1\n#define AGENTLANG_ABI_V2_OUTPUT_TOO_SMALL 2\n#define AGENTLANG_ABI_V2_PANIC 3\n#define AGENTLANG_ABI_V2_HOST_UNAVAILABLE 4\n#define AGENTLANG_ABI_V2_HOST_OUTCOME_UNKNOWN 5\n#define AGENTLANG_ABI_V2_HOST_RESPONSE_INVALID 6\n#define AGENTLANG_HOST_CALLBACK_OK 0\n#define AGENTLANG_HOST_CALLBACK_UNAVAILABLE 1\n#define AGENTLANG_HOST_CALLBACK_OUTCOME_UNKNOWN 2\ntypedef int32_t (*agentlang_host_invoke_v2)(void *user_data, const uint8_t *operation_ptr, size_t operation_len, const uint8_t *request_ptr, size_t request_len, const uint8_t **response_ptr, size_t *response_len);\ntypedef void (*agentlang_host_release_v2)(void *user_data, const uint8_t *response_ptr, size_t response_len);\ntypedef struct agentlang_host_api_v2 { uint32_t abi_version; size_t struct_size; void *user_data; agentlang_host_invoke_v2 invoke; agentlang_host_release_v2 release; } agentlang_host_api_v2;\nint32_t agentlang_entrypoint_v2(const agentlang_host_api_v2 *host_api, const uint8_t *input_ptr, size_t input_len, uint8_t *output_ptr, size_t output_capacity, size_t *output_len);\n#ifdef __cplusplus\n}\n#endif\n#endif\n"
 }
 
 fn emit_enums(
@@ -2555,7 +2862,7 @@ fn emit_function(
     is_entry: bool,
     output: &mut GeneratedOutput,
 ) -> Result<(), BackendError> {
-    if !signature.pure || !signature.effects.is_empty() {
+    if (!signature.pure || !signature.effects.is_empty()) && !context.host_callbacks_enabled {
         return Err(unsupported_signature(
             module,
             &signature.name,
@@ -3341,6 +3648,7 @@ fn rust_type(module: &Module, type_name: &str, entry_module_name: &str) -> Resul
     match type_name {
         "U64" => Ok("u64".into()),
         "Bool" => Ok("bool".into()),
+        "Text" => Ok("String".into()),
         "Unit" => Ok("()".into()),
         "Nat" => Ok("Nat".into()),
         other if module.records.contains_key(other) => {

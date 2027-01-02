@@ -297,6 +297,7 @@ fn assert_build_provenance(
         "Cargo.lock",
         "src/lib.rs",
         "agentlang-abi-v1.h",
+        "agentlang-abi-v2.h",
     ] {
         assert_file_sha256(&provenance["inputs"][input], &output_dir.join(input));
     }
@@ -332,6 +333,12 @@ fn assert_native_cli_artifacts(
     let abi_header = std::fs::read_to_string(output_dir.join("agentlang-abi-v1.h")).unwrap();
     assert!(abi_header.contains("agentlang_entrypoint_v1"));
     assert!(abi_header.contains("AGENTLANG_ABI_V1_PANIC 3"));
+    let abi_v2_header = std::fs::read_to_string(output_dir.join("agentlang-abi-v2.h")).unwrap();
+    assert!(abi_v2_header.contains("agentlang_entrypoint_v2"));
+    assert!(abi_v2_header.contains("AGENTLANG_ABI_V2_HOST_OUTCOME_UNKNOWN 5"));
+    assert!(abi_v2_header.contains("AGENTLANG_HOST_CALLBACK_OK 0"));
+    assert!(abi_v2_header.contains("AGENTLANG_HOST_CALLBACK_UNAVAILABLE 1"));
+    assert!(abi_v2_header.contains("AGENTLANG_HOST_CALLBACK_OUTCOME_UNKNOWN 2"));
     assert!(
         std::fs::read_to_string(output_dir.join("src/lib.rs"))
             .unwrap()
@@ -375,6 +382,46 @@ fn compile_accepts_only_the_catalog_native_provider_and_records_its_selection() 
         "peak::larger=/tmp/provider.rs",
     ]);
     assert_eq!(unknown.status.code(), Some(2));
+}
+
+#[test]
+fn compile_accepts_effectful_json_host_callbacks_and_records_v2_abi() {
+    let temp = tempfile::tempdir().unwrap();
+    let source =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1/examples/alerts.al");
+    let output_dir = temp.path().join("alerts-host");
+    let output = al(&[
+        "compile",
+        source.to_str().unwrap(),
+        "alerts::run",
+        "--native-provider",
+        "alerts::load=agentlang.host.json-callback@2",
+        "--native-provider",
+        "alerts::save=agentlang.host.json-callback@2",
+        "--output",
+        output_dir.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(
+        output.status.success(),
+        "effectful native-provider compile failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(response["ok"], true);
+    let source_text = std::fs::read_to_string(output_dir.join("src/lib.rs")).unwrap();
+    assert!(source_text.contains("agentlang_entrypoint_v2"));
+    assert!(source_text.contains("alerts::load"));
+    assert!(source_text.contains("alerts::save"));
+    let providers = read_json(&output_dir.join("agentlang-native-providers.json"));
+    assert_eq!(providers["entries"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        providers["entries"][0]["provider_id"],
+        "agentlang.host.json-callback@2"
+    );
+    let lock = read_json(&output_dir.join("agentlang-build-lock.json"));
+    assert_build_provenance(&lock["provenance"], &output_dir, "debug");
 }
 
 #[test]

@@ -56,13 +56,14 @@ Conformance inputs include `[] → 0`, `[0,0] → 0`, `[9,3,9] → 9`, and `[0,1
 
 ### Implemented Rust catalog slice
 
-The development backend currently approves one catalog-backed native provider:
+The development backend currently approves two catalog entries: one pure target intrinsic and one generic host-callback transport. The latter selects the ABI bridge only; it does not pin or endorse the host's operation implementation.
 
 | Provider ID | Catalog revision | Logical contract revision | Rust implementation |
 |---|---|---|---|
 | `agentlang.rust.u64-maximum@1` | `agentlang.rust-builtins/1` | `agentlang.math.unsigned-maximum/1` | `::std::cmp::max` |
+| `agentlang.host.json-callback@2` | `agentlang.host-bridges/2` | `agentlang.host.callback-transport/2` | Generated synchronous callback wrapper |
 
-The binding is accepted only for a pure, effect-free, stable, idempotent external with signature `(a: U64, b: U64) -> U64` and the three `larger` postconditions above. Other signatures or contract clauses fail at `provider-resolution`; an application-supplied path or arbitrary Rust symbol is not a provider choice. A negative test adds `read(samples)` to the external declaration and confirms that the pure catalog provider is rejected rather than inheriting an extra resource grant. The published `.al` remains unchanged when selecting either this provider or `peak::local_larger`:
+The `agentlang.rust.u64-maximum@1` binding is accepted only for a pure, effect-free, stable, idempotent external with signature `(a: U64, b: U64) -> U64` and the three `larger` postconditions above; mismatched signatures or clauses fail at `provider-resolution`. The `agentlang.host.json-callback@2` transport is accepted only for non-pure externals with declared effects and `variable once` behavior, then lowering checks that the signature's wire types are supported. The generic transport does not verify that a host callback implementation satisfies its operation's logical contract. An application-supplied path or arbitrary Rust symbol is not a provider choice. A negative test adds `read(samples)` to the maximum external declaration and confirms that the pure catalog provider is rejected rather than inheriting an extra resource grant. The published `.al` remains unchanged when selecting either this provider or `peak::local_larger`:
 
 ```bash
 al compile docs/v0.1/examples/peak.al peak::maximum \\
@@ -85,7 +86,13 @@ Input is one UTF-8 JSON object with exactly one key, `args`, whose array length 
 
 Status `0` means success, `1` invalid input or pointer arguments, `2` insufficient output capacity, and `3` an unwind-caught panic or response-encoding failure; a build configured with panic-abort cannot return a panic status. On status `2`, `*output_len` contains the required byte count and the output buffer is left untouched. Other failures leave `*output_len` at zero. The caller owns both buffers; the library does not retain them. The input and output byte ranges must be valid, writable/readable as declared, and non-overlapping with `output_len`; input and output ranges must also be disjoint. The ABI is synchronous and has no separate initialization/shutdown call for this pure generated slice. Stateful provider runtime lifecycle is not implemented.
 
-The C header declares the symbol and status constants. The generated Rust tests exercise the ABI in debug and release; an additional C11 client was compiled, linked and executed against the generated shared library. The header is included in build provenance, but this does not establish bit-for-bit shared-library reproducibility.
+The C header declares the symbol and status constants. The generated Rust tests exercise the ABI in debug and release; an additional C11 client was compiled, linked and executed against the generated shared library. Both ABI headers are included in build provenance, but this does not establish bit-for-bit shared-library reproducibility.
+
+### Generated host callback ABI v2
+
+Each generated project also includes `agentlang-abi-v2.h`. `agentlang_entrypoint_v2` receives a versioned callback table for one synchronous call. `invoke` receives the fully qualified external operation name and canonical JSON request bytes, and returns a host-owned response buffer; `release` is called exactly once after each successful callback that returns a non-null buffer. The callback table, user data and response buffer are not retained, and the callback must not unwind across the C boundary. Generated wrappers do not retry. Callback status `1` means unavailable/not executed and maps to ABI status `4`; status `2` means outcome unknown and maps to status `5`. Any other nonzero callback status also maps to status `5`, because an invalid status cannot establish that a write did not occur. A successful but malformed or ill-typed JSON response maps to status `6`. Domain errors such as `Rejected` and `UnknownOutcome` are ordinary encoded `Result` values and remain distinct from transport uncertainty. ABI v1 remains available for pure builds; invoking an effectful host-callback provider through v1 returns status `4` because v1 supplies no host context.
+
+The table is scoped to the current entry call and stored on a thread-local stack so synchronous nested entry calls restore the prior host context. This implements invocation-time callback wiring, not runtime initialization/shutdown, async cancellation or host-adapter provenance. The generic bridge provider ID records the transport choice but does not lock the host's operation implementation. Generated debug/release tests use scripted recording callbacks for both `alerts::run` and `order::snapshot`. They verify ordered read/write calls, unavailable-read suppression, exact natural count, old journal text after one completed mark, rejected and uncertain write outcomes, no implicit retry, one release per successful host buffer and distinct transport-status mapping. The tests exercise generated transport behavior, not production host adapters or their state lifecycle. Provider grant matching and host operation source/artifact provenance remain open. The host ABI header is included in build-key and provenance inputs.
 
 ## 4. Mixed ecosystems in one build
 

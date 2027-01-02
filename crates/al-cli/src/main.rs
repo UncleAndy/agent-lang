@@ -125,10 +125,10 @@ fn parse_native_provider_binding(
     if provider_id.contains('=') {
         return None;
     }
-    let provider = if provider_id == NativeProvider::UnsignedMaximumV1.id() {
-        NativeProvider::UnsignedMaximumV1
-    } else {
-        return None;
+    let provider = match provider_id {
+        id if id == NativeProvider::UnsignedMaximumV1.id() => NativeProvider::UnsignedMaximumV1,
+        id if id == NativeProvider::JsonHostCallbackV2.id() => NativeProvider::JsonHostCallbackV2,
+        _ => return None,
     };
     Some((parse_function_address(external)?, provider))
 }
@@ -519,6 +519,7 @@ fn build_input_hashes(root: &Path) -> Result<serde_json::Map<String, serde_json:
         "Cargo.lock",
         "src/lib.rs",
         "agentlang-abi-v1.h",
+        "agentlang-abi-v2.h",
     ] {
         inputs.insert(
             name.to_string(),
