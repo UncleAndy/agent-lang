@@ -990,29 +990,34 @@ fn set_deployment_policy_lock(lock: &mut serde_json::Value, policy: Option<&Depl
 fn write_build_lock_atomically(root: &Path, contents: &[u8]) -> Result<(), String> {
     let path = root.join("agentlang-build-lock.json");
     let temporary = root.join(format!(".agentlang-build-lock.{}.tmp", std::process::id()));
-    let mut created = false;
-    let result: Result<(), String> = (|| {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .map_err(|error| error.to_string())?;
-        created = true;
-        file.write_all(contents)
-            .map_err(|error| error.to_string())?;
-        file.sync_all().map_err(|error| error.to_string())?;
-        std::fs::rename(&temporary, path).map_err(|error| error.to_string())
-    })();
-    match result {
-        Ok(()) => Ok(()),
-        Err(error) if created => match std::fs::remove_file(&temporary) {
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(|error| error.to_string())?;
+    let result = stage_and_publish_build_lock(file, &temporary, &path, contents);
+    if let Err(error) = result {
+        return match std::fs::remove_file(&temporary) {
             Ok(()) => Err(error),
             Err(cleanup) => Err(format!(
                 "{error}; cannot remove temporary build lock: {cleanup}"
             )),
-        },
-        Err(error) => Err(error),
+        };
     }
+    Ok(())
+}
+
+fn stage_and_publish_build_lock(
+    mut file: std::fs::File,
+    temporary: &Path,
+    destination: &Path,
+    contents: &[u8],
+) -> Result<(), String> {
+    file.write_all(contents)
+        .map_err(|error| error.to_string())?;
+    file.sync_all().map_err(|error| error.to_string())?;
+    drop(file);
+    std::fs::rename(temporary, destination).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
