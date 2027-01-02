@@ -388,8 +388,10 @@ fn compile_accepts_only_the_catalog_native_provider_and_records_its_selection() 
 #[test]
 fn locked_compile_requires_and_preserves_the_exact_build_selection() {
     let temp = tempfile::tempdir().unwrap();
-    let source =
+    let published_source =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1/examples/peak.al");
+    let source = temp.path().join("peak.al");
+    std::fs::copy(&published_source, &source).unwrap();
     let output_dir = temp.path().join("locked-peak");
     let missing = al(&[
         "compile",
@@ -408,6 +410,11 @@ fn locked_compile_requires_and_preserves_the_exact_build_selection() {
     assert!(!output_dir.exists());
 
     compile_native_cli_profile(&source, &output_dir, "debug");
+    std::fs::write(
+        temp.path().join("peak.hum"),
+        "version = 1\nmodule = \"peak\"\n",
+    )
+    .unwrap();
     let lock_path = output_dir.join("agentlang-build-lock.json");
     let exact_lock = std::fs::read(&lock_path).unwrap();
     let matching = al(&[
@@ -429,6 +436,24 @@ fn locked_compile_requires_and_preserves_the_exact_build_selection() {
     );
     let lock_after_matching = std::fs::read(&lock_path).unwrap();
     assert_eq!(lock_after_matching, exact_lock);
+
+    let changed_profile = al(&[
+        "compile",
+        source.to_str().unwrap(),
+        "peak::maximum",
+        "--native-provider",
+        "peak::larger=agentlang.rust.u64-maximum@1",
+        "--release",
+        "--output",
+        output_dir.to_str().unwrap(),
+        "--locked",
+        "--json",
+    ]);
+    assert_eq!(changed_profile.status.code(), Some(1));
+    let profile_report: serde_json::Value =
+        serde_json::from_slice(&changed_profile.stdout).unwrap();
+    assert_eq!(profile_report["stage"], "build-lock");
+    assert_eq!(std::fs::read(&lock_path).unwrap(), lock_after_matching);
 
     let mismatched = al(&[
         "compile",
