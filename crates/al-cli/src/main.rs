@@ -1,9 +1,12 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use al_rust::{BuildProfile, NativeProvider, ProviderBindings};
 use sha2::{Digest, Sha256};
+
+mod deployment_policy;
+use deployment_policy::DeploymentPolicy;
 
 #[cfg(target_os = "linux")]
 mod embedded_view;
@@ -12,7 +15,7 @@ mod patch_changes;
 mod patch_transaction;
 mod view_server;
 
-const HELP: &str = "AgentLang 0.1 development tool\nUsage: al <command>\nCommands:\n  modules [PATH]  List modules in an AgentLang project\n  check [PATH]    Check an AgentLang project\n  compile PATH MODULE::FUNCTION [--output DIR] [--release] [--locked] [--graph-provider EXTERNAL=FUNCTION] [--native-provider EXTERNAL=PROVIDER-ID] [--json]  Generate and build Rust\n  revisions [--json] [PATH]  Print project-aware semantic revisions\n  patch --dry-run|--stage --old OLD --new NEW [--base-revision REV] [PATH]\n  patch --dry-run|--stage --edits EDITS.json [--base-revision REV] [PATH]\n  patch --publish STAGE_ID [--allow-protected] [PATH]\n  patch --recover [--json] [PATH]\n  callers [PATH] MODULE::FUNCTION  List direct call sites\n  impact [PATH] MODULE::FUNCTION   List transitive dependents\n  describe [PATH] MODULE::FUNCTION  Show a function and its nodes\n  graph [PATH] [MODULE::FUNCTION]   Show project or function graph edges\n  notes check [--strict] [--json] [PATH]  Validate human notes\n  notes diff CURRENT.hum PROPOSED.hum  Compare note files without editing them\n  view [PATH]     Open the local graph viewer and auto-save node positions\n  view --export PATH OUTPUT [--layout FILE]  Export a static graph page\nOptions:\n  --json       Print JSON\n";
+const HELP: &str = "AgentLang 0.1 development tool\nUsage: al <command>\nCommands:\n  modules [PATH]  List modules in an AgentLang project\n  check [PATH]    Check an AgentLang project\n  compile PATH MODULE::FUNCTION [--output DIR] [--release] [--locked] [--graph-provider EXTERNAL=FUNCTION] [--native-provider EXTERNAL=PROVIDER-ID] [--deployment-policy PATH] [--json]  Generate and build Rust\n  revisions [--json] [PATH]  Print project-aware semantic revisions\n  patch --dry-run|--stage --old OLD --new NEW [--base-revision REV] [PATH]\n  patch --dry-run|--stage --edits EDITS.json [--base-revision REV] [PATH]\n  patch --publish STAGE_ID [--allow-protected] [PATH]\n  patch --recover [--json] [PATH]\n  callers [PATH] MODULE::FUNCTION  List direct call sites\n  impact [PATH] MODULE::FUNCTION   List transitive dependents\n  describe [PATH] MODULE::FUNCTION  Show a function and its nodes\n  graph [PATH] [MODULE::FUNCTION]   Show project or function graph edges\n  notes check [--strict] [--json] [PATH]  Validate human notes\n  notes diff CURRENT.hum PROPOSED.hum  Compare note files without editing them\n  view [PATH]     Open the local graph viewer and auto-save node positions\n  view --export PATH OUTPUT [--layout FILE]  Export a static graph page\nOptions:\n  --json       Print JSON\n";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -133,6 +136,104 @@ fn parse_native_provider_binding(
     Some((parse_function_address(external)?, provider))
 }
 
+fn load_deployment_policy(
+    path: Option<&Path>,
+    required_effects: &BTreeSet<String>,
+    required_provider_grants: &BTreeSet<String>,
+) -> Result<Option<DeploymentPolicy>, String> {
+    let Some(path) = path else {
+        return missing_policy_error(required_effects, required_provider_grants);
+    };
+    let policy = DeploymentPolicy::load(path)?;
+    validate_deployment_grants(&policy, required_effects, required_provider_grants)?;
+    Ok(Some(policy))
+}
+
+fn missing_policy_error(
+    required_effects: &BTreeSet<String>,
+    required_provider_grants: &BTreeSet<String>,
+) -> Result<Option<DeploymentPolicy>, String> {
+    let requirements = [
+        format_required_grants("effect", required_effects),
+        format_required_grants("provider", required_provider_grants),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    if requirements.is_empty() {
+        return Ok(None);
+    }
+    Err(format!(
+        "selected entry or provider requires --deployment-policy; required {}",
+        requirements.join("; ")
+    ))
+}
+
+fn format_required_grants(label: &str, grants: &BTreeSet<String>) -> Option<String> {
+    (!grants.is_empty()).then(|| {
+        format!(
+            "{label} grants: {}",
+            grants.iter().cloned().collect::<Vec<_>>().join(", ")
+        )
+    })
+}
+
+fn validate_deployment_grants(
+    policy: &DeploymentPolicy,
+    required_effects: &BTreeSet<String>,
+    required_provider_grants: &BTreeSet<String>,
+) -> Result<(), String> {
+    let missing_effects = policy.missing_required_grants(required_effects);
+    if !missing_effects.is_empty() {
+        return Err(format!(
+            "deployment policy is missing grants: {}",
+            missing_effects.join(", ")
+        ));
+    }
+    let missing_provider_grants = policy.missing_required_provider_grants(required_provider_grants);
+    if !missing_provider_grants.is_empty() {
+        return Err(format!(
+            "deployment policy is missing provider grants: {}",
+            missing_provider_grants.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+fn required_provider_grants(generated: &al_rust::GeneratedProject) -> BTreeSet<String> {
+    generated
+        .provider_bindings
+        .native
+        .values()
+        .flat_map(|provider| {
+            provider
+                .required_deployment_grants()
+                .iter()
+                .map(move |capability| format!("{}::{capability}", provider.id()))
+        })
+        .collect()
+}
+
+fn deployment_policy_error(entry: &str, output_dir: &Path, error: String, json: bool) -> ExitCode {
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "schema": 1,
+                "ok": false,
+                "stage": "deployment-policy",
+                "entry": entry,
+                "output": output_dir,
+                "error": error,
+            }))
+            .unwrap()
+        );
+    } else {
+        eprintln!("deployment policy rejected: {error}");
+    }
+    ExitCode::FAILURE
+}
+
 fn run_compile(args: Vec<String>) -> ExitCode {
     let mut positional = Vec::new();
     let mut output_dir = None;
@@ -141,6 +242,7 @@ fn run_compile(args: Vec<String>) -> ExitCode {
     let mut json = false;
     let mut graph_provider_bindings = BTreeMap::new();
     let mut native_provider_bindings = BTreeMap::new();
+    let mut deployment_policy_path = None;
     let mut arguments = args.into_iter();
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
@@ -203,6 +305,19 @@ fn run_compile(args: Vec<String>) -> ExitCode {
                     return ExitCode::from(2);
                 }
             }
+            "--deployment-policy" => {
+                let Some(value) = arguments.next() else {
+                    eprintln!("--deployment-policy requires a path");
+                    return ExitCode::from(2);
+                };
+                if deployment_policy_path
+                    .replace(PathBuf::from(value))
+                    .is_some()
+                {
+                    eprintln!("duplicate --deployment-policy option");
+                    return ExitCode::from(2);
+                }
+            }
             value if value.starts_with("--") => {
                 eprintln!("unknown option {value:?}");
                 return ExitCode::from(2);
@@ -212,7 +327,7 @@ fn run_compile(args: Vec<String>) -> ExitCode {
     }
     if positional.len() != 2 {
         eprintln!(
-            "usage: al compile PATH MODULE::FUNCTION [--output DIR] [--release] [--locked] [--graph-provider EXTERNAL=FUNCTION] [--native-provider EXTERNAL=PROVIDER-ID] [--json]"
+            "usage: al compile PATH MODULE::FUNCTION [--output DIR] [--release] [--locked] [--graph-provider EXTERNAL=FUNCTION] [--native-provider EXTERNAL=PROVIDER-ID] [--deployment-policy PATH] [--json]"
         );
         return ExitCode::from(2);
     }
@@ -254,7 +369,18 @@ fn run_compile(args: Vec<String>) -> ExitCode {
                 path.join(component)
             })
     });
-    if locked && let Err(error) = validate_build_lock(&output_dir, &generated) {
+    let provider_grants = required_provider_grants(&generated);
+    let deployment_policy = match load_deployment_policy(
+        deployment_policy_path.as_deref(),
+        &generated.required_effects,
+        &provider_grants,
+    ) {
+        Ok(policy) => policy,
+        Err(error) => return deployment_policy_error(entry, &output_dir, error, json),
+    };
+    if locked
+        && let Err(error) = validate_build_lock(&output_dir, &generated, deployment_policy.as_ref())
+    {
         if json {
             println!(
                 "{}",
@@ -273,7 +399,8 @@ fn run_compile(args: Vec<String>) -> ExitCode {
         }
         return ExitCode::FAILURE;
     }
-    let write_result = if locked {
+    let has_previous_lock = output_dir.join("agentlang-build-lock.json").is_file();
+    let write_result = if locked || has_previous_lock {
         generated.write_to_preserving_build_lock(&output_dir)
     } else {
         generated.write_to(&output_dir)
@@ -420,7 +547,21 @@ fn run_compile(args: Vec<String>) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    if let Err(error) = record_build_provenance(&output_dir, generated.profile) {
+    if let Err(error) = generated.write_build_lock(&output_dir) {
+        eprintln!("cannot write generated build lock: {error}");
+        return ExitCode::FAILURE;
+    }
+
+    if !locked
+        && let Err(error) =
+            write_deployment_policy_artifact(&output_dir, deployment_policy.as_ref())
+    {
+        return deployment_policy_error(entry, &output_dir, error, json);
+    }
+
+    if let Err(error) =
+        record_build_provenance(&output_dir, generated.profile, deployment_policy.as_ref())
+    {
         eprintln!("cannot record generated build provenance: {error}");
         return ExitCode::FAILURE;
     }
@@ -437,6 +578,7 @@ fn run_compile(args: Vec<String>) -> ExitCode {
                 "output": output_dir,
                 "source_map": output_dir.join("agentlang-source-map.json"),
                 "native_providers": output_dir.join("agentlang-native-providers.json"),
+                "deployment_policy": deployment_policy.as_ref().map(|_| output_dir.join("agentlang-deployment-policy.json")),
                 "build_lock": output_dir.join("agentlang-build-lock.json"),
                 "semantic_build_key": generated.semantic_build_key,
             }))
@@ -473,7 +615,28 @@ fn ensure_generated_lockfile(root: &Path) -> Result<(), String> {
     }
 }
 
-fn record_build_provenance(root: &Path, profile: BuildProfile) -> Result<(), String> {
+fn write_deployment_policy_artifact(
+    root: &Path,
+    policy: Option<&DeploymentPolicy>,
+) -> Result<(), String> {
+    let artifact = root.join("agentlang-deployment-policy.json");
+    match policy {
+        Some(policy) => {
+            std::fs::write(artifact, policy.canonical_json()).map_err(|error| error.to_string())
+        }
+        None => match std::fs::remove_file(artifact) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.to_string()),
+        },
+    }
+}
+
+fn record_build_provenance(
+    root: &Path,
+    profile: BuildProfile,
+    deployment_policy: Option<&DeploymentPolicy>,
+) -> Result<(), String> {
     let cargo_program = env!("AGENTLANG_BUILT_CARGO_PATH");
     let rustc_program = env!("AGENTLANG_BUILT_RUSTC_PATH");
     let cargo = require_pinned_version(cargo_program, env!("AGENTLANG_BUILT_CARGO_VERSION"))?;
@@ -495,22 +658,26 @@ fn record_build_provenance(root: &Path, profile: BuildProfile) -> Result<(), Str
             "rustc_sha256": file_sha256(Path::new(rustc_program))?,
             "cargo_build_target": std::env::var("CARGO_BUILD_TARGET").ok(),
         },
-        "inputs": build_input_hashes(root)?,
+        "inputs": build_input_hashes(root, deployment_policy)?,
         "selection_artifact_sha256": file_sha256(&root.join("agentlang-native-providers.json"))?,
         "build": { "command": build_args(profile), "target_dir": "target" },
     });
-    update_build_lock(root, provenance)
+    update_build_lock(root, provenance, deployment_policy)
 }
 
-fn validate_build_lock(root: &Path, generated: &al_rust::GeneratedProject) -> Result<(), String> {
+fn validate_build_lock(
+    root: &Path,
+    generated: &al_rust::GeneratedProject,
+    deployment_policy: Option<&DeploymentPolicy>,
+) -> Result<(), String> {
     let path = root.join("agentlang-build-lock.json");
     let bytes =
         std::fs::read(&path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
     let lock: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|error| format!("invalid build lock: {error}"))?;
-    validate_lock_selection(&lock, generated)?;
+    validate_lock_selection(&lock, generated, deployment_policy)?;
     let provenance = locked_provenance(&lock)?;
-    validate_locked_inputs(root, provenance, generated)?;
+    validate_locked_inputs(root, provenance, generated, deployment_policy)?;
     validate_locked_implementation(provenance)?;
     validate_locked_toolchain(provenance)
 }
@@ -518,6 +685,7 @@ fn validate_build_lock(root: &Path, generated: &al_rust::GeneratedProject) -> Re
 fn validate_lock_selection(
     lock: &serde_json::Value,
     generated: &al_rust::GeneratedProject,
+    deployment_policy: Option<&DeploymentPolicy>,
 ) -> Result<(), String> {
     if lock["schema"].as_u64() != Some(1) || lock["backend"].as_str() != Some("rust") {
         return Err("unsupported build-lock schema or backend".to_string());
@@ -527,6 +695,28 @@ fn validate_lock_selection(
             "requested entry, profile, source or provider selection differs from the lock"
                 .to_string(),
         );
+    }
+    validate_locked_policy_selection(lock.get("deployment_policy"), deployment_policy)
+}
+
+fn validate_locked_policy_selection(
+    locked_policy: Option<&serde_json::Value>,
+    requested_policy: Option<&DeploymentPolicy>,
+) -> Result<(), String> {
+    let (Some(locked), Some(requested)) = (locked_policy, requested_policy) else {
+        return if locked_policy.is_none() && requested_policy.is_none() {
+            Ok(())
+        } else {
+            Err("requested deployment policy differs from the lock".to_string())
+        };
+    };
+    let expected_hash = bytes_sha256(requested.canonical_json().as_bytes());
+    if locked["schema"].as_u64() != Some(1)
+        || locked["sha256"].as_str() != Some(expected_hash.as_str())
+        || locked["grants"] != serde_json::Value::Array(requested.grant_values())
+        || locked["provider_grants"] != serde_json::Value::Array(requested.provider_grant_values())
+    {
+        return Err("requested deployment policy differs from the lock".to_string());
     }
     Ok(())
 }
@@ -540,18 +730,21 @@ fn validate_locked_inputs(
     root: &Path,
     provenance: &serde_json::Value,
     generated: &al_rust::GeneratedProject,
+    deployment_policy: Option<&DeploymentPolicy>,
 ) -> Result<(), String> {
     let inputs = provenance["inputs"]
         .as_object()
         .ok_or_else(|| "build lock has no input hashes".to_string())?;
-    validate_locked_input_files(root, inputs)?;
+    validate_locked_input_files(root, inputs, deployment_policy)?;
     validate_generated_inputs(inputs, generated)?;
-    validate_selection_artifact(root, provenance)
+    validate_selection_artifact(root, provenance)?;
+    validate_locked_policy_artifact(root, provenance, deployment_policy)
 }
 
 fn validate_locked_input_files(
     root: &Path,
     inputs: &serde_json::Map<String, serde_json::Value>,
+    deployment_policy: Option<&DeploymentPolicy>,
 ) -> Result<(), String> {
     for name in [
         "Cargo.toml",
@@ -564,6 +757,21 @@ fn validate_locked_input_files(
         if file_sha256(&root.join(name))? != expected {
             return Err(format!("locked input changed: {name}"));
         }
+    }
+    validate_policy_input_file(root, inputs, deployment_policy)
+}
+
+fn validate_policy_input_file(
+    root: &Path,
+    inputs: &serde_json::Map<String, serde_json::Value>,
+    policy: Option<&DeploymentPolicy>,
+) -> Result<(), String> {
+    let name = "agentlang-deployment-policy.json";
+    if inputs.contains_key(name) != policy.is_some() {
+        return Err("locked deployment policy input is inconsistent".to_string());
+    }
+    if policy.is_some() && file_sha256(&root.join(name))? != recorded_input_hash(inputs, name)? {
+        return Err(format!("locked input changed: {name}"));
     }
     Ok(())
 }
@@ -596,6 +804,29 @@ fn validate_selection_artifact(root: &Path, provenance: &serde_json::Value) -> R
         .ok_or_else(|| "build lock has no provider-selection hash".to_string())?;
     if file_sha256(&root.join("agentlang-native-providers.json"))? != expected {
         return Err("native provider selection differs from the locked artifact".to_string());
+    }
+    Ok(())
+}
+
+fn validate_locked_policy_artifact(
+    root: &Path,
+    provenance: &serde_json::Value,
+    policy: Option<&DeploymentPolicy>,
+) -> Result<(), String> {
+    let Some(policy) = policy else {
+        return Ok(());
+    };
+    let expected = bytes_sha256(policy.canonical_json().as_bytes());
+    let recorded = recorded_input_hash(
+        provenance["inputs"]
+            .as_object()
+            .ok_or_else(|| "build lock has no input hashes".to_string())?,
+        "agentlang-deployment-policy.json",
+    )?;
+    if expected != recorded
+        || file_sha256(&root.join("agentlang-deployment-policy.json"))? != expected
+    {
+        return Err("deployment policy differs from the locked artifact".to_string());
     }
     Ok(())
 }
@@ -687,7 +918,10 @@ fn bytes_sha256(bytes: &[u8]) -> String {
     format!("sha256:{hex}")
 }
 
-fn build_input_hashes(root: &Path) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+fn build_input_hashes(
+    root: &Path,
+    deployment_policy: Option<&DeploymentPolicy>,
+) -> Result<serde_json::Map<String, serde_json::Value>, String> {
     let mut inputs = serde_json::Map::new();
     for name in [
         "Cargo.toml",
@@ -696,6 +930,13 @@ fn build_input_hashes(root: &Path) -> Result<serde_json::Map<String, serde_json:
         "agentlang-abi-v1.h",
         "agentlang-abi-v2.h",
     ] {
+        inputs.insert(
+            name.to_string(),
+            serde_json::Value::String(file_sha256(&root.join(name))?),
+        );
+    }
+    if deployment_policy.is_some() {
+        let name = "agentlang-deployment-policy.json";
         inputs.insert(
             name.to_string(),
             serde_json::Value::String(file_sha256(&root.join(name))?),
@@ -719,12 +960,26 @@ fn build_args(profile: BuildProfile) -> Vec<&'static str> {
     args
 }
 
-fn update_build_lock(root: &Path, provenance: serde_json::Value) -> Result<(), String> {
+fn update_build_lock(
+    root: &Path,
+    provenance: serde_json::Value,
+    deployment_policy: Option<&DeploymentPolicy>,
+) -> Result<(), String> {
     let path = root.join("agentlang-build-lock.json");
     let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
     let mut lock: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
     lock["provenance"] = provenance;
+    if let Some(policy) = deployment_policy {
+        lock["deployment_policy"] = serde_json::json!({
+            "schema": 1,
+            "sha256": bytes_sha256(policy.canonical_json().as_bytes()),
+            "grants": policy.grant_values(),
+            "provider_grants": policy.provider_grant_values(),
+        });
+    } else if let Some(fields) = lock.as_object_mut() {
+        fields.remove("deployment_policy");
+    }
     let json = serde_json::to_vec_pretty(&lock).map_err(|error| error.to_string())?;
     std::fs::write(path, json).map_err(|error| error.to_string())
 }

@@ -12,10 +12,16 @@ impl Drop for RunningViewer {
     }
 }
 fn al(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_al"))
-        .args(args)
-        .output()
-        .unwrap()
+    al_with_env(args, &[])
+}
+
+fn al_with_env(args: &[&str], environment: &[(&str, &str)]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_al"));
+    command.args(args);
+    for (key, value) in environment {
+        command.env(key, value);
+    }
+    command.output().unwrap()
 }
 #[test]
 fn interface() {
@@ -27,6 +33,7 @@ fn interface() {
     assert!(help_text.contains("--output DIR"));
     assert!(help_text.contains("--locked"));
     assert!(help_text.contains("--graph-provider EXTERNAL=FUNCTION"));
+    assert!(help_text.contains("--deployment-policy PATH"));
     assert!(help_text.contains("--edits EDITS.json"));
     assert!(help_text.contains("notes diff CURRENT.hum PROPOSED.hum"));
     let version = al(&["--version"]);
@@ -524,8 +531,238 @@ fn locked_build_failure_preserves_the_last_successful_build_lock() {
     assert_eq!(std::fs::read(&lock_path).unwrap(), successful_lock);
 }
 
+fn alerts_source_path() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1/examples/alerts.al")
+}
+
+fn write_alerts_policy(path: &std::path::Path, include_extra_grant: bool) {
+    let mut grants = vec![
+        serde_json::json!({"mode": "read", "resource": "alerts::samples"}),
+        serde_json::json!({"mode": "write", "resource": "alerts::summary"}),
+    ];
+    if include_extra_grant {
+        grants.push(serde_json::json!({"mode": "observe", "resource": "alerts::status"}));
+    }
+    let policy = serde_json::json!({
+        "schema": 1,
+        "grants": grants,
+        "provider_grants": [{
+            "provider_id": "agentlang.host.json-callback@2",
+            "capability": "host-callback"
+        }]
+    });
+    std::fs::write(path, serde_json::to_vec_pretty(&policy).unwrap()).unwrap();
+}
+
+fn alerts_host_command(
+    output_dir: &std::path::Path,
+    policy: Option<&std::path::Path>,
+    locked: bool,
+) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_al"));
+    command
+        .arg("compile")
+        .arg(alerts_source_path())
+        .args([
+            "alerts::run",
+            "--native-provider",
+            "alerts::load=agentlang.host.json-callback@2",
+        ])
+        .args([
+            "--native-provider",
+            "alerts::save=agentlang.host.json-callback@2",
+        ]);
+    if let Some(policy) = policy {
+        command.arg("--deployment-policy").arg(policy);
+    }
+    command.arg("--output").arg(output_dir);
+    if locked {
+        command.arg("--locked");
+    }
+    command.arg("--json");
+    command
+}
+
+fn assert_effectful_callback_artifacts(output_dir: &std::path::Path) {
+    let source_text = std::fs::read_to_string(output_dir.join("src/lib.rs")).unwrap();
+    assert!(source_text.contains("agentlang_entrypoint_v2"));
+    assert!(source_text.contains("alerts::load"));
+    assert!(source_text.contains("alerts::save"));
+    let providers = read_json(&output_dir.join("agentlang-native-providers.json"));
+    assert_eq!(providers["entries"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        providers["entries"][0]["provider_id"],
+        "agentlang.host.json-callback@2"
+    );
+}
+
+fn assert_recorded_policy_provenance(output_dir: &std::path::Path) {
+    let lock = read_json(&output_dir.join("agentlang-build-lock.json"));
+    assert_build_provenance(&lock["provenance"], output_dir, "debug");
+    let artifact = output_dir.join("agentlang-deployment-policy.json");
+    let policy = read_json(&artifact);
+    assert_eq!(policy["schema"], 1);
+    assert_eq!(policy["grants"].as_array().unwrap().len(), 2);
+    assert_eq!(policy["provider_grants"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        lock["deployment_policy"]["provider_grants"][0]["capability"],
+        "host-callback"
+    );
+    assert_file_sha256(&lock["deployment_policy"]["sha256"], &artifact);
+    assert_file_sha256(
+        &lock["provenance"]["inputs"]["agentlang-deployment-policy.json"],
+        &artifact,
+    );
+}
+
 #[test]
 fn compile_accepts_effectful_json_host_callbacks_and_records_v2_abi() {
+    let temp = tempfile::tempdir().unwrap();
+    let policy = temp.path().join("deployment-policy.json");
+    write_alerts_policy(&policy, false);
+    let output_dir = temp.path().join("alerts-host");
+    let output = alerts_host_command(&output_dir, Some(&policy), false)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "effectful native-provider compile failed: {output:?}"
+    );
+    assert_effectful_callback_artifacts(&output_dir);
+    assert_recorded_policy_provenance(&output_dir);
+}
+
+#[test]
+fn locked_alerts_build_requires_the_same_deployment_policy() {
+    let temp = tempfile::tempdir().unwrap();
+    let policy = temp.path().join("deployment-policy.json");
+    write_alerts_policy(&policy, false);
+    let output_dir = temp.path().join("alerts-host");
+    assert!(
+        alerts_host_command(&output_dir, Some(&policy), false)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let lock_path = output_dir.join("agentlang-build-lock.json");
+    let successful_lock = std::fs::read(&lock_path).unwrap();
+    let matching = alerts_host_command(&output_dir, Some(&policy), true)
+        .output()
+        .unwrap();
+    assert!(
+        matching.status.success(),
+        "matching locked policy compile failed: {matching:?}"
+    );
+    assert_eq!(std::fs::read(&lock_path).unwrap(), successful_lock);
+    write_alerts_policy(&policy, true);
+    let changed = alerts_host_command(&output_dir, Some(&policy), true)
+        .output()
+        .unwrap();
+    assert_eq!(changed.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&changed.stdout).unwrap();
+    assert_eq!(report["stage"], "build-lock");
+    assert_eq!(std::fs::read(&lock_path).unwrap(), successful_lock);
+}
+
+#[test]
+fn failed_unlocked_policy_build_preserves_successful_policy_metadata() {
+    let temp = tempfile::tempdir().unwrap();
+    let policy = temp.path().join("deployment-policy.json");
+    write_alerts_policy(&policy, false);
+    let output_dir = temp.path().join("alerts-host");
+    assert!(
+        alerts_host_command(&output_dir, Some(&policy), false)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let lock_path = output_dir.join("agentlang-build-lock.json");
+    let artifact_path = output_dir.join("agentlang-deployment-policy.json");
+    let successful_lock = std::fs::read(&lock_path).unwrap();
+    let successful_artifact = std::fs::read(&artifact_path).unwrap();
+    let mut failed_build = alerts_host_command(&output_dir, Some(&policy), false);
+    failed_build.env("RUSTFLAGS", "--not-a-real-rustc-option");
+    assert_eq!(failed_build.output().unwrap().status.code(), Some(1));
+    assert_eq!(std::fs::read(&lock_path).unwrap(), successful_lock);
+    assert_eq!(std::fs::read(&artifact_path).unwrap(), successful_artifact);
+}
+
+#[test]
+fn deployment_policy_rejects_an_ungranted_provider_capability() {
+    let temp = tempfile::tempdir().unwrap();
+    let source =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1/examples/alerts.al");
+    let policy = temp.path().join("deployment-policy.json");
+    std::fs::write(
+        &policy,
+        r#"{"schema":1,"grants":[{"mode":"read","resource":"alerts::samples"},{"mode":"write","resource":"alerts::summary"}],"provider_grants":[]}"#,
+    )
+    .unwrap();
+    let output_dir = temp.path().join("alerts-host");
+    let output = al(&[
+        "compile",
+        source.to_str().unwrap(),
+        "alerts::run",
+        "--native-provider",
+        "alerts::load=agentlang.host.json-callback@2",
+        "--native-provider",
+        "alerts::save=agentlang.host.json-callback@2",
+        "--deployment-policy",
+        policy.to_str().unwrap(),
+        "--output",
+        output_dir.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["stage"], "deployment-policy");
+    assert!(report["error"].as_str().unwrap().contains("provider grant"));
+    assert!(report["error"].as_str().unwrap().contains("host-callback"));
+    assert!(!output_dir.exists());
+}
+
+#[test]
+fn deployment_policy_rejects_unqualified_resources_before_writing_output() {
+    let temp = tempfile::tempdir().unwrap();
+    let source =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1/examples/alerts.al");
+    let policy = temp.path().join("deployment-policy.json");
+    std::fs::write(
+        &policy,
+        r#"{"schema":1,"grants":[{"mode":"read","resource":"samples"},{"mode":"write","resource":"alerts::summary"}],"provider_grants":[{"provider_id":"agentlang.host.json-callback@2","capability":"host-callback"}]}"#,
+    )
+    .unwrap();
+    let output_dir = temp.path().join("alerts-host");
+    let output = al(&[
+        "compile",
+        source.to_str().unwrap(),
+        "alerts::run",
+        "--native-provider",
+        "alerts::load=agentlang.host.json-callback@2",
+        "--native-provider",
+        "alerts::save=agentlang.host.json-callback@2",
+        "--deployment-policy",
+        policy.to_str().unwrap(),
+        "--output",
+        output_dir.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["stage"], "deployment-policy");
+    assert!(
+        report["error"]
+            .as_str()
+            .unwrap()
+            .contains("qualified AgentLang path")
+    );
+    assert!(!output_dir.exists());
+}
+
+#[test]
+fn effectful_entry_requires_an_explicit_deployment_policy() {
     let temp = tempfile::tempdir().unwrap();
     let source =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1/examples/alerts.al");
@@ -542,26 +779,56 @@ fn compile_accepts_effectful_json_host_callbacks_and_records_v2_abi() {
         output_dir.to_str().unwrap(),
         "--json",
     ]);
+    assert_eq!(output.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["stage"], "deployment-policy");
     assert!(
-        output.status.success(),
-        "effectful native-provider compile failed:\n{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+        report["error"]
+            .as_str()
+            .unwrap()
+            .contains("read(alerts::samples)")
     );
-    let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(response["ok"], true);
-    let source_text = std::fs::read_to_string(output_dir.join("src/lib.rs")).unwrap();
-    assert!(source_text.contains("agentlang_entrypoint_v2"));
-    assert!(source_text.contains("alerts::load"));
-    assert!(source_text.contains("alerts::save"));
-    let providers = read_json(&output_dir.join("agentlang-native-providers.json"));
-    assert_eq!(providers["entries"].as_array().unwrap().len(), 2);
-    assert_eq!(
-        providers["entries"][0]["provider_id"],
-        "agentlang.host.json-callback@2"
+    assert!(
+        report["error"]
+            .as_str()
+            .unwrap()
+            .contains("write(alerts::summary)")
     );
-    let lock = read_json(&output_dir.join("agentlang-build-lock.json"));
-    assert_build_provenance(&lock["provenance"], &output_dir, "debug");
+    assert!(!output_dir.exists());
+}
+
+#[test]
+fn effectful_provider_compile_rejects_missing_deployment_grants() {
+    let temp = tempfile::tempdir().unwrap();
+    let source =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1/examples/alerts.al");
+    let policy = temp.path().join("deployment-policy.json");
+    std::fs::write(
+        &policy,
+        r#"{"schema":1,"grants":[{"mode":"read","resource":"alerts::samples"}],"provider_grants":[{"provider_id":"agentlang.host.json-callback@2","capability":"host-callback"}]}"#,
+    )
+    .unwrap();
+    let output_dir = temp.path().join("alerts-host");
+    let output = al(&[
+        "compile",
+        source.to_str().unwrap(),
+        "alerts::run",
+        "--native-provider",
+        "alerts::load=agentlang.host.json-callback@2",
+        "--native-provider",
+        "alerts::save=agentlang.host.json-callback@2",
+        "--deployment-policy",
+        policy.to_str().unwrap(),
+        "--output",
+        output_dir.to_str().unwrap(),
+        "--json",
+    ]);
+
+    assert_eq!(output.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["stage"], "deployment-policy");
+    assert!(report["error"].as_str().unwrap().contains("write"));
+    assert!(!output_dir.exists());
 }
 
 #[test]

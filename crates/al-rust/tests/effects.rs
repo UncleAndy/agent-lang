@@ -282,6 +282,37 @@ fn run_generated_tests(project_dir: &Path, profile: BuildProfile) {
 }
 
 #[test]
+fn generated_project_lists_qualified_effects_from_the_entry_closure() {
+    let temporary = tempfile::tempdir().expect("create temporary effect project");
+    let source = write_published_alerts(temporary.path());
+    let bindings = BTreeMap::from([
+        (
+            address("alerts", "load"),
+            NativeProvider::JsonHostCallbackV2,
+        ),
+        (
+            address("alerts", "save"),
+            NativeProvider::JsonHostCallbackV2,
+        ),
+    ]);
+    let generated = compile_project_with_native_providers(
+        &source,
+        "alerts::run",
+        BuildProfile::Debug,
+        &bindings,
+    )
+    .expect("compile published alerts graph");
+
+    assert_eq!(
+        generated.required_effects,
+        std::collections::BTreeSet::from([
+            "read(alerts::samples)".to_string(),
+            "write(alerts::summary)".to_string(),
+        ])
+    );
+}
+
+#[test]
 fn alerts_host_callbacks_preserve_results_order_and_once_semantics_in_debug_and_release() {
     let temporary = tempfile::tempdir().expect("create temporary alerts provider project");
     let source = write_published_alerts(temporary.path());

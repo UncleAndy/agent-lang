@@ -164,6 +164,13 @@ impl NativeProvider {
         }
     }
 
+    pub const fn required_deployment_grants(self) -> &'static [&'static str] {
+        match self {
+            Self::UnsignedMaximumV1 => &[],
+            Self::JsonHostCallbackV2 => &["host-callback"],
+        }
+    }
+
     const fn rust_symbol(self) -> Option<&'static str> {
         match self {
             Self::UnsignedMaximumV1 => Some("::std::cmp::max"),
@@ -202,6 +209,7 @@ pub struct GeneratedProject {
     pub selected_entry: FunctionAddress,
     pub semantic_build_key: String,
     pub provider_bindings: ProviderBindings,
+    pub required_effects: BTreeSet<String>,
 }
 
 impl GeneratedProject {
@@ -228,6 +236,10 @@ impl GeneratedProject {
 
     pub fn write_to(&self, root: &Path) -> Result<(), BackendError> {
         self.write_generated_files(root)?;
+        self.write_build_lock(root)
+    }
+
+    pub fn write_build_lock(&self, root: &Path) -> Result<(), BackendError> {
         let build_lock = self.build_lock_json();
         write_file(&root.join("agentlang-build-lock.json"), &build_lock)
     }
@@ -556,6 +568,7 @@ fn emit_generated_project(
     reachable: &BTreeSet<FunctionAddress>,
     provider_bindings: &ProviderBindings,
 ) -> Result<GeneratedProject, BackendError> {
+    let required_effects = required_effects_for_entry(request.project, reachable)?;
     let (lib_rs, source_map) = emit_project(
         request.project,
         reachable,
@@ -571,7 +584,99 @@ fn emit_generated_project(
         selected_entry: request.selected_entry.clone(),
         semantic_build_key: String::new(),
         provider_bindings: provider_bindings.clone(),
+        required_effects,
     })
+}
+
+fn required_effects_for_entry(
+    project: &Project,
+    reachable: &BTreeSet<FunctionAddress>,
+) -> Result<BTreeSet<String>, BackendError> {
+    reachable
+        .iter()
+        .try_fold(BTreeSet::new(), |mut required, address| {
+            required.extend(required_effects_for_declaration(project, address)?);
+            Ok(required)
+        })
+}
+
+fn required_effects_for_declaration(
+    project: &Project,
+    address: &FunctionAddress,
+) -> Result<BTreeSet<String>, BackendError> {
+    let (module, signature) = find_reachable_declaration(project, address)?;
+    signature
+        .effects
+        .iter()
+        .map(|effect| {
+            let (mode, resource) = checked_effect_parts(effect, address)?;
+            let resource = qualify_effect_resource(resource, &module.name);
+            Ok(format!("{mode}({resource})"))
+        })
+        .collect()
+}
+
+fn find_reachable_declaration<'a>(
+    project: &'a Project,
+    address: &FunctionAddress,
+) -> Result<(&'a Module, &'a Signature), BackendError> {
+    let module = project
+        .modules
+        .get(&address.module_path)
+        .ok_or_else(|| missing_reachable_module(address))?;
+    let signature = module
+        .functions
+        .iter()
+        .chain(&module.external)
+        .find(|signature| signature.name == address.function)
+        .ok_or_else(|| missing_reachable_signature(address))?;
+    Ok((module, signature))
+}
+
+fn missing_reachable_module(address: &FunctionAddress) -> BackendError {
+    BackendError::InvalidRequest(format!(
+        "reachable declaration module {} is missing",
+        address.module_path
+    ))
+}
+
+fn missing_reachable_signature(address: &FunctionAddress) -> BackendError {
+    BackendError::InvalidRequest(format!(
+        "reachable declaration {} has no signature",
+        format_function(address)
+    ))
+}
+
+fn checked_effect_parts<'a>(
+    effect: &'a str,
+    address: &FunctionAddress,
+) -> Result<(&'a str, &'a str), BackendError> {
+    let (mode, resource) =
+        split_checked_effect(effect).ok_or_else(|| invalid_checked_effect(effect, address))?;
+    if !matches!(mode, "read" | "write" | "observe") || resource.is_empty() {
+        return Err(invalid_checked_effect(effect, address));
+    }
+    Ok((mode, resource))
+}
+
+fn split_checked_effect(effect: &str) -> Option<(&str, &str)> {
+    let (mode, resource) = effect.split_once('(')?;
+    Some((mode, resource.strip_suffix(')')?))
+}
+
+fn invalid_checked_effect(effect: &str, address: &FunctionAddress) -> BackendError {
+    BackendError::InvalidRequest(format!(
+        "invalid checked effect {effect:?} on {}",
+        format_function(address)
+    ))
+}
+
+fn qualify_effect_resource(resource: &str, module_name: &str) -> String {
+    if resource.contains("::") {
+        resource.to_owned()
+    } else {
+        format!("{module_name}::{resource}")
+    }
 }
 
 fn validate_request(
