@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output};
 
 use al_core::FunctionAddress;
 use al_rust::{BuildProfile, NativeProvider, compile_project_with_native_providers};
@@ -164,6 +164,86 @@ fn run_generated_tests(project_dir: &Path, profile: BuildProfile) {
     );
 }
 
+fn assert_command_succeeded(output: &Output, action: &str) {
+    assert!(
+        output.status.success(),
+        "{action} failed with {}:\n{}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn rustc_host_target() -> String {
+    let output = Command::new("rustc")
+        .arg("-vV")
+        .output()
+        .expect("query rustc host target");
+    assert_command_succeeded(&output, "rustc host-target query");
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .find_map(|line| line.strip_prefix("host: "))
+        .expect("rustc -vV reports its host target")
+        .to_owned()
+}
+
+fn build_generated_library(project_dir: &Path, profile: BuildProfile) -> std::path::PathBuf {
+    let target_dir = project_dir.join("cargo-target");
+    let host_target = rustc_host_target();
+    let mut command = Command::new("cargo");
+    command
+        .arg("build")
+        .arg("--offline")
+        .arg("--target")
+        .arg(&host_target)
+        .arg("--manifest-path")
+        .arg(project_dir.join("Cargo.toml"))
+        .arg("--target-dir")
+        .arg(&target_dir);
+    if profile == BuildProfile::Release {
+        command.arg("--release");
+    }
+    let output = command.output().expect("build generated shared library");
+    assert_command_succeeded(&output, "generated library build");
+    target_dir
+        .join(host_target)
+        .join(profile.as_str())
+        .join("libagentlang_generated.so")
+}
+
+fn compile_c_host_client(project_dir: &Path, library: &Path) -> std::path::PathBuf {
+    let source = project_dir.join("host_abi_v2_client.c");
+    fs::write(&source, include_str!("fixtures/host_abi_v2_client.c"))
+        .expect("write C host acceptance client");
+    let executable = project_dir.join("host_abi_v2_client");
+    let output = Command::new("cc")
+        .arg("-std=c11")
+        .arg("-Wall")
+        .arg("-Wextra")
+        .arg("-Werror")
+        .arg("-I")
+        .arg(project_dir)
+        .arg(&source)
+        .arg(library)
+        .arg(format!(
+            "-Wl,-rpath,{}",
+            library.parent().unwrap().display()
+        ))
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .expect("compile C host acceptance client");
+    assert_command_succeeded(&output, "C host client compilation");
+    executable
+}
+
+fn run_c_host_client(executable: &Path) {
+    let output = Command::new(executable)
+        .output()
+        .expect("run C host acceptance client");
+    assert_command_succeeded(&output, "C host client execution");
+}
+
 #[test]
 fn order_host_callbacks_preserve_barrier_and_uncertain_write_semantics() {
     let temporary = tempfile::tempdir().expect("create temporary order project");
@@ -189,5 +269,8 @@ fn order_host_callbacks_preserve_barrier_and_uncertain_write_semantics() {
             .expect("write generated order project");
         append_host_runtime_test(&project_dir);
         run_generated_tests(&project_dir, profile);
+        let library = build_generated_library(&project_dir, profile);
+        let client = compile_c_host_client(&project_dir, &library);
+        run_c_host_client(&client);
     }
 }
