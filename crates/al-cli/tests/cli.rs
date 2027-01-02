@@ -25,6 +25,7 @@ fn interface() {
     assert!(help_text.contains("check"));
     assert!(help_text.contains("compile PATH MODULE::FUNCTION"));
     assert!(help_text.contains("--output DIR"));
+    assert!(help_text.contains("--locked"));
     assert!(help_text.contains("--graph-provider EXTERNAL=FUNCTION"));
     assert!(help_text.contains("--edits EDITS.json"));
     assert!(help_text.contains("notes diff CURRENT.hum PROPOSED.hum"));
@@ -382,6 +383,90 @@ fn compile_accepts_only_the_catalog_native_provider_and_records_its_selection() 
         "peak::larger=/tmp/provider.rs",
     ]);
     assert_eq!(unknown.status.code(), Some(2));
+}
+
+#[test]
+fn locked_compile_requires_and_preserves_the_exact_build_selection() {
+    let temp = tempfile::tempdir().unwrap();
+    let source =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1/examples/peak.al");
+    let output_dir = temp.path().join("locked-peak");
+    let missing = al(&[
+        "compile",
+        source.to_str().unwrap(),
+        "peak::maximum",
+        "--native-provider",
+        "peak::larger=agentlang.rust.u64-maximum@1",
+        "--locked",
+        "--output",
+        output_dir.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(missing.status.code(), Some(1));
+    let missing_report: serde_json::Value = serde_json::from_slice(&missing.stdout).unwrap();
+    assert_eq!(missing_report["stage"], "build-lock");
+    assert!(!output_dir.exists());
+
+    compile_native_cli_profile(&source, &output_dir, "debug");
+    let lock_path = output_dir.join("agentlang-build-lock.json");
+    let exact_lock = std::fs::read(&lock_path).unwrap();
+    let matching = al(&[
+        "compile",
+        source.to_str().unwrap(),
+        "peak::maximum",
+        "--native-provider",
+        "peak::larger=agentlang.rust.u64-maximum@1",
+        "--output",
+        output_dir.to_str().unwrap(),
+        "--locked",
+        "--json",
+    ]);
+    assert!(
+        matching.status.success(),
+        "matching locked compile failed:\n{}\n{}",
+        String::from_utf8_lossy(&matching.stdout),
+        String::from_utf8_lossy(&matching.stderr)
+    );
+    let lock_after_matching = std::fs::read(&lock_path).unwrap();
+    assert_eq!(lock_after_matching, exact_lock);
+
+    let mismatched = al(&[
+        "compile",
+        source.to_str().unwrap(),
+        "peak::maximum",
+        "--graph-provider",
+        "peak::larger=peak::local_larger",
+        "--output",
+        output_dir.to_str().unwrap(),
+        "--locked",
+        "--json",
+    ]);
+    assert_eq!(mismatched.status.code(), Some(1));
+    let mismatch_report: serde_json::Value = serde_json::from_slice(&mismatched.stdout).unwrap();
+    assert_eq!(mismatch_report["stage"], "build-lock");
+    assert_eq!(std::fs::read(&lock_path).unwrap(), lock_after_matching);
+
+    let cargo_lock_path = output_dir.join("Cargo.lock");
+    let original_cargo_lock = std::fs::read(&cargo_lock_path).unwrap();
+    let mut changed_cargo_lock = original_cargo_lock.clone();
+    changed_cargo_lock.extend_from_slice(b"\n# changed after locking\n");
+    std::fs::write(&cargo_lock_path, changed_cargo_lock).unwrap();
+    let changed_input = al(&[
+        "compile",
+        source.to_str().unwrap(),
+        "peak::maximum",
+        "--native-provider",
+        "peak::larger=agentlang.rust.u64-maximum@1",
+        "--output",
+        output_dir.to_str().unwrap(),
+        "--locked",
+        "--json",
+    ]);
+    assert_eq!(changed_input.status.code(), Some(1));
+    let changed_input_report: serde_json::Value =
+        serde_json::from_slice(&changed_input.stdout).unwrap();
+    assert_eq!(changed_input_report["stage"], "build-lock");
+    assert_eq!(std::fs::read(&lock_path).unwrap(), lock_after_matching);
 }
 
 #[test]

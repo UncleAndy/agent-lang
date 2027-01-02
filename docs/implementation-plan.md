@@ -225,6 +225,8 @@ why = "После удаления пробелов сообщение може�
 
 **C host interoperability coverage:** A small C11 client includes the generated ABI v2 header, links against the generated `cdylib`, and calls the published `order::snapshot` entry in both debug and release. It verifies the ordered `inspect`/`mark` request bytes, response ownership callbacks, and the old text returned after the mark. This confirms the generated C boundary, not production host adapters, their resource grants, or runtime lifecycle.
 
+**Locked-selection coverage:** `al compile --locked` now requires a prior successful AgentLang build lock. It checks the semantic build key, generated input hashes, Cargo lockfile, provider-selection artifact, compiler executable, pinned Cargo/rustc executables and target before writing generated output. A missing or mismatched lock fails at `build-lock` and leaves the existing lock untouched; matching debug builds reuse the recorded selection. This does not attest to a generic host callback's operation implementation or runtime state.
+
 ## E. Relational model and SQL backend
 
 Tasks 9 and 10 implement the first specialized Execution Domain. The relational model is independent of Rust. Work on it can start after A. The integration gate requires the compute backend from D and the drill-down viewer from C.

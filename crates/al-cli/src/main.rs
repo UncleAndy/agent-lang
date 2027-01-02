@@ -12,7 +12,7 @@ mod patch_changes;
 mod patch_transaction;
 mod view_server;
 
-const HELP: &str = "AgentLang 0.1 development tool\nUsage: al <command>\nCommands:\n  modules [PATH]  List modules in an AgentLang project\n  check [PATH]    Check an AgentLang project\n  compile PATH MODULE::FUNCTION [--output DIR] [--release] [--graph-provider EXTERNAL=FUNCTION] [--native-provider EXTERNAL=PROVIDER-ID] [--json]  Generate and build Rust\n  revisions [--json] [PATH]  Print project-aware semantic revisions\n  patch --dry-run|--stage --old OLD --new NEW [--base-revision REV] [PATH]\n  patch --dry-run|--stage --edits EDITS.json [--base-revision REV] [PATH]\n  patch --publish STAGE_ID [--allow-protected] [PATH]\n  patch --recover [--json] [PATH]\n  callers [PATH] MODULE::FUNCTION  List direct call sites\n  impact [PATH] MODULE::FUNCTION   List transitive dependents\n  describe [PATH] MODULE::FUNCTION  Show a function and its nodes\n  graph [PATH] [MODULE::FUNCTION]   Show project or function graph edges\n  notes check [--strict] [--json] [PATH]  Validate human notes\n  notes diff CURRENT.hum PROPOSED.hum  Compare note files without editing them\n  view [PATH]     Open the local graph viewer and auto-save node positions\n  view --export PATH OUTPUT [--layout FILE]  Export a static graph page\nOptions:\n  --json       Print JSON\n";
+const HELP: &str = "AgentLang 0.1 development tool\nUsage: al <command>\nCommands:\n  modules [PATH]  List modules in an AgentLang project\n  check [PATH]    Check an AgentLang project\n  compile PATH MODULE::FUNCTION [--output DIR] [--release] [--locked] [--graph-provider EXTERNAL=FUNCTION] [--native-provider EXTERNAL=PROVIDER-ID] [--json]  Generate and build Rust\n  revisions [--json] [PATH]  Print project-aware semantic revisions\n  patch --dry-run|--stage --old OLD --new NEW [--base-revision REV] [PATH]\n  patch --dry-run|--stage --edits EDITS.json [--base-revision REV] [PATH]\n  patch --publish STAGE_ID [--allow-protected] [PATH]\n  patch --recover [--json] [PATH]\n  callers [PATH] MODULE::FUNCTION  List direct call sites\n  impact [PATH] MODULE::FUNCTION   List transitive dependents\n  describe [PATH] MODULE::FUNCTION  Show a function and its nodes\n  graph [PATH] [MODULE::FUNCTION]   Show project or function graph edges\n  notes check [--strict] [--json] [PATH]  Validate human notes\n  notes diff CURRENT.hum PROPOSED.hum  Compare note files without editing them\n  view [PATH]     Open the local graph viewer and auto-save node positions\n  view --export PATH OUTPUT [--layout FILE]  Export a static graph page\nOptions:\n  --json       Print JSON\n";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -137,6 +137,7 @@ fn run_compile(args: Vec<String>) -> ExitCode {
     let mut positional = Vec::new();
     let mut output_dir = None;
     let mut profile = BuildProfile::Debug;
+    let mut locked = false;
     let mut json = false;
     let mut graph_provider_bindings = BTreeMap::new();
     let mut native_provider_bindings = BTreeMap::new();
@@ -144,6 +145,7 @@ fn run_compile(args: Vec<String>) -> ExitCode {
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
             "--release" => profile = BuildProfile::Release,
+            "--locked" => locked = true,
             "--json" => json = true,
             "--output" | "-o" => {
                 let Some(value) = arguments.next() else {
@@ -210,7 +212,7 @@ fn run_compile(args: Vec<String>) -> ExitCode {
     }
     if positional.len() != 2 {
         eprintln!(
-            "usage: al compile PATH MODULE::FUNCTION [--output DIR] [--release] [--graph-provider EXTERNAL=FUNCTION] [--native-provider EXTERNAL=PROVIDER-ID] [--json]"
+            "usage: al compile PATH MODULE::FUNCTION [--output DIR] [--release] [--locked] [--graph-provider EXTERNAL=FUNCTION] [--native-provider EXTERNAL=PROVIDER-ID] [--json]"
         );
         return ExitCode::from(2);
     }
@@ -252,6 +254,25 @@ fn run_compile(args: Vec<String>) -> ExitCode {
                 path.join(component)
             })
     });
+    if locked && let Err(error) = validate_build_lock(&output_dir, &generated) {
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "schema": 1,
+                    "ok": false,
+                    "stage": "build-lock",
+                    "entry": entry,
+                    "output": output_dir,
+                    "error": error,
+                }))
+                .unwrap()
+            );
+        } else {
+            eprintln!("locked build rejected: {error}");
+        }
+        return ExitCode::FAILURE;
+    }
     if let Err(error) = generated.write_to(&output_dir) {
         if json {
             println!(
@@ -476,6 +497,151 @@ fn record_build_provenance(root: &Path, profile: BuildProfile) -> Result<(), Str
     update_build_lock(root, provenance)
 }
 
+fn validate_build_lock(root: &Path, generated: &al_rust::GeneratedProject) -> Result<(), String> {
+    let path = root.join("agentlang-build-lock.json");
+    let bytes =
+        std::fs::read(&path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    let lock: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|error| format!("invalid build lock: {error}"))?;
+    validate_lock_selection(&lock, generated)?;
+    let provenance = locked_provenance(&lock)?;
+    validate_locked_inputs(root, provenance, generated)?;
+    validate_locked_implementation(provenance)?;
+    validate_locked_toolchain(provenance)
+}
+
+fn validate_lock_selection(
+    lock: &serde_json::Value,
+    generated: &al_rust::GeneratedProject,
+) -> Result<(), String> {
+    if lock["schema"].as_u64() != Some(1) || lock["backend"].as_str() != Some("rust") {
+        return Err("unsupported build-lock schema or backend".to_string());
+    }
+    if lock["semantic_build_key"].as_str() != Some(generated.semantic_build_key.as_str()) {
+        return Err(
+            "requested entry, profile, source or provider selection differs from the lock"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+fn locked_provenance(lock: &serde_json::Value) -> Result<&serde_json::Value, String> {
+    lock.get("provenance")
+        .ok_or_else(|| "build lock has no successful-build provenance".to_string())
+}
+
+fn validate_locked_inputs(
+    root: &Path,
+    provenance: &serde_json::Value,
+    generated: &al_rust::GeneratedProject,
+) -> Result<(), String> {
+    let inputs = provenance["inputs"]
+        .as_object()
+        .ok_or_else(|| "build lock has no input hashes".to_string())?;
+    validate_locked_input_files(root, inputs)?;
+    validate_generated_inputs(inputs, generated)?;
+    validate_selection_artifact(root, provenance)
+}
+
+fn validate_locked_input_files(
+    root: &Path,
+    inputs: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), String> {
+    for name in [
+        "Cargo.toml",
+        "Cargo.lock",
+        "src/lib.rs",
+        "agentlang-abi-v1.h",
+        "agentlang-abi-v2.h",
+    ] {
+        let expected = recorded_input_hash(inputs, name)?;
+        if file_sha256(&root.join(name))? != expected {
+            return Err(format!("locked input changed: {name}"));
+        }
+    }
+    Ok(())
+}
+
+fn recorded_input_hash<'a>(
+    inputs: &'a serde_json::Map<String, serde_json::Value>,
+    name: &str,
+) -> Result<&'a str, String> {
+    inputs
+        .get(name)
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| format!("build lock has no hash for {name}"))
+}
+
+fn validate_generated_inputs(
+    inputs: &serde_json::Map<String, serde_json::Value>,
+    generated: &al_rust::GeneratedProject,
+) -> Result<(), String> {
+    if bytes_sha256(generated.cargo_toml.as_bytes()) != recorded_input_hash(inputs, "Cargo.toml")?
+        || bytes_sha256(generated.lib_rs.as_bytes()) != recorded_input_hash(inputs, "src/lib.rs")?
+    {
+        return Err("generated Rust project differs from the locked inputs".to_string());
+    }
+    Ok(())
+}
+
+fn validate_selection_artifact(root: &Path, provenance: &serde_json::Value) -> Result<(), String> {
+    let expected = provenance["selection_artifact_sha256"]
+        .as_str()
+        .ok_or_else(|| "build lock has no provider-selection hash".to_string())?;
+    if file_sha256(&root.join("agentlang-native-providers.json"))? != expected {
+        return Err("native provider selection differs from the locked artifact".to_string());
+    }
+    Ok(())
+}
+
+fn validate_locked_implementation(provenance: &serde_json::Value) -> Result<(), String> {
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    if provenance["implementation"]["executable_sha256"].as_str()
+        != Some(file_sha256(&executable)?.as_str())
+    {
+        return Err("compiler executable differs from the locked implementation".to_string());
+    }
+    Ok(())
+}
+
+fn validate_locked_toolchain(provenance: &serde_json::Value) -> Result<(), String> {
+    for (tool, program) in [
+        ("cargo", env!("AGENTLANG_BUILT_CARGO_PATH")),
+        ("rustc", env!("AGENTLANG_BUILT_RUSTC_PATH")),
+    ] {
+        validate_toolchain_program(provenance, tool, program)?;
+    }
+    validate_locked_target(provenance)
+}
+
+fn validate_toolchain_program(
+    provenance: &serde_json::Value,
+    tool: &str,
+    program: &str,
+) -> Result<(), String> {
+    let toolchain = &provenance["toolchain"];
+    let executable_key = format!("{tool}_executable");
+    let hash_key = format!("{tool}_sha256");
+    if toolchain[executable_key].as_str() != Some(program)
+        || toolchain[hash_key].as_str() != Some(file_sha256(Path::new(program))?.as_str())
+    {
+        return Err(format!("{tool} differs from the locked toolchain"));
+    }
+    Ok(())
+}
+
+fn validate_locked_target(provenance: &serde_json::Value) -> Result<(), String> {
+    let current_target = std::env::var("CARGO_BUILD_TARGET").ok();
+    let locked_target = provenance["toolchain"]["cargo_build_target"]
+        .as_str()
+        .map(str::to_owned);
+    if current_target != locked_target {
+        return Err("Cargo target differs from the locked build".to_string());
+    }
+    Ok(())
+}
+
 fn tool_version(program: &str, args: &[&str]) -> Result<String, String> {
     let output = Command::new(program)
         .args(args)
@@ -504,12 +670,16 @@ fn require_pinned_version(program: &str, expected: &str) -> Result<String, Strin
 
 fn file_sha256(path: &Path) -> Result<String, String> {
     let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(bytes_sha256(&bytes))
+}
+
+fn bytes_sha256(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let hex = digest
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
-    Ok(format!("sha256:{hex}"))
+    format!("sha256:{hex}")
 }
 
 fn build_input_hashes(root: &Path) -> Result<serde_json::Map<String, serde_json::Value>, String> {
