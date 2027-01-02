@@ -329,7 +329,7 @@ impl GeneratedProject {
             .expect("native provider selection JSON is serializable")
     }
 
-    fn build_lock_json(&self) -> String {
+    pub fn build_lock_json(&self) -> String {
         serde_json::to_string_pretty(&serde_json::json!({
             "schema": 1,
             "backend": "rust",

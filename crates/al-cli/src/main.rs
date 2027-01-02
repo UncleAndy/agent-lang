@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -547,11 +548,6 @@ fn run_compile(args: Vec<String>) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    if let Err(error) = generated.write_build_lock(&output_dir) {
-        eprintln!("cannot write generated build lock: {error}");
-        return ExitCode::FAILURE;
-    }
-
     if !locked
         && let Err(error) =
             write_deployment_policy_artifact(&output_dir, deployment_policy.as_ref())
@@ -559,8 +555,7 @@ fn run_compile(args: Vec<String>) -> ExitCode {
         return deployment_policy_error(entry, &output_dir, error, json);
     }
 
-    if let Err(error) =
-        record_build_provenance(&output_dir, generated.profile, deployment_policy.as_ref())
+    if let Err(error) = record_build_provenance(&output_dir, &generated, deployment_policy.as_ref())
     {
         eprintln!("cannot record generated build provenance: {error}");
         return ExitCode::FAILURE;
@@ -634,7 +629,7 @@ fn write_deployment_policy_artifact(
 
 fn record_build_provenance(
     root: &Path,
-    profile: BuildProfile,
+    generated: &al_rust::GeneratedProject,
     deployment_policy: Option<&DeploymentPolicy>,
 ) -> Result<(), String> {
     let cargo_program = env!("AGENTLANG_BUILT_CARGO_PATH");
@@ -660,9 +655,14 @@ fn record_build_provenance(
         },
         "inputs": build_input_hashes(root, deployment_policy)?,
         "selection_artifact_sha256": file_sha256(&root.join("agentlang-native-providers.json"))?,
-        "build": { "command": build_args(profile), "target_dir": "target" },
+        "build": { "command": build_args(generated.profile), "target_dir": "target" },
     });
-    update_build_lock(root, provenance, deployment_policy)
+    update_build_lock(
+        root,
+        &generated.build_lock_json(),
+        provenance,
+        deployment_policy,
+    )
 }
 
 fn validate_build_lock(
@@ -962,15 +962,20 @@ fn build_args(profile: BuildProfile) -> Vec<&'static str> {
 
 fn update_build_lock(
     root: &Path,
+    base_lock: &str,
     provenance: serde_json::Value,
     deployment_policy: Option<&DeploymentPolicy>,
 ) -> Result<(), String> {
-    let path = root.join("agentlang-build-lock.json");
-    let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
     let mut lock: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+        serde_json::from_str(base_lock).map_err(|error| error.to_string())?;
     lock["provenance"] = provenance;
-    if let Some(policy) = deployment_policy {
+    set_deployment_policy_lock(&mut lock, deployment_policy);
+    let json = serde_json::to_vec_pretty(&lock).map_err(|error| error.to_string())?;
+    write_build_lock_atomically(root, &json)
+}
+
+fn set_deployment_policy_lock(lock: &mut serde_json::Value, policy: Option<&DeploymentPolicy>) {
+    if let Some(policy) = policy {
         lock["deployment_policy"] = serde_json::json!({
             "schema": 1,
             "sha256": bytes_sha256(policy.canonical_json().as_bytes()),
@@ -980,8 +985,50 @@ fn update_build_lock(
     } else if let Some(fields) = lock.as_object_mut() {
         fields.remove("deployment_policy");
     }
-    let json = serde_json::to_vec_pretty(&lock).map_err(|error| error.to_string())?;
-    std::fs::write(path, json).map_err(|error| error.to_string())
+}
+
+fn write_build_lock_atomically(root: &Path, contents: &[u8]) -> Result<(), String> {
+    let path = root.join("agentlang-build-lock.json");
+    let temporary = root.join(format!(".agentlang-build-lock.{}.tmp", std::process::id()));
+    let mut created = false;
+    let result: Result<(), String> = (|| {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .map_err(|error| error.to_string())?;
+        created = true;
+        file.write_all(contents)
+            .map_err(|error| error.to_string())?;
+        file.sync_all().map_err(|error| error.to_string())?;
+        std::fs::rename(&temporary, path).map_err(|error| error.to_string())
+    })();
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) if created => match std::fs::remove_file(&temporary) {
+            Ok(()) => Err(error),
+            Err(cleanup) => Err(format!(
+                "{error}; cannot remove temporary build lock: {cleanup}"
+            )),
+        },
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod build_lock_tests {
+    use super::write_build_lock_atomically;
+
+    #[test]
+    fn temporary_name_collision_preserves_the_existing_file() {
+        let root = tempfile::tempdir().unwrap();
+        let temporary = root
+            .path()
+            .join(format!(".agentlang-build-lock.{}.tmp", std::process::id()));
+        std::fs::write(&temporary, b"keep this file").unwrap();
+        assert!(write_build_lock_atomically(root.path(), b"new lock").is_err());
+        assert_eq!(std::fs::read(temporary).unwrap(), b"keep this file");
+    }
 }
 
 fn run(command: String, args: Vec<String>) -> ExitCode {

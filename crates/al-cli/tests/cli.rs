@@ -690,6 +690,41 @@ fn failed_unlocked_policy_build_preserves_successful_policy_metadata() {
 }
 
 #[test]
+fn metadata_publication_failure_preserves_the_previous_successful_lock() {
+    let temp = tempfile::tempdir().unwrap();
+    let output_dir = temp.path().join("shared-output");
+    let peak_source =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/v0.1/examples/peak.al");
+    let baseline = al(&[
+        "compile",
+        peak_source.to_str().unwrap(),
+        "peak::maximum",
+        "--native-provider",
+        "peak::larger=agentlang.rust.u64-maximum@1",
+        "--output",
+        output_dir.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(
+        baseline.status.success(),
+        "baseline compile failed: {baseline:?}"
+    );
+    let lock_path = output_dir.join("agentlang-build-lock.json");
+    let previous_lock = std::fs::read(&lock_path).unwrap();
+    std::fs::create_dir(output_dir.join("agentlang-deployment-policy.json")).unwrap();
+
+    let policy = temp.path().join("deployment-policy.json");
+    write_alerts_policy(&policy, false);
+    let failed = alerts_host_command(&output_dir, Some(&policy), false)
+        .output()
+        .unwrap();
+    assert_eq!(failed.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&failed.stdout).unwrap();
+    assert_eq!(report["stage"], "deployment-policy");
+    assert_eq!(std::fs::read(&lock_path).unwrap(), previous_lock);
+}
+
+#[test]
 fn deployment_policy_rejects_an_ungranted_provider_capability() {
     let temp = tempfile::tempdir().unwrap();
     let source =
